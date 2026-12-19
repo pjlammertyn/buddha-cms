@@ -47,6 +47,9 @@ COPY --chown=nonroot:nonroot --from=frontend /src/frontend/package.json /app/fro
 COPY --chown=nonroot:nonroot --from=frontend /src/frontend/vite.config.ts /app/frontend/vite.config.ts
 COPY --chown=nonroot:nonroot --from=frontend /src/frontend/tsconfig.json /app/frontend/tsconfig.json
 COPY --chown=nonroot:nonroot --from=frontend /src/frontend/node_modules /app/frontend/node_modules
+RUN mkdir -p /app/frontend/node_modules/.vite /app/frontend/node_modules/.vite-temp \
+ && chmod 0777 /app/frontend /app/frontend/node_modules/.vite /app/frontend/node_modules/.vite-temp \
+ && chmod -R a+rwX /app/frontend/dist
 ENV FRONTEND_DIR="/app/frontend"
 USER nonroot:nonroot
 ENTRYPOINT ["/app/prerender"]
