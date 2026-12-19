@@ -113,6 +113,38 @@ Splitting `MEDIA_STORAGE` per environment gives a clean, stateless workflow on y
     npx vite build --watch
     ```
 
+### Updating Frontend Packages (`frontend/package.json`)
+
+From inside `frontend/`:
+
+1. **Check available updates** (`Wanted` = within your `^` range; `Latest` = newest release including major bumps):
+   ```sh
+   cd frontend
+   npm outdated
+   ```
+2. **Update packages** (pick one):
+   - **Safe updates only (minor/patch within `^` ranges):**
+     ```sh
+     npm update
+     ```
+   - **All packages to absolute latest (including major versions + updating `package.json`):**
+     ```sh
+     npx npm-check-updates -u
+     npm install
+     ```
+     *(Or approve major bumps interactively: `npx npm-check-updates -i`)*
+   - **Production `dependencies` only (keep `devDependencies` like `vite`/`typescript` pinned):**
+     ```sh
+     npx npm-check-updates -u --dep prod
+     npm install
+     ```
+3. **Verify & audit before committing:**
+   ```sh
+   npm run build
+   npm audit
+   ```
+   After any major version bump (especially `vite`, `marked`, or `typescript`), also smoke-test `cmd/prerender` against a starter or `./site`. Always commit **`frontend/package.json`** and **`frontend/package-lock.json`** together because CI runs `npm ci`.
+
 ---
 
 ## 3. Start the CMS & Draft Preview (`cmd/cms`)
