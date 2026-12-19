@@ -99,7 +99,7 @@ func TestCMSWorkflowPreviewSaveUploadDiffPublish(t *testing.T) {
 	}
 	var asset content.ImageAsset
 	_ = json.Unmarshal(rec.Body.Bytes(), &asset)
-	if len(asset.Widths) != 3 || asset.Widths[0] != 64 || asset.Widths[1] != 200 || asset.Widths[2] != 500 {
+	if len(asset.Widths) != 4 || asset.Widths[0] != 64 || asset.Widths[1] != 200 || asset.Widths[2] != 400 || asset.Widths[3] != 500 {
 		t.Fatalf("unexpected uploaded asset widths: %+v", asset)
 	}
 
