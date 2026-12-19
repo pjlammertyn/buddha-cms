@@ -1,0 +1,40 @@
+name: podcast
+labels:
+  nl: Podcast (Spotify / Apple / SoundCloud)
+  fr: Podcast (Spotify / Apple / SoundCloud)
+  en: Podcast (Spotify / Apple / SoundCloud)
+description: Embedded podcast player (Spotify episode/show, Apple Podcasts, or SoundCloud)
+fields:
+  - name: link
+    labels:
+      nl: Podcast-URL
+      fr: URL du podcast
+      en: Podcast URL
+    type: text
+    required: true
+    placeholders:
+      nl: "https://open.spotify.com/embed/episode/4wChEnE2sxLr3UDZBulbKW?utm_source=generator"
+      fr: "https://open.spotify.com/embed/episode/4wChEnE2sxLr3UDZBulbKW?utm_source=generator"
+      en: "https://open.spotify.com/embed/episode/4wChEnE2sxLr3UDZBulbKW?utm_source=generator"
+  - name: title
+    labels:
+      nl: Toegankelijke podcasttitel
+      fr: Titre accessible du podcast
+      en: Accessible Podcast Title
+    type: text
+    required: false
+    placeholders:
+      nl: "Podcastaflevering"
+      fr: "Épisode de podcast"
+      en: "Podcast episode"
+  - name: height
+    labels:
+      nl: Spelerhoogte in px (optioneel, standaard 352)
+      fr: Hauteur du lecteur en px (optionnel, 352 par défaut)
+      en: Player Height in px (optional, default 352)
+    type: text
+    required: false
+    placeholders:
+      nl: "352"
+      fr: "352"
+      en: "352"

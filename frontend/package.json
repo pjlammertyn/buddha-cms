@@ -1,0 +1,26 @@
+{
+  "name": "buddha-cms-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@jsquash/resize": "^2.1.1",
+    "@jsquash/webp": "^1.5.0",
+    "@lit-labs/signals": "^0.1.2",
+    "altcha": "^3.8.0",
+    "dompurify": "^3.2.4",
+    "lit": "^3.2.1",
+    "marked": "^15.0.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "pagefind": "^1.6.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.1"
+  }
+}

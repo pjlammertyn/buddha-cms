@@ -1,0 +1,27 @@
+<!-- gortex:communities:start -->
+## Community Skills
+
+| Area | Description | Explore |
+|------|-------------|---------|
+| Admin 17 Dirs | 1760 symbols | `analyze(operation:"communities", id:"community-33")` |
+| Prerender 14 Dirs | 1321 symbols | `analyze(operation:"communities", id:"community-109")` |
+| Media 17 Dirs | 1068 symbols | `analyze(operation:"communities", id:"community-100")` |
+| Cms 7 Dirs Newrequest | 1025 symbols | `analyze(operation:"communities", id:"community-105")` |
+| Rag 11 Dirs | 986 symbols | `analyze(operation:"communities", id:"community-60")` |
+| Cms 6 Dirs | 969 symbols | `analyze(operation:"communities", id:"community-2")` |
+| Gitstore 9 Dirs | 900 symbols | `analyze(operation:"communities", id:"community-3")` |
+| Cms 11 Dirs | 819 symbols | `analyze(operation:"communities", id:"community-116")` |
+| Renderer 10 Dirs | 655 symbols | `analyze(operation:"communities", id:"community-70")` |
+| Renderer 5 Dirs | 515 symbols | `analyze(operation:"communities", id:"community-46")` |
+| Cms 7 Dirs Main | 501 symbols | `analyze(operation:"communities", id:"community-108")` |
+| Renderer 8 Dirs | 495 symbols | `analyze(operation:"communities", id:"community-111")` |
+| Cms 5 Dirs Error | 482 symbols | `analyze(operation:"communities", id:"community-106")` |
+| Admin 8 Dirs | 415 symbols | `analyze(operation:"communities", id:"community-32")` |
+| Renderer 7 Dirs | 315 symbols | `analyze(operation:"communities", id:"community-103")` |
+| Renderer Renderadminentitylist | 235 symbols | `analyze(operation:"communities", id:"community-69")` |
+| Cms 3 Dirs Findmediausages | 213 symbols | `analyze(operation:"communities", id:"community-113")` |
+| Api 3 Dirs | 209 symbols | `analyze(operation:"communities", id:"community-44")` |
+| Cms 4 Dirs | 197 symbols | `analyze(operation:"communities", id:"community-112")` |
+| Cms 3 Dirs Collectreferencedmediadocs | 172 symbols | `analyze(operation:"communities", id:"community-114")` |
+
+<!-- gortex:communities:end -->

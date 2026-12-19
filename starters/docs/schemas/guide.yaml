@@ -1,0 +1,67 @@
+name: guide
+labels:
+  en: Guide
+folder: content/guides
+template: guide.html
+list_summary: [category, order]
+sort:
+  field: order
+  order: asc
+search:
+  scoped_index: true
+  exclude_from_global: false
+  badges:
+    en: Guide
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels: { en: Language }
+    type: select
+    required: true
+    options:
+      - labels: { en: English (en) }
+        value: en
+  - name: url
+    labels: { en: Page URL }
+    type: text
+    required: true
+  - name: title
+    labels: { en: Title }
+    type: text
+    required: true
+  - name: category
+    labels: { en: Category }
+    type: select
+    required: true
+    options:
+      - labels: { en: Getting Started }
+        value: Getting Started
+      - labels: { en: Authoring }
+        value: Authoring
+      - labels: { en: Operations }
+        value: Operations
+  - name: order
+    labels: { en: Sort Order }
+    type: text
+    required: true
+    placeholders: { en: "01" }
+  - name: summary
+    labels: { en: Summary }
+    type: text
+    required: true
+  - name: body
+    labels: { en: Guide Content }
+    type: markdown
+    required: true
+    components:
+      - accordion
+      - form
+  - name: seo
+    labels: { en: SEO }
+    type: component
+    component: seo
+    required: false

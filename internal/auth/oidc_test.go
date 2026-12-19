@@ -1,0 +1,354 @@
+package auth
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestVerifyIDTokenAndSessionCookie(t *testing.T) {
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	issuer := "https://idp.example.test/application/o/cms"
+	kid := "key-1"
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			switch r.URL.Path {
+			case "/application/o/cms/.well-known/openid-configuration":
+				_ = json.NewEncoder(rec).Encode(map[string]string{
+					"issuer":                 issuer,
+					"authorization_endpoint": issuer + "/authorize",
+					"token_endpoint":         issuer + "/token",
+					"jwks_uri":               issuer + "/jwks",
+				})
+			case "/application/o/cms/jwks":
+				_ = json.NewEncoder(rec).Encode(map[string]any{
+					"keys": []map[string]string{{
+						"kty": "RSA",
+						"kid": kid,
+						"alg": "RS256",
+						"n":   base64.RawURLEncoding.EncodeToString(privKey.N.Bytes()),
+						"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.E)).Bytes()),
+					}},
+				})
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	authn, err := NewAuthenticator(OIDCConfig{
+		Issuer:        issuer,
+		ClientID:      "cms-client",
+		SessionSecret: "super-secret-test-key",
+		HTTPClient:    client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !authn.Enabled() {
+		t.Fatal("expected OIDC authenticator to be enabled")
+	}
+
+	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid, "typ": "JWT"})
+	claims, _ := json.Marshal(map[string]any{
+		"iss":   issuer,
+		"aud":   "cms-client",
+		"sub":   "user-123",
+		"name":  "Dr. Alice",
+		"email": "alice@example.org",
+		"nonce": "n-1",
+		"roles": []string{"cms.editor"},
+		"exp":   time.Now().Add(time.Hour).Unix(),
+	})
+	signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwt := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+
+	sess, err := authn.VerifyIDToken(context.Background(), jwt, "n-1")
+	if err != nil {
+		t.Fatalf("VerifyIDToken failed: %v", err)
+	}
+	if sess.Sub != "user-123" || sess.Email != "alice@example.org" {
+		t.Fatalf("unexpected session: %+v", sess)
+	}
+
+	// Verify session cookie round-trip
+	req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	if err := authn.SetTestSessionCookie(req, *sess); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := authn.CurrentSession(req)
+	if !ok || got.Sub != "user-123" {
+		t.Fatalf("expected valid session cookie, got ok=%v sess=%+v", ok, got)
+	}
+}
+
+func TestOIDCCookiesSecureBehindHTTPSProxy(t *testing.T) {
+	authn, err := NewAuthenticator(OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		RedirectURL:   "https://cms.example.test/auth/callback",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	rec := httptest.NewRecorder()
+	authn.HandleLogout(rec, req)
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 || !cookies[0].Secure {
+		t.Fatalf("expected Secure cookie when RedirectURL is https, got %+v", cookies)
+	}
+
+	httpAuthn, err := NewAuthenticator(OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdReq := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	fwdReq.Header.Set("X-Forwarded-Proto", "https")
+	fwdRec := httptest.NewRecorder()
+	httpAuthn.HandleLogout(fwdRec, fwdReq)
+	fwdCookies := fwdRec.Result().Cookies()
+	if len(fwdCookies) == 0 || !fwdCookies[0].Secure {
+		t.Fatalf("expected Secure cookie when X-Forwarded-Proto is https, got %+v", fwdCookies)
+	}
+}
+
+func TestCanonicalOriginIgnoresForwardedHostAndSanitizes(t *testing.T) {
+	authn, err := NewAuthenticator(OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		PublicOrigin:  "https://cms.canonical.test",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Spoofed X-Forwarded-Host and Host must be ignored when PublicOrigin is configured.
+	req := httptest.NewRequest(http.MethodGet, "https://spoof.example.net/.well-known/oauth-protected-resource", nil)
+	req.Header.Set("X-Forwarded-Host", `evil.example.net", injected="1`)
+	rec := httptest.NewRecorder()
+	authn.HandleProtectedResourceMetadata(rec, req)
+	if !strings.Contains(rec.Body.String(), `"https://cms.canonical.test/api/mcp"`) {
+		t.Fatalf("expected canonical PublicOrigin in metadata, got %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "evil.example.net") {
+		t.Fatalf("X-Forwarded-Host must not leak into metadata: %s", rec.Body.String())
+	}
+
+	// Malformed Host without PublicOrigin must not inject quotes into WWW-Authenticate.
+	fallbackAuthn, err := NewAuthenticator(OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badReq := httptest.NewRequest(http.MethodPost, "https://cms.example.test/api/mcp", nil)
+	badReq.Host = `evil.test", error="invalid_token`
+	badReq.Header.Set("X-Forwarded-Host", "also-evil.test")
+	badRec := httptest.NewRecorder()
+	fallbackAuthn.RequireMCPAuth(func(w http.ResponseWriter, r *http.Request) {})(badRec, badReq)
+	www := badRec.Header().Get("WWW-Authenticate")
+	if strings.Contains(www, "evil.test") || strings.Contains(www, "also-evil.test") {
+		t.Fatalf("unexpected injected host in WWW-Authenticate: %q", www)
+	}
+}
+
+func TestRequireAuthPreservesReturnToAcrossOIDCLogin(t *testing.T) {
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	issuer := "https://idp.example.test/application/o/cms"
+	kid := "key-1"
+	var currentNonce string
+
+	signTestIDToken := func(nonce string) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid, "typ": "JWT"})
+		claims, _ := json.Marshal(map[string]any{
+			"iss":   issuer,
+			"aud":   "cms-client",
+			"sub":   "user-123",
+			"name":  "Dr. Alice",
+			"email": "alice@example.org",
+			"nonce": nonce,
+			"roles": []string{"cms.editor"},
+			"exp":   time.Now().Add(time.Hour).Unix(),
+		})
+		signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+		digest := sha256.Sum256([]byte(signingInput))
+		sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/application/o/cms/.well-known/openid-configuration":
+				_ = json.NewEncoder(rec).Encode(map[string]string{
+					"issuer":                 issuer,
+					"authorization_endpoint": issuer + "/authorize",
+					"token_endpoint":         issuer + "/token",
+					"jwks_uri":               issuer + "/jwks",
+				})
+			case "/application/o/cms/jwks":
+				_ = json.NewEncoder(rec).Encode(map[string]any{
+					"keys": []map[string]string{{
+						"kty": "RSA",
+						"kid": kid,
+						"alg": "RS256",
+						"n":   base64.RawURLEncoding.EncodeToString(privKey.N.Bytes()),
+						"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.E)).Bytes()),
+					}},
+				})
+			case "/application/o/cms/token":
+				_ = json.NewEncoder(rec).Encode(map[string]any{
+					"access_token": "acc-123",
+					"token_type":   "Bearer",
+					"expires_in":   3600,
+					"id_token":     signTestIDToken(currentNonce),
+				})
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	authn, err := NewAuthenticator(OIDCConfig{
+		Issuer:        issuer,
+		ClientID:      "cms-client",
+		RedirectURL:   "https://draft.example.test/auth/callback",
+		SessionSecret: "super-secret-test-key",
+		HTTPClient:    client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	targetPath := "/admin/entities/page/edit/home?lang=nl&tab=content"
+	protected := authn.RequireAuth(false, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// 1. Unauthenticated click on "Inhoud bewerken" redirects to /auth/login?next=...
+	req1 := httptest.NewRequest(http.MethodGet, targetPath, nil)
+	rec1 := httptest.NewRecorder()
+	protected(rec1, req1)
+	if rec1.Code != http.StatusFound {
+		t.Fatalf("expected 302 from RequireAuth, got %d", rec1.Code)
+	}
+	wantLogin := "/auth/login?next=" + url.QueryEscape(targetPath)
+	if got := rec1.Header().Get("Location"); got != wantLogin {
+		t.Fatalf("expected Location %q, got %q", wantLogin, got)
+	}
+
+	// 2. HandleLogin stores return_to in tx cookie and redirects to IdP authorize URL.
+	req2 := httptest.NewRequest(http.MethodGet, rec1.Header().Get("Location"), nil)
+	rec2 := httptest.NewRecorder()
+	authn.HandleLogin(rec2, req2)
+	if rec2.Code != http.StatusFound {
+		t.Fatalf("expected 302 from HandleLogin, got %d", rec2.Code)
+	}
+	authURL, err := url.Parse(rec2.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("invalid authorize Location: %v", err)
+	}
+	state := authURL.Query().Get("state")
+	currentNonce = authURL.Query().Get("nonce")
+	if state == "" || currentNonce == "" {
+		t.Fatalf("expected state and nonce in authorize URL %q", authURL.String())
+	}
+
+	var txCookie *http.Cookie
+	for _, c := range rec2.Result().Cookies() {
+		if c.Name == txCookieName {
+			txCookie = c
+			break
+		}
+	}
+	if txCookie == nil {
+		t.Fatal("expected cms_oidc_tx cookie from HandleLogin")
+	}
+
+	// 3. HandleCallback verifies token, sets session cookie, and redirects back to targetPath.
+	req3 := httptest.NewRequest(http.MethodGet, "/auth/callback?code=test-code&state="+url.QueryEscape(state), nil)
+	req3.AddCookie(txCookie)
+	rec3 := httptest.NewRecorder()
+	authn.HandleCallback(rec3, req3)
+	if rec3.Code != http.StatusFound {
+		t.Fatalf("expected 302 from HandleCallback, got %d (%s)", rec3.Code, rec3.Body.String())
+	}
+	if got := rec3.Header().Get("Location"); got != targetPath {
+		t.Fatalf("expected callback redirect to %q, got %q", targetPath, got)
+	}
+
+	// 4. Open-redirect and loop safety checks for sanitizeReturnTo.
+	unsafeInputs := []string{
+		"",
+		"https://evil.example/admin/",
+		"//evil.example/admin/",
+		"/\\evil.example",
+		"/auth/login",
+		"/auth/logout",
+		"/admin/\r\nSet-Cookie: x=1",
+	}
+	for _, in := range unsafeInputs {
+		if got := sanitizeReturnTo(in); got != "/admin/" {
+			t.Fatalf("sanitizeReturnTo(%q) = %q, want /admin/", in, got)
+		}
+	}
+
+	validInputs := []string{
+		"/admin/entities/page/edit/home?lang=nl&tab=content",
+		"/admin/templates/?file=blocks%2Fhero.html",
+	}
+	for _, in := range validInputs {
+		if got := sanitizeReturnTo(in); got != in {
+			t.Fatalf("sanitizeReturnTo(%q) = %q, want %q", in, got, in)
+		}
+	}
+}

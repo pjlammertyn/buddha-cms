@@ -1,0 +1,25 @@
+name: accordion
+labels:
+  nl: Accordeon / FAQ
+  fr: Accordéon / FAQ
+  en: FAQ / Accordion
+description: Uitklapbare veelgestelde vragen met vraag en antwoord
+fields:
+  - name: heading
+    labels:
+      nl: Titel (optioneel)
+      fr: Titre (optionnel)
+      en: Heading (optional)
+    type: text
+    required: false
+    placeholders:
+      nl: "Veelgestelde vragen"
+      fr: "Questions fréquentes"
+      en: "Frequently asked questions"
+  - name: items
+    labels:
+      nl: Vragen & Antwoorden
+      fr: Questions et réponses
+      en: Questions & Answers
+    type: textarea
+    required: true

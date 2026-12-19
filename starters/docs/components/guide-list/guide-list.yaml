@@ -1,0 +1,13 @@
+name: guide_list
+labels: { en: Guide Directory }
+description: Filterable directory of documentation guides sorted by order
+fields:
+  - name: placeholder
+    labels: { en: Search Placeholder }
+    type: text
+  - name: facet_label
+    labels: { en: Category Filter Label }
+    type: text
+  - name: page_size
+    labels: { en: Items Per Page }
+    type: text

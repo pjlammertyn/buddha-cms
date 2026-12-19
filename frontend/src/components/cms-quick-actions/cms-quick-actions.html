@@ -1,0 +1,33 @@
+<div class="cms-component cms-component-quick-actions">
+  {{- if .items}}
+  <section class="cms-quick-actions" aria-label="{{if .heading}}{{.heading}}{{else}}Snel naar{{end}}">
+    {{- if .heading}}
+    <h2 class="cms-quick-actions-heading">{{.heading}}</h2>
+    {{- end}}
+    <ul class="cms-quick-actions-grid">
+      {{- range (split .items "||")}}
+        {{- $parts := split . "::"}}
+        {{- if ge (len $parts) 2}}
+          {{- $label := trim (index $parts 0)}}
+          {{- $href := trim (index $parts 1)}}
+          {{- $icon := ""}}{{if ge (len $parts) 3}}{{$icon = trim (index $parts 2)}}{{end}}
+          {{- $desc := ""}}{{if ge (len $parts) 4}}{{$desc = trim (index $parts 3)}}{{end}}
+          {{- if and $label $href}}
+      <li class="cms-quick-action-card">
+        <a class="cms-quick-action-link" href="{{$href}}">
+          {{- if $icon}}
+          <img class="cms-quick-action-icon" src="{{$icon}}" alt="" aria-hidden="true" width="44" height="44" loading="lazy" decoding="async" />
+          {{- end}}
+          <span class="cms-quick-action-title">{{$label}}</span>
+          {{- if $desc}}
+          <span class="cms-quick-action-desc muted">{{$desc}}</span>
+          {{- end}}
+        </a>
+      </li>
+          {{- end}}
+        {{- end}}
+      {{- end}}
+    </ul>
+  </section>
+  {{- end}}
+</div>

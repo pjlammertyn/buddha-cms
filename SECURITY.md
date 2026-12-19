@@ -1,0 +1,45 @@
+# Security Policy — Buddha-CMS
+
+> **Be zen with your website security.**
+
+---
+
+## 1. Security Architecture Overview
+
+Buddha-CMS is engineered to minimize the production attack surface:
+
+- **Zero CMS / Admin Runtime in Production:** `cmd/cms` (Admin Studio, Git provider tokens, OIDC login, template/schema editors, Draft preview) runs **only** on the Draft instance. Live production serves static prerendered HTML (`dist/`) behind Nginx/Caddy/HAProxy alongside minimal `CGO_ENABLED=0` distroless `cmd/api` and optional `cmd/bot` containers.
+- **Dual-Origin Draft Isolation (Optional):** Setting `CMS_ADMIN_HOST` and `CMS_PREVIEW_HOST` enforces origin separation between the authenticated Admin UI (`cms_session`) and editable Draft preview HTML.
+- **Authentication & Fail-Closed RBAC (`internal/auth`, `internal/content/permissions.go`):**
+  - OIDC PKCE + JWKS RS256 verification with `HttpOnly`, `SameSite=Lax`, and HTTPS `Secure` cookies, canonical redirect origins (ignoring spoofable `X-Forwarded-Host`), `POST /auth/logout`, and `Sec-Fetch-Site` / `Origin` CSRF validation on mutations.
+  - Section and schema permissions (`content/permissions.yaml` + `schemas/*.yaml`) fail closed when unauthenticated or lacking matching allow rules (explicit deny always wins).
+- **XSS-Safe Rendering & Visual Editing (`internal/renderer`):**
+  - Markdown passes through Goldmark and `bluemonday`, stripping author-injected scripts, `on*` handlers, `style`, `srcdoc`, and forged `data-cms-*` attributes before visual-edit metadata is injected using per-render random nonces.
+  - Custom site Lit components discovered under `site/widgets/*/*.ts` and `site/components/*/*.ts` allowlist only validated HTML attribute names from YAML/TypeScript decorators and block event handlers (`on*`), `style`, and `srcdoc`.
+  - Trusted component `<style>` blocks are scoped deterministically (`data-s-<hash8>`), sanitized, and hoisted out-of-band after HTML sanitization.
+- **Forms & Results Bridge (`cmd/api`, `internal/forms`):**
+  - Public submissions (`POST /api/forms/{id}`) enforce ALTCHA proof-of-work (`ALTCHA_HMAC_SECRET`), `ReplayStore` nonce single-use checks, field validation, size limits, honeypot filtering, and `TRUSTED_PROXIES`-aware rate limiting.
+  - Reading/deleting stored submissions (`/api/form-results*`) **fails closed** unless both `FORM_RESULTS_ALLOWED_IPS` and `FORM_RESULTS_SECRET` match.
+- **Media, Document Parsing & Container Hardening:**
+  - Media uploads enforce server-derived MIME sniffing, pixel/megapixel decompression bounds (`<= 20,000` px / `<= 100 MP`), SVG sanitization, and sandboxed `/static/media_lib/` CSP headers (`default-src 'none'; sandbox`, `nosniff`).
+  - Document extraction in `internal/rag` bounds ZIP/OOXML entry counts and uncompressed sizes.
+  - SFTP transfers require verified host keys (`SFTP_KNOWN_HOSTS` / `SFTP_HOST_KEY`) by default, and `cmd/bot` isolates LLM calls over an internal network with zero host ports plus a deterministic phone/URL answer verifier.
+
+---
+
+## 2. Supported Versions
+
+Security updates are applied directly to the `main` branch and released container tags on `ghcr.io/pjlammertyn/buddha-cms/*`.
+
+---
+
+## 3. Reporting a Vulnerability
+
+Please **do not** open a public GitHub issue for security vulnerabilities.
+
+Instead, report suspected vulnerabilities privately via **GitHub Security Advisories** (`Security -> Advisories -> Report a vulnerability` in the [`buddha-cms`](https://github.com/pjlammertyn/buddha-cms) repository) with:
+- A clear description of the vulnerability and affected component (`cmd/cms`, `cmd/api`, `cmd/bot`, `cmd/prerender`, `internal/*`, or `frontend/`).
+- Minimal steps or a proof-of-concept to reproduce the issue.
+- Potential impact and suggested remediation, if known.
+
+We aim to acknowledge reports promptly, validate the issue, and coordinate a fix before public disclosure.

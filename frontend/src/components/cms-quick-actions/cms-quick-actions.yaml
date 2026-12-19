@@ -1,0 +1,25 @@
+name: quick_actions
+labels:
+  nl: Snelle actiekaarten
+  fr: Cartes d'action rapide
+  en: Quick Action Cards
+description: Overzicht van snelle actiekaarten met titel, link, optioneel icoon en beschrijving
+fields:
+  - name: heading
+    labels:
+      nl: Titel (optioneel)
+      fr: Titre (optionnel)
+      en: Heading (optional)
+    type: text
+    required: false
+    placeholders:
+      nl: "Snel naar"
+      fr: "Accès rapide"
+      en: "Quick links"
+  - name: items
+    labels:
+      nl: Actiekaarten
+      fr: Cartes d'action
+      en: Action Cards
+    type: textarea
+    required: true

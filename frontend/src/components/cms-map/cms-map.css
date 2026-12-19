@@ -1,0 +1,27 @@
+@layer cms {
+/* Embedded interactive map (<cms-map>) */
+.cms-component-map {
+  margin: 1.5rem 0;
+}
+
+.cms-map-figure {
+  margin: 0;
+}
+
+.cms-map-iframe {
+  display: block;
+  width: 100%;
+  height: 450px;
+  border: 0;
+  border-radius: var(--radius);
+}
+
+.cms-embed-fallback {
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--muted);
+  background: var(--surface);
+  font-size: 0.9rem;
+}
+}

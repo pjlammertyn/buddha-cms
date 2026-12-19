@@ -1,0 +1,75 @@
+@layer cms {
+/* Accessible FAQ Accordion (<cms-accordion>) */
+.cms-accordion {
+  margin: 1.5rem 0;
+}
+
+.cms-accordion-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+}
+
+.cms-accordion-header h2 {
+  margin: 0;
+}
+
+.cms-accordion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.cms-accordion-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.cms-accordion-item.is-open {
+  border-color: var(--accent-border, var(--primary));
+}
+
+.cms-accordion-title {
+  margin: 0;
+}
+
+.cms-accordion-trigger {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.95rem 1.15rem;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cms-accordion-trigger:hover {
+  background: var(--surface-subtle);
+}
+
+.cms-accordion-icon {
+  font-size: 1.25rem;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.cms-accordion-panel {
+  padding: 0 1.15rem 1rem;
+  color: var(--text);
+  border-top: 1px solid var(--surface-subtle);
+}
+
+.cms-accordion-panel p {
+  margin: 0.75rem 0 0;
+}
+}

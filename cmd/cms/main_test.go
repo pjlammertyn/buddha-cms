@@ -1,0 +1,1597 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"buddha-cms/internal/auth"
+	"buddha-cms/internal/content"
+	"buddha-cms/internal/gitstore"
+	"buddha-cms/internal/renderer"
+)
+
+func newTestCMSServer(t *testing.T) *cmsServer {
+	t.Helper()
+	store, err := gitstore.NewMemoryProvider(
+		filepath.Join("..", "..", "site", "content"),
+		filepath.Join("..", "..", "site", "schemas"),
+	)
+	if err != nil {
+		t.Fatalf("NewMemoryProvider failed: %v", err)
+	}
+	// Note: NewMemoryProvider keys are relative to cwd; normalize by seeding from repo root if run from cmd/cms.
+	// Let's seed explicitly in-memory so test is independent of working directory.
+	_ = store
+	mem, _ := gitstore.NewMemoryProvider()
+	ctx := t.Context()
+	_ = mem.SaveFile(ctx, "live", "schemas/specialism.yaml", []byte("name: specialism\nlabel: Specialism\nfolder: content/specialisms\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed")
+	_ = mem.SaveFile(ctx, "draft", "schemas/specialism.yaml", []byte("name: specialism\nlabel: Specialism\nfolder: content/specialisms\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed")
+	doctorSchemaYAML := []byte("name: doctor\nlabel: Doctor\nfolder: content/doctors\nfields:\n  - name: title\n    label: Title\n    type: text\n  - name: specialisms\n    label: Specialisms\n    type: multiselect\n    relation: specialisms\n")
+	_ = mem.SaveFile(ctx, "live", "schemas/doctor.yaml", doctorSchemaYAML, "seed")
+	_ = mem.SaveFile(ctx, "draft", "schemas/doctor.yaml", doctorSchemaYAML, "seed")
+	_ = mem.SaveFile(ctx, "live", "content/specialisms/cardiology.md", []byte("---\ntitle: Cardiology\n---\n\nHeart.\n"), "seed")
+	_ = mem.SaveFile(ctx, "draft", "content/specialisms/cardiology.md", []byte("---\ntitle: Cardiology\n---\n\nHeart.\n"), "seed")
+	_ = mem.SaveFile(ctx, "live", "content/doctors/dr-jan.md", []byte("---\ntitle: Dr. Jan\nspecialisms: [cardiology]\n---\n\nBio.\n"), "seed")
+	_ = mem.SaveFile(ctx, "draft", "content/doctors/dr-jan.md", []byte("---\ntitle: Dr. Jan\nspecialisms: [cardiology]\n---\n\nBio.\n"), "seed")
+
+	rend, err := renderer.New(filepath.Join("..", "..", "testdata", "site", "templates"))
+	if err != nil {
+		t.Fatalf("renderer.New failed: %v", err)
+	}
+
+	return &cmsServer{
+		store:     mem,
+		rend:      rend,
+		draftBranch: "draft",
+		liveBranch: "live",
+	}
+}
+
+func TestCMSWorkflowPreviewSaveUploadDiffPublish(t *testing.T) {
+	srv := newTestCMSServer(t)
+	h := srv.routes()
+
+	// 1. Live Draft preview (using default fallback route /nl/doctors/dr-jan/)
+	req := httptest.NewRequest(http.MethodGet, "/nl/doctors/dr-jan/", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Dr. Jan") {
+		t.Fatalf("expected 200 doctor preview, got %d", rec.Code)
+	}
+
+	// 2. Save entity with broken relation -> 422
+	badPayload := `{"frontmatter":{"title":"Dr. Test","specialisms":["missing"]},"body":"Hi"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-test", strings.NewReader(badPayload))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for broken relation, got %d", rec.Code)
+	}
+
+	// 3. Save valid entity -> 200
+	goodPayload := `{"frontmatter":{"title":"Dr. Test","specialisms":["cardiology"]},"body":"New bio"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-test", strings.NewReader(goodPayload))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid save, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Upload image -> WebP batch commit
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, _ := mw.CreateFormFile("file", "avatar.png")
+	img := image.NewRGBA(image.Rect(0, 0, 500, 500))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	_ = png.Encode(fw, img)
+	_ = mw.WriteField("slug", "dr-test")
+	_ = mw.WriteField("alt", "Dr. Test")
+	_ = mw.Close()
+
+	req = httptest.NewRequest(http.MethodPost, "/api/media/upload", &mpBuf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var asset content.ImageAsset
+	_ = json.Unmarshal(rec.Body.Bytes(), &asset)
+	if len(asset.Widths) != 3 || asset.Widths[0] != 64 || asset.Widths[1] != 200 || asset.Widths[2] != 500 {
+		t.Fatalf("unexpected uploaded asset widths: %+v", asset)
+	}
+
+	// 5. Diff Draft vs Live
+	req = httptest.NewRequest(http.MethodGet, "/api/review/diff", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dr-test.md") {
+		t.Fatalf("expected diff to include dr-test.md, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Publish Draft -> Live
+	req = httptest.NewRequest(http.MethodPost, "/api/review/publish", strings.NewReader(`{"title":"Publish"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"merged":true`) {
+		t.Fatalf("expected merged PR, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOIDCSchemaClaimPermissions(t *testing.T) {
+	srv := newTestCMSServer(t)
+	_ = srv.store.SaveFile(t.Context(), "draft", "schemas/specialism.yaml", []byte("name: specialism\nlabel: Specialism\nfolder: content/specialisms\npermissions:\n  read:\n    roles: [cms.reader, cms.editor]\n  write:\n    roles: [cms.editor]\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	// 1. Unauthenticated -> 401
+	req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when unauthenticated, got %d", rec.Code)
+	}
+
+	// 2. Reader can GET specialism, but POST returns 403
+	req = httptest.NewRequest(http.MethodGet, "/api/cms/entities/specialism/cardiology", nil)
+	_ = authn.SetTestSessionCookie(req, auth.UserSession{Sub: "r1", Claims: map[string]any{"roles": []string{"cms.reader"}}})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reader GET, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/cms/entities/specialism/neurology", strings.NewReader(`{"frontmatter":{"title":"Neurology"},"body":"Brain"}`))
+	_ = authn.SetTestSessionCookie(req, auth.UserSession{Sub: "r1", Claims: map[string]any{"roles": []string{"cms.reader"}}})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for reader POST, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Editor can POST specialism -> 200
+	req = httptest.NewRequest(http.MethodPost, "/api/cms/entities/specialism/neurology", strings.NewReader(`{"frontmatter":{"title":"Neurology"},"body":"Brain"}`))
+	_ = authn.SetTestSessionCookie(req, auth.UserSession{Sub: "e1", Claims: map[string]any{"roles": []string{"cms.editor"}}})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for editor POST, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Signed-in user with NO roles has read-only access to unrestricted admin pages/APIs, sees the
+	// no-roles notice on the dashboard, is blocked (403) on schemas restricting read claims, and is blocked (403) on writes.
+	_ = srv.store.SaveFile(t.Context(), "draft", "content/permissions.yaml", []byte("media:\n  allow:\n    roles: [cms.editor, cms.admin]\nschemas:\n  allow:\n    roles: [cms.admin]\ntemplates:\n  allow:\n    roles: [cms.admin]\ncss:\n  allow:\n    roles: [cms.admin]\npublish:\n  allow:\n    roles: [cms.admin]\n"), "seed perms")
+	noRoleSess := auth.UserSession{Sub: "norole", Email: "norole@example.com", Claims: map[string]any{"email": "norole@example.com"}}
+
+	for _, path := range []string{"/admin/", "/admin/media/", "/admin/templates/", "/admin/schemas/", "/admin/css/", "/api/media", "/api/admin/schemas", "/api/admin/templates", "/api/admin/css", "/api/cms/entities/doctor/dr-jan"} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		_ = authn.SetTestSessionCookie(req, noRoleSess)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 read-only for no-role user on GET %s, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if path == "/admin/" {
+			body := rec.Body.String()
+			if !strings.Contains(body, "admin-no-roles-notice") {
+				t.Fatalf("expected no-roles notice on /admin/ for user without roles")
+			}
+			if !strings.Contains(body, "/admin/media/") || !strings.Contains(body, "/admin/templates/") {
+				t.Fatalf("expected all admin sections visible in read-only mode on /admin/")
+			}
+		}
+	}
+
+	// Schema with explicit permissions.read claims must deny no-role users (403).
+	req = httptest.NewRequest(http.MethodGet, "/api/cms/entities/specialism/cardiology", nil)
+	_ = authn.SetTestSessionCookie(req, noRoleSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for no-role user on restricted schema GET /api/cms/entities/specialism/cardiology, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// User WITH a role should NOT see the no-roles banner on /admin/.
+	req = httptest.NewRequest(http.MethodGet, "/admin/", nil)
+	_ = authn.SetTestSessionCookie(req, auth.UserSession{Sub: "e1", Email: "editor@example.com", Claims: map[string]any{"roles": []string{"cms.editor"}}})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /admin/ for editor, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "admin-no-roles-notice") {
+		t.Fatalf("did not expect no-roles notice for user with assigned roles")
+	}
+
+	// Write endpoints must return 403 for no-role user.
+	writeChecks := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/cms/entities/specialism/test-ro", `{"frontmatter":{"title":"Blocked"},"body":""}`},
+		{http.MethodPost, "/api/admin/schemas/specialism", `{"content":"name: specialism\n"}`},
+		{http.MethodPost, "/api/admin/css/save", `{"path":"styles/custom.css","content":"body{}"}`},
+		{http.MethodPost, "/api/review/publish", `{}`},
+	}
+	for _, tc := range writeChecks {
+		req = httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		_ = authn.SetTestSessionCookie(req, noRoleSess)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for no-role user on %s %s, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestMediaDeleteUsageCheckAndSuccess(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	// Seed media.yaml with one in-use logo (referenced in templates/header.html) and one unused image
+	manifest := []byte(`- base: /static/media_lib/site-logo-a1b2c3d4
+  url: /static/media_lib/site-logo-a1b2c3d4/site-logo.svg
+  kind: file
+  filename: site-logo.svg
+  mime_type: image/svg+xml
+  alt: Site Logo
+  slug: site-logo
+  created_at: "2026-11-27T09:00:00Z"
+- base: /static/media_lib/unused-photo-deadbeef
+  widths: [400]
+  alt: Unused Photo
+  slug: unused-photo
+  created_at: "2026-11-27T08:00:00Z"
+`)
+	_ = srv.store.SaveFile(ctx, "draft", "content/media.yaml", manifest, "seed media")
+	_ = srv.store.SaveFile(ctx, "draft", "templates/header.html", []byte(`<img src="/static/media_lib/site-logo-a1b2c3d4/site-logo.svg">`), "seed header")
+	_ = srv.store.SaveFile(ctx, "draft", "media_lib/unused-photo-deadbeef/400w.webp", []byte("webp"), "seed unused")
+	srv.templatesDir = filepath.Join("..", "..", "testdata", "site", "templates")
+	h := srv.routes()
+
+	// 1. Attempting to delete logo referenced in templates/header.html -> 409 Conflict with usage list
+	req := httptest.NewRequest(http.MethodDelete, "/api/media?base=/static/media_lib/site-logo-a1b2c3d4", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for in-use media, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"in_use":true`) || !strings.Contains(rec.Body.String(), "templates/header.html") {
+		t.Fatalf("expected usage list mentioning templates/header.html, got: %s", rec.Body.String())
+	}
+
+	// 2. Deleting unused media -> 200 OK
+	req = httptest.NewRequest(http.MethodDelete, "/api/media?base=/static/media_lib/unused-photo-deadbeef", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for unused media delete, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"deleted":"/static/media_lib/unused-photo-deadbeef"`) {
+		t.Fatalf("unexpected delete response: %s", rec.Body.String())
+	}
+}
+
+func TestMediaReplaceImageAndDocument(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	manifest := []byte(`- base: /static/media_lib/dr-portrait-11112222
+  widths: [64, 200, 768, 1000]
+  title: Original Portrait
+  alt: Doctor Portrait
+  credit: Studio A
+  slug: dr-portrait
+  created_at: "2026-11-27T09:00:00Z"
+- base: /static/media_lib/patient-guide-33334444
+  url: /static/media_lib/patient-guide-33334444/patient-guide.pdf
+  kind: file
+  filename: patient-guide.pdf
+  mime_type: application/pdf
+  size: 9
+  title: Patient Guide
+  alt: Patient Guide PDF
+  slug: patient-guide
+  created_at: "2026-11-27T08:00:00Z"
+`)
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/media.yaml", manifest, "seed media")
+	for _, w := range []string{"64w.webp", "200w.webp", "768w.webp", "1000w.webp"} {
+		_ = srv.store.SaveFile(ctx, "draft", "site/media_lib/dr-portrait-11112222/"+w, []byte("old-"+w), "seed variant")
+	}
+	_ = srv.store.SaveFile(ctx, "draft", "site/media_lib/patient-guide-33334444/patient-guide.pdf", []byte("%PDF-old!"), "seed pdf")
+	h := srv.routes()
+
+	// 1. Replace image with smaller PNG (300x300 -> widths [64, 200, 300? no: ResponsiveWidths <= 300 is [64, 200]): obsolete 768w/1000w must be deleted
+	var imgBuf bytes.Buffer
+	mw := multipart.NewWriter(&imgBuf)
+	_ = mw.WriteField("base", "/static/media_lib/dr-portrait-11112222")
+	fw, _ := mw.CreateFormFile("file", "new-photo.png")
+	img := image.NewRGBA(image.Rect(0, 0, 300, 300))
+	img.Set(1, 1, color.RGBA{G: 200, A: 255})
+	_ = png.Encode(fw, img)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/media/replace", &imgBuf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 replacing image, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"base":"/static/media_lib/dr-portrait-11112222"`) ||
+		!strings.Contains(rec.Body.String(), `"title":"Original Portrait"`) ||
+		!strings.Contains(rec.Body.String(), `"credit":"Studio A"`) {
+		t.Fatalf("expected preserved base and metadata in replace response, got: %s", rec.Body.String())
+	}
+	if _, err := srv.store.GetFile(ctx, "draft", "site/media_lib/dr-portrait-11112222/1000w.webp"); err == nil {
+		t.Fatal("expected obsolete 1000w.webp to be deleted from Draft")
+	}
+	if fc, err := srv.store.GetFile(ctx, "draft", "site/media_lib/dr-portrait-11112222/200w.webp"); err != nil || !strings.HasPrefix(string(fc.Content), "RIFF") {
+		t.Fatalf("expected new WebP 200w.webp in Draft, got err=%v", err)
+	}
+
+	// 2. Replace PDF document with another local filename -> keeps URL and filename patient-guide.pdf
+	var docBuf bytes.Buffer
+	docMW := multipart.NewWriter(&docBuf)
+	_ = docMW.WriteField("base", "/static/media_lib/patient-guide-33334444")
+	docFW, _ := docMW.CreateFormFile("file", "revised-version-v2.pdf")
+	newPDF := []byte("%PDF-1.7-brand-new-content")
+	_, _ = docFW.Write(newPDF)
+	_ = docMW.Close()
+
+	req = httptest.NewRequest(http.MethodPost, "/api/media/replace", &docBuf)
+	req.Header.Set("Content-Type", docMW.FormDataContentType())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 replacing document, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"url":"/static/media_lib/patient-guide-33334444/patient-guide.pdf"`) ||
+		!strings.Contains(rec.Body.String(), `"title":"Patient Guide"`) {
+		t.Fatalf("expected preserved url and metadata for replaced pdf, got: %s", rec.Body.String())
+	}
+	fc, err := srv.store.GetFile(ctx, "draft", "site/media_lib/patient-guide-33334444/patient-guide.pdf")
+	if err != nil || string(fc.Content) != string(newPDF) {
+		t.Fatalf("expected overwritten PDF bytes in Draft store, got %q (err=%v)", string(fc.Content), err)
+	}
+
+	// 3. Reject image->PDF, PDF->DOCX, and missing asset
+	var badImgBuf bytes.Buffer
+	badImgMW := multipart.NewWriter(&badImgBuf)
+	_ = badImgMW.WriteField("base", "/static/media_lib/dr-portrait-11112222")
+	badImgFW, _ := badImgMW.CreateFormFile("file", "wrong.pdf")
+	_, _ = badImgFW.Write([]byte("%PDF-1.4"))
+	_ = badImgMW.Close()
+	req = httptest.NewRequest(http.MethodPost, "/api/media/replace", &badImgBuf)
+	req.Header.Set("Content-Type", badImgMW.FormDataContentType())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting PDF for image asset, got %d", rec.Code)
+	}
+
+	var badDocBuf bytes.Buffer
+	badDocMW := multipart.NewWriter(&badDocBuf)
+	_ = badDocMW.WriteField("base", "/static/media_lib/patient-guide-33334444")
+	badDocFW, _ := badDocMW.CreateFormFile("file", "wrong.docx")
+	_, _ = badDocFW.Write([]byte("docx"))
+	_ = badDocMW.Close()
+	req = httptest.NewRequest(http.MethodPost, "/api/media/replace", &badDocBuf)
+	req.Header.Set("Content-Type", badDocMW.FormDataContentType())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting DOCX for PDF asset, got %d", rec.Code)
+	}
+
+	var missBuf bytes.Buffer
+	missMW := multipart.NewWriter(&missBuf)
+	_ = missMW.WriteField("base", "/static/media_lib/nonexistent-00000000")
+	missFW, _ := missMW.CreateFormFile("file", "missing.pdf")
+	_, _ = missFW.Write([]byte("%PDF-1.4"))
+	_ = missMW.Close()
+	req = httptest.NewRequest(http.MethodPost, "/api/media/replace", &missBuf)
+	req.Header.Set("Content-Type", missMW.FormDataContentType())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown media base, got %d", rec.Code)
+	}
+}
+
+func TestAdminAndSiteAPISeparation(t *testing.T) {
+	// 1. By default (no SITE_API_URL), cmd/cms does NOT serve public Site API endpoints (/api/forms/*, /api/health),
+	//    only its own /api/cms/health endpoint.
+	srv := newTestCMSServer(t)
+	h := srv.routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cms/health", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"service":"cms"`) {
+		t.Fatalf("expected 200 on /api/cms/health, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/forms/contact", strings.NewReader(`{"fields":{"name":"Ada"}}`)))
+	if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected /api/forms/contact to NOT be served by cmd/cms without SITE_API_URL, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. When SITE_API_URL is set (local dev without Nginx/HAProxy), non-CMS /api/* requests forward to the separate Site API server.
+	siteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"upstream":"site-api","path":"` + r.URL.Path + `"}`))
+	}))
+	defer siteAPI.Close()
+
+	srv.siteAPIURL = siteAPI.URL
+	hProxied := srv.routes()
+
+	rec = httptest.NewRecorder()
+	hProxied.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/forms/contact", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"upstream":"site-api"`) {
+		t.Fatalf("expected /api/forms/contact to proxy to separate Site API, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// CMS Admin API routes still stay on cmd/cms even when SITE_API_URL is configured.
+	rec = httptest.NewRecorder()
+	hProxied.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cms/health", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"service":"cms"`) {
+		t.Fatalf("expected /api/cms/health to remain on cmd/cms, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminCSSListsThemesReadOnlyAndBlocksThemeSave(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+	_ = srv.store.SaveFile(ctx, "draft", "styles/custom.css", []byte("body { color: #111; }"), "seed custom css")
+	_ = srv.store.SaveFile(ctx, "draft", "styles/themes/light.css", []byte(":root { --bg: #fff; }"), "seed light theme")
+	_ = srv.store.SaveFile(ctx, "draft", "styles/themes/dark.css", []byte(":root { --bg: #000; }"), "seed dark theme")
+	_ = srv.store.SaveFile(ctx, "draft", "site/components/demo-card/demo-card.css", []byte(".demo-card { color: red; }"), "seed component css")
+	h := srv.routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/css", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/admin/css, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"path":"site/styles/custom.css"`) {
+		t.Fatalf("expected site/styles/custom.css in response, got: %s", body)
+	}
+	if !strings.Contains(body, `"path":"styles/themes/light.css"`) || !strings.Contains(body, `"read_only":true`) {
+		t.Fatalf("expected read-only theme CSS files in response, got: %s", body)
+	}
+	if strings.Contains(body, "site/components/") {
+		t.Fatalf("expected site component CSS to be excluded from /api/admin/css, got: %s", body)
+	}
+	if strings.Contains(body, "frontend/src/components/") || strings.Contains(body, `"name":"engine/`) {
+		t.Fatalf("expected built-in engine component CSS to be excluded from /api/admin/css, got: %s", body)
+	}
+
+	// Attempting to overwrite a theme CSS file must be rejected with 400 Bad Request
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/css/save", strings.NewReader(`{"path":"styles/themes/light.css","content":"body{}"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting theme CSS save, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSaveNewSchemaAutoCreatesStarterTemplates(t *testing.T) {
+	srv := newTestCMSServer(t)
+	h := srv.routes()
+
+	schemaYAML := `name: article
+label: Article
+folder: content/articles
+template: article.html
+overview:
+  enabled: true
+  template: articles.html
+fields:
+  - name: lang
+    label: Language
+    type: select
+    required: true
+    options:
+      - label: Nederlands
+        value: nl
+  - name: url
+    label: URL
+    type: text
+    required: true
+  - name: title
+    label: Title
+    type: text
+    required: true
+  - name: summary
+    label: Summary
+    type: text
+  - name: body
+    label: Content
+    type: markdown
+`
+	payload, _ := json.Marshal(map[string]string{"content": schemaYAML})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/schemas/article", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving new schema, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"site/templates/article.html"`) ||
+		!strings.Contains(rec.Body.String(), `"site/templates/article.css"`) ||
+		!strings.Contains(rec.Body.String(), `"site/templates/articles.html"`) ||
+		!strings.Contains(rec.Body.String(), `"site/templates/articles.css"`) {
+		t.Fatalf("expected created_templates to list article.html/.css and articles.html/.css, got: %s", rec.Body.String())
+	}
+
+	// Verify generated HTML & sibling CSS templates exist in Draft store and pass validation
+	ctx := t.Context()
+	detailFC, err := srv.store.GetFile(ctx, "draft", "site/templates/article.html")
+	if err != nil {
+		t.Fatalf("expected site/templates/article.html in Draft store: %v", err)
+	}
+	if strings.Contains(string(detailFC.Content), "<style scoped") {
+		t.Fatalf("expected generated article.html not to embed <style scoped>, got: %s", string(detailFC.Content))
+	}
+	detailCSSFC, err := srv.store.GetFile(ctx, "draft", "site/templates/article.css")
+	if err != nil {
+		t.Fatalf("expected site/templates/article.css in Draft store: %v", err)
+	}
+	ovFC, err := srv.store.GetFile(ctx, "draft", "site/templates/articles.html")
+	if err != nil {
+		t.Fatalf("expected site/templates/articles.html in Draft store: %v", err)
+	}
+	ovCSSFC, err := srv.store.GetFile(ctx, "draft", "site/templates/articles.css")
+	if err != nil {
+		t.Fatalf("expected site/templates/articles.css in Draft store: %v", err)
+	}
+	site, _, _ := srv.loadDraftSite(ctx)
+	if res := srv.getRenderer().ValidateTemplate(srv.templatesDir, "article.html", string(detailFC.Content), site); !res.OK {
+		t.Fatalf("generated detail template failed validation: %+v", res)
+	}
+	if ok, msg, line := renderer.ValidateCSS(string(detailCSSFC.Content)); !ok {
+		t.Fatalf("generated detail CSS failed validation (line %d): %s", line, msg)
+	}
+	if res := srv.getRenderer().ValidateTemplate(srv.templatesDir, "articles.html", string(ovFC.Content), site); !res.OK {
+		t.Fatalf("generated overview template failed validation: %+v", res)
+	}
+	if ok, msg, line := renderer.ValidateCSS(string(ovCSSFC.Content)); !ok {
+		t.Fatalf("generated overview CSS failed validation (line %d): %s", line, msg)
+	}
+
+	// Re-saving schema must NOT overwrite existing custom HTML or CSS template edits
+	_ = srv.store.SaveFile(ctx, "draft", "site/templates/article.html", []byte("<h1>Custom</h1>"), "custom edit")
+	_ = srv.store.SaveFile(ctx, "draft", "site/templates/article.css", []byte(".custom { color: blue; }\n"), "custom css edit")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/schemas/article", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on second save, got %d", rec.Code)
+	}
+	afterFC, _ := srv.store.GetFile(ctx, "draft", "site/templates/article.html")
+	if string(afterFC.Content) != "<h1>Custom</h1>" {
+		t.Fatalf("expected existing template not to be overwritten, got: %s", string(afterFC.Content))
+	}
+	afterCSSFC, _ := srv.store.GetFile(ctx, "draft", "site/templates/article.css")
+	if string(afterCSSFC.Content) != ".custom { color: blue; }\n" {
+		t.Fatalf("expected existing template CSS not to be overwritten, got: %s", string(afterCSSFC.Content))
+	}
+}
+
+func TestAdminTemplateSplitHTMLAndCSSLifecycle(t *testing.T) {
+	srv := newTestCMSServer(t)
+	srv.templatesDir = filepath.Join("..", "..", "testdata", "site", "templates")
+	ctx := t.Context()
+	_ = srv.store.SaveFile(ctx, "draft", "site/templates/doctor.html", []byte("<article><h1>{{.Current.Title}}</h1></article>"), "seed doctor html")
+	_ = srv.store.SaveFile(ctx, "draft", "site/templates/doctor.css", []byte(".entity-header { padding: 1rem; }\n"), "seed doctor css")
+	h := srv.routes()
+
+	// 1. GET /api/admin/templates includes css_path and css_content
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/templates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/admin/templates, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Templates []struct {
+			Name       string `json:"name"`
+			CSSPath    string `json:"css_path"`
+			CSSContent string `json:"css_content"`
+		} `json:"templates"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode templates response: %v", err)
+	}
+	var foundDoctor bool
+	for _, it := range listResp.Templates {
+		if it.Name == "doctor.html" {
+			foundDoctor = true
+			if it.CSSPath != "site/templates/doctor.css" || !strings.Contains(it.CSSContent, ".entity-header") {
+				t.Fatalf("expected doctor.html to carry css_path and css_content, got %+v", it)
+			}
+		}
+	}
+	if !foundDoctor {
+		t.Fatalf("expected doctor.html in /api/admin/templates response")
+	}
+
+	// 2. POST /api/admin/templates/validate reports CSS errors with phase="css" and exact line
+	valPayload, _ := json.Marshal(map[string]string{
+		"path":        "blocks/custom_panel.html",
+		"content":     `{{define "block_custom_panel"}}<section class="panel"></section>{{end}}`,
+		"css_content": ".panel {\n  color: red;\n",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/templates/validate", bytes.NewReader(valPayload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from validate, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"phase":"css"`) || !strings.Contains(rec.Body.String(), `"line":1`) {
+		t.Fatalf("expected phase=css and line=1 from CSS validation error, got: %s", rec.Body.String())
+	}
+
+	// 3. POST /api/admin/templates/save writes both .html and sibling .css
+	savePayload, _ := json.Marshal(map[string]string{
+		"path":        "blocks/custom_panel.html",
+		"content":     `{{define "block_custom_panel"}}<section class="panel"></section>{{end}}`,
+		"css_content": ".panel { padding: 1rem; }\n",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/templates/save", bytes.NewReader(savePayload)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"css_path":"site/templates/blocks/custom_panel.css"`) {
+		t.Fatalf("expected 200 and css_path on template save, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if fc, err := srv.store.GetFile(ctx, "draft", "site/templates/blocks/custom_panel.css"); err != nil || !strings.Contains(string(fc.Content), "padding: 1rem") {
+		t.Fatalf("expected custom_panel.css in Draft store, err=%v", err)
+	}
+
+	// 4. Saving empty css_content deletes the sibling .css file
+	clearPayload, _ := json.Marshal(map[string]string{
+		"path":        "blocks/custom_panel.html",
+		"content":     `{{define "block_custom_panel"}}<section class="panel"></section>{{end}}`,
+		"css_content": "",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/templates/save", bytes.NewReader(clearPayload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 clearing template CSS, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := srv.store.GetFile(ctx, "draft", "site/templates/blocks/custom_panel.css"); err == nil {
+		t.Fatalf("expected custom_panel.css to be deleted when css_content is empty")
+	}
+
+	// 5. Re-save with CSS and then DELETE /api/admin/templates removes both .html and .css
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/templates/save", bytes.NewReader(savePayload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 re-saving template with CSS, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/admin/templates?path=blocks/custom_panel.html", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting block template, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := srv.store.GetFile(ctx, "draft", "site/templates/blocks/custom_panel.html"); err == nil {
+		t.Fatalf("expected custom_panel.html to be deleted")
+	}
+	if _, err := srv.store.GetFile(ctx, "draft", "site/templates/blocks/custom_panel.css"); err == nil {
+		t.Fatalf("expected sibling custom_panel.css to be deleted alongside custom_panel.html")
+	}
+}
+
+func TestAdminListSchemasIncludesDetailAndOverviewTemplates(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/doctor.yaml", []byte("name: doctor\nlabel: Doctor\nfolder: content/doctors\ntemplate: doctor.html\noverview:\n  enabled: true\n  template: doctors.html\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed doctor with overview")
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/page.yaml", []byte("name: page\nlabel: Page\nfolder: content/pages\ntemplate: page.html\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed page")
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/settings.yaml", []byte("name: settings\nlabel: Settings\nsingleton: true\nfile: content/settings.yaml\nfields:\n  - name: site_title\n    label: Site Title\n    type: text\n"), "seed singleton settings")
+	h := srv.routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/schemas", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/admin/schemas, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var parsed struct {
+		Schemas []struct {
+			Name             string `json:"name"`
+			DetailTemplate   string `json:"detail_template"`
+			OverviewTemplate string `json:"overview_template"`
+		} `json:"schemas"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	byName := make(map[string]struct {
+		detail   string
+		overview string
+	})
+	for _, s := range parsed.Schemas {
+		byName[s.Name] = struct {
+			detail   string
+			overview string
+		}{detail: s.DetailTemplate, overview: s.OverviewTemplate}
+	}
+
+	if doc, ok := byName["doctor"]; !ok || doc.detail != "doctor.html" || doc.overview != "doctors.html" {
+		t.Fatalf("expected doctor schema to report doctor.html/doctors.html, got %+v (all=%+v)", doc, byName)
+	}
+	if page, ok := byName["page"]; !ok || page.detail != "page.html" || page.overview != "" {
+		t.Fatalf("expected page schema to report page.html and empty overview, got %+v", page)
+	}
+	if _, ok := byName["settings"]; ok {
+		t.Fatalf("expected built-in settings schema to be omitted from /api/admin/schemas, got %+v", byName)
+	}
+}
+
+func TestAdminSchemasBlocksBuiltInSettings(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/page.yaml", []byte("name: page\nlabel: Page\nfolder: site/content/pages\ntemplate: page.html\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed page")
+	_ = srv.store.SaveFile(ctx, "draft", "site/styles/themes/light.css", []byte(":root {}"), "seed light theme")
+	_ = srv.store.SaveFile(ctx, "draft", "site/styles/themes/dark.css", []byte(":root {}"), "seed dark theme")
+	_ = srv.store.SaveFile(ctx, "draft", "site/styles/themes/ocean.css", []byte(":root {}"), "seed ocean theme")
+	h := srv.routes()
+
+	// 1. /api/cms/schemas still auto-registers the built-in settings schema with discovered theme options
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/cms/schemas, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var cmsResp struct {
+		Schemas []struct {
+			Name   string `json:"name"`
+			Fields []struct {
+				Name    string `json:"name"`
+				Options []struct {
+					Value string `json:"value"`
+				} `json:"options"`
+			} `json:"fields"`
+		} `json:"schemas"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cmsResp); err != nil {
+		t.Fatalf("decode /api/cms/schemas: %v", err)
+	}
+	foundSettings := false
+	foundOcean := false
+	for _, sc := range cmsResp.Schemas {
+		if sc.Name != "settings" {
+			continue
+		}
+		foundSettings = true
+		for _, f := range sc.Fields {
+			if f.Name == "theme" {
+				for _, opt := range f.Options {
+					if opt.Value == "ocean" {
+						foundOcean = true
+					}
+				}
+			}
+		}
+	}
+	if !foundSettings {
+		t.Fatalf("expected /api/cms/schemas to include built-in settings schema")
+	}
+	if !foundOcean {
+		t.Fatalf("expected settings theme options to include dynamically discovered 'ocean' theme")
+	}
+
+	// 2. Saving settings schema by name or via YAML name is blocked with 403
+	recSave := httptest.NewRecorder()
+	h.ServeHTTP(recSave, httptest.NewRequest(http.MethodPost, "/api/admin/schemas/settings", strings.NewReader(`{"content":"name: settings\nfolder: site/content\nsingleton: true\n"}`)))
+	if recSave.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for POST /api/admin/schemas/settings, got %d: %s", recSave.Code, recSave.Body.String())
+	}
+
+	recCustom := httptest.NewRecorder()
+	h.ServeHTTP(recCustom, httptest.NewRequest(http.MethodPost, "/api/admin/schemas/custom", strings.NewReader(`{"content":"name: settings\nfolder: site/content\nsingleton: true\n"}`)))
+	if recCustom.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for POST /api/admin/schemas/custom with name: settings, got %d: %s", recCustom.Code, recCustom.Body.String())
+	}
+}
+
+func TestAdminSettingsDedicatedRouteAndRBAC(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/page.yaml", []byte("name: page\nlabels:\n  nl: Pagina\n  en: Page\n  fr: Page\nfolder: site/content/pages\ntemplate: page.html\nfields:\n  - name: title\n    labels:\n      nl: Titel\n      en: Title\n      fr: Titre\n    type: text\n"), "seed page")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/settings.yaml", []byte("site_title: Test Hospital\nlanguages: [nl]\ndefault_language: nl\n"), "seed settings")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+media:
+  allow:
+    roles: [cms.editor, cms.admin]
+templates:
+  allow:
+    roles: [cms.admin]
+schemas:
+  allow:
+    roles: [cms.admin]
+css:
+  allow:
+    roles: [cms.admin]
+publish:
+  allow:
+    roles: [cms.admin]
+content_types:
+  page:
+    allow:
+      roles: [cms.editor, cms.admin]
+  settings:
+    allow:
+      roles: [cms.admin]
+`), "seed permissions")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret-key",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	adminSess := auth.UserSession{Sub: "a1", Email: "admin@example.com", Claims: map[string]any{"roles": []string{"cms.admin"}}}
+	editorSess := auth.UserSession{Sub: "e1", Email: "editor@example.com", Claims: map[string]any{"roles": []string{"cms.editor"}}}
+
+	// 1. Admin gets direct settings form at /admin/settings/ (without /admin/entities/settings/ links)
+	req := httptest.NewRequest(http.MethodGet, "/admin/settings/", nil)
+	_ = authn.SetTestSessionCookie(req, adminSess)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /admin/settings/ for admin, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<cms-form type="settings" slug="site"`) {
+		t.Fatalf("expected <cms-form type=\"settings\" slug=\"site\"> on /admin/settings/, got:\n%s", body)
+	}
+	if !strings.Contains(body, `href="/admin/settings/"`) || strings.Contains(body, `/admin/entities/settings/`) {
+		t.Fatalf("expected Studio /admin/settings/ nav link and no /admin/entities/settings/ link, got:\n%s", body)
+	}
+
+	// 2. Editor is denied GET /admin/settings/ (403)
+	req = httptest.NewRequest(http.MethodGet, "/admin/settings/", nil)
+	_ = authn.SetTestSessionCookie(req, editorSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on GET /admin/settings/ for editor, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Dashboard shows /admin/settings/ for admin and hides it for editor
+	req = httptest.NewRequest(http.MethodGet, "/admin/", nil)
+	_ = authn.SetTestSessionCookie(req, adminSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `href="/admin/settings/"`) {
+		t.Fatalf("expected /admin/ to contain /admin/settings/ for admin (code=%d)", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/admin/", nil)
+	_ = authn.SetTestSessionCookie(req, editorSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `href="/admin/settings/"`) {
+		t.Fatalf("expected /admin/ to omit /admin/settings/ for editor (code=%d)", rec.Code)
+	}
+
+	// 4. Legacy /admin/entities/settings/ routes redirect to /admin/settings/
+	for _, legacyPath := range []string{"/admin/entities/settings/", "/admin/entities/settings/edit/site"} {
+		req = httptest.NewRequest(http.MethodGet, legacyPath, nil)
+		_ = authn.SetTestSessionCookie(req, adminSess)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/admin/settings/" {
+			t.Fatalf("expected 302 -> /admin/settings/ on %s, got %d Location=%q", legacyPath, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+func TestGetSchemasLoadsComponentsFromSchemasComponentsDir(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/components/seo.yaml", []byte("name: seo\nlabel: SEO\nfields:\n  - name: meta_title\n    label: Meta Title\n    type: text\n"), "seed seo component")
+	h := srv.routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/cms/schemas, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"name":"seo"`) || !strings.Contains(rec.Body.String(), `"meta_title"`) {
+		t.Fatalf("expected seo component to be returned by /api/cms/schemas, got: %s", rec.Body.String())
+	}
+}
+
+func TestAdminFileHistoryDiffAndRestore(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+	_ = srv.store.SaveFile(ctx, "draft", "styles/custom.css", []byte("body { color: #111; }\n"), "v1 custom css")
+	_ = srv.store.SaveFile(ctx, "draft", "styles/custom.css", []byte("body { color: #222; }\n.hero { padding: 2rem; }\n"), "v2 custom css")
+	h := srv.routes()
+
+	// 1. List file history returns newest-first commits
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history?path=styles/custom.css", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/admin/history, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var histResp struct {
+		Supported bool `json:"supported"`
+		Commits   []struct {
+			SHA     string `json:"sha"`
+			Message string `json:"message"`
+		} `json:"commits"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &histResp); err != nil {
+		t.Fatalf("unmarshal history: %v", err)
+	}
+	if !histResp.Supported || len(histResp.Commits) < 2 {
+		t.Fatalf("expected supported history with >=2 commits, got %+v", histResp)
+	}
+	v2SHA := histResp.Commits[0].SHA
+	v1SHA := histResp.Commits[1].SHA
+
+	// 2. Fetch old version content
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history/version?path=styles/custom.css&ref="+v1SHA, nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "#111") {
+		t.Fatalf("expected v1 content #111, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Diff between v1 and v2
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history/diff?path=styles/custom.css&from="+v1SHA+"&to="+v2SHA, nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"additions":2`) || !strings.Contains(rec.Body.String(), `"deletions":1`) {
+		t.Fatalf("expected diff with 2 additions and 1 deletion, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Restore v1 -> commits v1 content back onto Draft
+	restorePayload, _ := json.Marshal(map[string]string{"path": "styles/custom.css", "ref": v1SHA})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/history/restore", bytes.NewReader(restorePayload)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("expected 200 on restore, got %d: %s", rec.Code, rec.Body.String())
+	}
+	fc, err := srv.store.GetFile(ctx, "draft", "styles/custom.css")
+	if err != nil || !strings.Contains(string(fc.Content), "#111") || strings.Contains(string(fc.Content), "#222") {
+		t.Fatalf("expected Draft styles/custom.css to be restored to v1, got %q (err=%v)", string(fc.Content), err)
+	}
+}
+
+func TestAdminComponentsStudioAndCSSOverride(t *testing.T) {
+	srv := newTestCMSServer(t)
+	srv.templatesDir = filepath.Join("..", "..", "testdata", "site", "templates")
+	h := srv.routes()
+
+	// 1. Admin /admin/components/ page renders cms-studio-editor in components section
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/components/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `section="components"`) {
+		t.Fatalf("expected 200 with components studio section, got %d", rec.Code)
+	}
+
+	// 2. GET /api/admin/components lists site components, site widgets, and built-in widgets
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/components", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/admin/components, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Site    []struct{ Name string } `json:"site"`
+		Widgets []struct{ Name string } `json:"widgets"`
+		Builtin []struct{ Name string } `json:"builtin"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal /api/admin/components: %v", err)
+	}
+	hasName := func(items []struct{ Name string }, target string) bool {
+		for _, it := range items {
+			if it.Name == target {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasName(listResp.Site, "person") || !hasName(listResp.Widgets, "doctor-schedule") || !hasName(listResp.Builtin, "cms-accordion") {
+		t.Fatalf("expected person in site, doctor-schedule in widgets, cms-accordion in builtin; got site=%v widgets=%v builtin=%v", listResp.Site, listResp.Widgets, listResp.Builtin)
+	}
+
+	// 3. POST /api/admin/components/save creates a site CSS override for a built-in widget
+	overrideCSS := `.cms-accordion { border-radius: 1rem; }`
+	payload, _ := json.Marshal(map[string]string{
+		"path":    "site/components/cms-accordion/cms-accordion.css",
+		"content": overrideCSS,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/components/save", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving component CSS override, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. GET /styles/components/cms-accordion.css now serves the site override
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/styles/components/cms-accordion.css", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "border-radius: 1rem") {
+		t.Fatalf("expected site override CSS to be served at /styles/components/cms-accordion.css, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Allows editing .ts files under site/components/ in Studio
+	tsPayload, _ := json.Marshal(map[string]string{
+		"path":    "site/components/cms-accordion/cms-accordion-extra.ts",
+		"content": "export const ok = true;\n",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/components/save", bytes.NewReader(tsPayload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving .ts file in Studio, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Rejects unsupported file extensions in Studio
+	badPayload, _ := json.Marshal(map[string]string{
+		"path":    "site/components/cms-accordion/evil.sh",
+		"content": "echo hi",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/components/save", bytes.NewReader(badPayload)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting .sh save in Studio, got %d", rec.Code)
+	}
+
+	// 7. DELETE /api/admin/components/{name} removes the site component from Draft
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/admin/components/cms-accordion", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":"cms-accordion"`) {
+		t.Fatalf("expected 200 deleting site component, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 8. Saving and deleting a widget under site/widgets/ works with scope=widget
+	widgetPayload, _ := json.Marshal(map[string]string{
+		"path":    "site/widgets/my-widget/my-widget.ts",
+		"content": "export const myWidget = true;\n",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/components/save", bytes.NewReader(widgetPayload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving widget .ts file in Studio, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/admin/components/my-widget?scope=widget", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":"my-widget"`) {
+		t.Fatalf("expected 200 deleting widget bundle, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminFileHistoryRestoreRBACEnforcement(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	doctorSchema := `name: doctor
+label: Doctor
+folder: site/content/doctors
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: title
+    label: Title
+    type: text
+`
+	settingsSchema := `name: settings
+label: Settings
+folder: site/content
+singleton: true
+file: site/content/settings.yaml
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.admin]
+fields:
+  - name: site_title
+    label: Site Title
+    type: text
+`
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/doctor.yaml", []byte(doctorSchema), "seed doctor schema")
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/settings.yaml", []byte(settingsSchema), "seed settings schema")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte("templates:\n  allow:\n    roles: [cms.admin]\n"), "v1 perms")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte("templates:\n  allow:\n    roles: [cms.admin]\ncontent_types:\n  settings:\n    allow:\n      roles: [cms.admin]\n"), "v2 perms")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/doctors/dr-jan-nl.md", []byte("---\ntitle: Dr. Jan v1\n---\n\nBio v1.\n"), "v1 doc")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/doctors/dr-jan-nl.md", []byte("---\ntitle: Dr. Jan v2\n---\n\nBio v2.\n"), "v2 doc")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/settings.yaml", []byte("site_title: v1\n"), "v1 settings")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/settings.yaml", []byte("site_title: v2\n"), "v2 settings")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	getV1Ref := func(filePath string, sess auth.UserSession) string {
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/history?path="+filePath, nil)
+		_ = authn.SetTestSessionCookie(req, sess)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("history %s failed: %d %s", filePath, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Commits []struct {
+				SHA string `json:"sha"`
+			} `json:"commits"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if len(out.Commits) < 2 {
+			t.Fatalf("expected >= 2 commits for %s, got %+v", filePath, out)
+		}
+		return out.Commits[1].SHA
+	}
+
+	readerSess := auth.UserSession{Sub: "r1", Claims: map[string]any{"roles": []string{"cms.reader"}}}
+	editorSess := auth.UserSession{Sub: "e1", Claims: map[string]any{"roles": []string{"cms.editor"}}}
+	noRoleSess := auth.UserSession{Sub: "n1", Claims: map[string]any{"email": "none@example.com"}}
+
+	docV1 := getV1Ref("site/content/doctors/dr-jan-nl.md", readerSess)
+	setV1 := getV1Ref("site/content/settings.yaml", readerSess)
+
+	// 1. Attempting to inspect or restore permissions.yaml is blocked
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/history/restore", strings.NewReader(`{"path":"site/content/permissions.yaml","ref":"v1"}`))
+	_ = authn.SetTestSessionCookie(req, readerSess)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 400/403 restoring permissions.yaml, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Reader / zero-role user cannot restore doctor or settings
+	for _, sess := range []auth.UserSession{readerSess, noRoleSess} {
+		for _, tc := range []struct{ p, r string }{
+			{"site/content/doctors/dr-jan-nl.md", docV1},
+			{"site/content/settings.yaml", setV1},
+		} {
+			payload, _ := json.Marshal(map[string]string{"path": tc.p, "ref": tc.r})
+			req = httptest.NewRequest(http.MethodPost, "/api/admin/history/restore", bytes.NewReader(payload))
+			_ = authn.SetTestSessionCookie(req, sess)
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 for %s restoring %s, got %d: %s", sess.Sub, tc.p, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	// 3. Editor cannot restore settings.yaml (cms.admin only), but CAN restore doctor
+	setPayload, _ := json.Marshal(map[string]string{"path": "site/content/settings.yaml", "ref": setV1})
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/history/restore", bytes.NewReader(setPayload))
+	_ = authn.SetTestSessionCookie(req, editorSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for editor restoring settings.yaml, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	docPayload, _ := json.Marshal(map[string]string{"path": "site/content/doctors/dr-jan-nl.md", "ref": docV1})
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/history/restore", bytes.NewReader(docPayload))
+	_ = authn.SetTestSessionCookie(req, editorSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for editor restoring doctor, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStaticMediaSecurityHeaders(t *testing.T) {
+	srv := newTestCMSServer(t)
+	_ = srv.store.SaveFile(t.Context(), "draft", "site/media_lib/logo-12345678/logo.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), "seed svg")
+	h := srv.routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/media_lib/logo-12345678/logo.svg", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 serving media_lib SVG, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options nosniff, got %q", got)
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Fatalf("expected sandbox CSP header for media_lib, got %q", csp)
+	}
+}
+
+func TestP2SecurityHeadersCSRFOriginAndPostLogout(t *testing.T) {
+	srv := newTestCMSServer(t)
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret-key",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	// 1. Security headers + admin CSP + HTTPS HSTS
+	adminReq := httptest.NewRequest(http.MethodGet, "https://cms.example.test/admin/", nil)
+	adminReq.Header.Set("X-Forwarded-Proto", "https")
+	_ = authn.SetTestSessionCookie(adminReq, auth.UserSession{Sub: "u1", Email: "admin@example.test", Claims: map[string]any{"roles": []any{"cms.admin"}}})
+	adminRec := httptest.NewRecorder()
+	h.ServeHTTP(adminRec, adminReq)
+	if adminRec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected nosniff, got %q", adminRec.Header().Get("X-Content-Type-Options"))
+	}
+	if adminRec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("expected X-Frame-Options DENY, got %q", adminRec.Header().Get("X-Frame-Options"))
+	}
+	if !strings.Contains(adminRec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("expected admin CSP frame-ancestors 'none', got %q", adminRec.Header().Get("Content-Security-Policy"))
+	}
+	if adminRec.Header().Get("Strict-Transport-Security") == "" {
+		t.Fatal("expected HSTS header on HTTPS request")
+	}
+
+	// 2. GET /auth/logout must NOT be allowed (POST only)
+	getLogoutRec := httptest.NewRecorder()
+	h.ServeHTTP(getLogoutRec, httptest.NewRequest(http.MethodGet, "https://cms.example.test/auth/logout", nil))
+	if getLogoutRec.Code != http.StatusMethodNotAllowed && getLogoutRec.Code != http.StatusNotFound {
+		t.Fatalf("expected GET /auth/logout rejected, got %d", getLogoutRec.Code)
+	}
+
+	// 3. Cross-site Sec-Fetch-Site rejected with 403
+	csReq := httptest.NewRequest(http.MethodPost, "https://cms.example.test/api/admin/sync", nil)
+	csReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	csRec := httptest.NewRecorder()
+	h.ServeHTTP(csRec, csReq)
+	if csRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", csRec.Code)
+	}
+
+	// 4. Mismatched Origin rejected with 403
+	origReq := httptest.NewRequest(http.MethodPost, "https://cms.example.test/api/admin/sync", nil)
+	origReq.Header.Set("Origin", "https://evil.example.net")
+	origRec := httptest.NewRecorder()
+	h.ServeHTTP(origRec, origReq)
+	if origRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for mismatched Origin, got %d", origRec.Code)
+	}
+
+	// 5. Simple text/plain Content-Type on JSON API rejected with 415
+	ctReq := httptest.NewRequest(http.MethodPost, "https://cms.example.test/api/admin/sync", strings.NewReader("{}"))
+	ctReq.Header.Set("Content-Type", "text/plain")
+	ctRec := httptest.NewRecorder()
+	h.ServeHTTP(ctRec, ctReq)
+	if ctRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain on JSON API, got %d", ctRec.Code)
+	}
+}
+
+func TestP2OriginSeparationAdminVsPreview(t *testing.T) {
+	srv := newTestCMSServer(t)
+	srv.adminHost = "admin-draft.example.com"
+	srv.previewHost = "preview-draft.example.com"
+	h := srv.routes()
+
+	// Admin route on preview host must be blocked (404)
+	req := httptest.NewRequest(http.MethodGet, "https://preview-draft.example.com/admin/", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for /admin/ on preview host, got %d", rec.Code)
+	}
+
+	// Public preview page on admin host must redirect to preview host (never execute on admin origin)
+	req2 := httptest.NewRequest(http.MethodGet, "https://admin-draft.example.com/", nil)
+	req2.Header.Set("X-Forwarded-Proto", "https")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusFound || rec2.Header().Get("Location") != "https://preview-draft.example.com/" {
+		t.Fatalf("expected 302 redirect to preview host, got %d Location=%q", rec2.Code, rec2.Header().Get("Location"))
+	}
+
+	// Healthcheck remains reachable on any host (container probes)
+	req3 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/cms/health", nil)
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 for healthcheck on loopback host, got %d", rec3.Code)
+	}
+}
+
+func TestP2RBACReadSyncConcurrentSchemasAndCSSPath(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/settings.yaml", []byte(`name: settings
+label: Settings
+folder: content
+singleton: true
+file: content/settings.yaml
+fields:
+  - name: site_title
+    label: Site Title
+    type: text
+`), "seed settings schema")
+	_ = srv.store.SaveFile(ctx, "draft", "content/settings.yaml", []byte("site_title: Test\n"), "seed settings")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+templates:
+  allow:
+    roles: [cms.admin, cms.developer]
+schemas:
+  allow:
+    roles: [cms.admin, cms.developer]
+media:
+  allow:
+    roles: [cms.admin, cms.editor]
+publish:
+  allow:
+    roles: [cms.admin, cms.reviewer]
+css:
+  allow:
+    roles: [cms.admin]
+content_types:
+  settings:
+    allow:
+      roles: [cms.admin]
+`), "seed permissions")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret-key",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	readerSess := auth.UserSession{Sub: "r1", Email: "reader@example.test", Claims: map[string]any{"roles": []any{"cms.reader"}}}
+	adminSess := auth.UserSession{Sub: "a1", Email: "admin@example.test", Claims: map[string]any{"roles": []any{"cms.admin"}}}
+
+	// 1. Reader cannot read admin-only settings entity via /api/cms/entities/settings/site
+	reqRead := httptest.NewRequest(http.MethodGet, "/api/cms/entities/settings/site", nil)
+	_ = authn.SetTestSessionCookie(reqRead, readerSess)
+	recRead := httptest.NewRecorder()
+	h.ServeHTTP(recRead, reqRead)
+	if recRead.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for reader reading admin-only settings, got %d: %s", recRead.Code, recRead.Body.String())
+	}
+
+	// 2. Reader cannot trigger POST /api/admin/sync or /api/admin/search/rebuild
+	for _, ep := range []string{"/api/admin/sync", "/api/admin/search/rebuild"} {
+		req := httptest.NewRequest(http.MethodPost, ep, nil)
+		_ = authn.SetTestSessionCookie(req, readerSess)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for reader on %s, got %d", ep, rec.Code)
+		}
+	}
+
+	// 3. Concurrent handleGetSchemas does not race on cached schema fields
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+			_ = authn.SetTestSessionCookie(req, adminSess)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent /api/cms/schemas got %d", rec.Code)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// 4. handleAdminSaveCSS rejects backslash path and canonicalizes clean path
+	badCSS, _ := json.Marshal(map[string]string{"path": `site\styles\custom.css`, "content": "body { color: red; }"})
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/admin/css/save", bytes.NewReader(badCSS))
+	reqBad.Header.Set("Content-Type", "application/json")
+	_ = authn.SetTestSessionCookie(reqBad, adminSess)
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for backslash CSS path, got %d", recBad.Code)
+	}
+
+	uncleanCSS, _ := json.Marshal(map[string]string{"path": "site/styles/../styles/custom.css", "content": "body { color: #111; }"})
+	reqClean := httptest.NewRequest(http.MethodPost, "/api/admin/css/save", bytes.NewReader(uncleanCSS))
+	reqClean.Header.Set("Content-Type", "application/json")
+	_ = authn.SetTestSessionCookie(reqClean, adminSess)
+	recClean := httptest.NewRecorder()
+	h.ServeHTTP(recClean, reqClean)
+	if recClean.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving canonicalized custom.css, got %d: %s", recClean.Code, recClean.Body.String())
+	}
+	if !strings.Contains(recClean.Body.String(), `"path":"site/styles/custom.css"`) {
+		t.Fatalf("expected canonical path in response, got %s", recClean.Body.String())
+	}
+}
+
+func TestPreviewEntityRendersLiveHTMLWithoutSaving(t *testing.T) {
+	srv := newTestCMSServer(t)
+	h := srv.routes()
+
+	// Seed a page schema and existing saved contact-nl.md
+	_ = srv.store.SaveFile(t.Context(), "draft", "site/schemas/page.yaml", []byte(`name: page
+label: Pagina
+folder: site/content/pages
+template: page.html
+fields:
+  - name: lang
+    label: Taal
+    type: text
+  - name: url
+    label: URL
+    type: text
+  - name: title
+    label: Titel
+    type: text
+  - name: body
+    label: Body
+    type: markdown
+`), "seed page schema")
+	_ = srv.store.SaveFile(t.Context(), "draft", "site/content/pages/contact-nl.md", []byte("---\nlang: nl\nurl: /contact\ntitle: Origineel Contact\n---\n\nOriginele tekst.\n"), "seed contact page")
+	_ = srv.store.SaveFile(t.Context(), "draft", "site/content/pages/about-nl.md", []byte("---\nlang: nl\nurl: /over-ons\ntitle: Over ons\n---\n\nOver ons.\n"), "seed about page")
+
+	payload := map[string]any{
+		"frontmatter": map[string]any{
+			"lang":  "nl",
+			"url":   "/contact",
+			"title": "Concept Contact Live",
+		},
+		"body": "Niet-opgeslagen conceptinhoud voor Live.",
+	}
+	rawPayload, _ := json.Marshal(payload)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/cms/entities/page/contact-nl/preview", bytes.NewReader(rawPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for Live preview, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		OK    bool   `json:"ok"`
+		HTML  string `json:"html"`
+		Route string `json:"route"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode preview response: %v", err)
+	}
+	if !resp.OK || resp.Route != "/contact/" || resp.Title != "Concept Contact Live" {
+		t.Fatalf("unexpected preview metadata: %+v", resp)
+	}
+	if !strings.Contains(resp.HTML, "Concept Contact Live") || !strings.Contains(resp.HTML, "Niet-opgeslagen conceptinhoud voor Live.") {
+		t.Fatalf("expected unsaved draft content in rendered Live HTML, got:\n%s", resp.HTML)
+	}
+	if strings.Contains(resp.HTML, "cms-draft-banner") || strings.Contains(resp.HTML, "data-cms-edit") {
+		t.Fatalf("expected Live preview HTML without Draft banner or visual edit attrs, got:\n%s", resp.HTML)
+	}
+
+	// Verify the unsaved draft was NOT persisted to Draft store
+	fc, err := srv.store.GetFile(t.Context(), "draft", "site/content/pages/contact-nl.md")
+	if err != nil {
+		t.Fatalf("GetFile after preview failed: %v", err)
+	}
+	if strings.Contains(string(fc.Content), "Concept Contact Live") {
+		t.Fatalf("expected preview not to persist draft to store, got:\n%s", string(fc.Content))
+	}
+
+	// Duplicate route validation returns 422 Unprocessable Entity
+	dupPayload, _ := json.Marshal(map[string]any{
+		"frontmatter": map[string]any{
+			"lang":  "nl",
+			"url":   "/over-ons",
+			"title": "Dubbele route",
+		},
+		"body": "Test",
+	})
+	dupReq := httptest.NewRequest(http.MethodPost, "/api/cms/entities/page/contact-nl/preview", bytes.NewReader(dupPayload))
+	dupReq.Header.Set("Content-Type", "application/json")
+	dupRec := httptest.NewRecorder()
+	h.ServeHTTP(dupRec, dupReq)
+	if dupRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on duplicate route in preview, got %d: %s", dupRec.Code, dupRec.Body.String())
+	}
+}
+
+func TestCMSRequestLoggingMiddlewareLogsAPIAndErrorsSkipsStatic200(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOut)
+
+	srv := newTestCMSServer(t)
+	h := srv.routes()
+
+	healthReq := httptest.NewRequest(http.MethodGet, "/api/cms/health", nil)
+	healthReq.RemoteAddr = "127.0.0.1:41000"
+	healthReq.Header.Set("Authorization", "Bearer top-secret-token")
+	healthReq.Header.Set("Cookie", "cms_session=secret-cookie-value")
+	healthRec := httptest.NewRecorder()
+	h.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/cms/health, got %d", healthRec.Code)
+	}
+
+	errReq := httptest.NewRequest(http.MethodGet, "/api/admin/forms/invalid!id", nil)
+	errReq.RemoteAddr = "127.0.0.1:41001"
+	errReq.Header.Set("X-Forwarded-For", "198.51.100.42")
+	errRec := httptest.NewRecorder()
+	h.ServeHTTP(errRec, errReq)
+	if errRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid form id, got %d", errRec.Code)
+	}
+
+	static404Req := httptest.NewRequest(http.MethodGet, "/static/missing-asset.js", nil)
+	static404Req.RemoteAddr = "127.0.0.1:41002"
+	static404Rec := httptest.NewRecorder()
+	h.ServeHTTP(static404Rec, static404Req)
+	if static404Rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on missing static asset, got %d", static404Rec.Code)
+	}
+
+	// Verify static 200 requests are skipped directly by requestLoggingMiddleware
+	okStaticHandler := requestLoggingMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	static200Req := httptest.NewRequest(http.MethodGet, "/static/assets/main.js", nil)
+	static200Rec := httptest.NewRecorder()
+	okStaticHandler.ServeHTTP(static200Rec, static200Req)
+
+	logged := buf.String()
+	for _, want := range []string{
+		`cms: method=GET path="/api/cms/health" status=200`,
+		`cms: method=GET path="/api/admin/forms/invalid!id" status=400`,
+		`xff="198.51.100.42"`,
+		`error=`,
+		`cms: method=GET path="/static/missing-asset.js" status=404`,
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected cms log to contain %s, got:\n%s", want, logged)
+		}
+	}
+	if strings.Contains(logged, `/static/assets/main.js`) {
+		t.Fatalf("expected static 200 request to be skipped from logs, got:\n%s", logged)
+	}
+	if strings.Contains(logged, "top-secret-token") || strings.Contains(logged, "secret-cookie-value") {
+		t.Fatalf("expected Authorization and Cookie values never to appear in logs, got:\n%s", logged)
+	}
+}

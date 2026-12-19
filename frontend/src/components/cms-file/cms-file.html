@@ -1,0 +1,12 @@
+<div class="cms-component cms-component-file cms-file">
+  <a class="cms-file-card" href="{{.url}}" target="_blank" rel="noopener noreferrer">
+    <span class="cms-file-badge" aria-hidden="true">PDF / Bestand</span>
+    <span class="cms-file-meta">
+      <strong class="cms-file-title">{{if .label}}{{.label}}{{else if .title}}{{.title}}{{else}}Document downloaden{{end}}</strong>
+      {{- if .description}}
+      <span class="cms-file-desc muted">{{.description}}</span>
+      {{- end}}
+    </span>
+    <span class="cms-file-action" aria-hidden="true">Openen &rarr;</span>
+  </a>
+</div>

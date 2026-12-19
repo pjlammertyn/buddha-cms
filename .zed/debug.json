@@ -1,0 +1,51 @@
+[
+  {
+    "label": "Debug CMS + Draft Preview (cmd/cms)",
+    "adapter": "Delve",
+    "request": "launch",
+    "mode": "debug",
+    "program": "./cmd/cms",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "PORT": "8080",
+      "GIT_DRAFT_BRANCH": "draft",
+      "GIT_LIVE_BRANCH": "live"
+    },
+    "buildFlags": []
+  },
+  {
+    "label": "Debug Prerender CLI (cmd/prerender)",
+    "adapter": "Delve",
+    "request": "launch",
+    "mode": "debug",
+    "program": "./cmd/prerender",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "args": [
+      "-site", "./site",
+      "-frontend", "./frontend/dist",
+      "-out", "./dist"
+    ],
+    "buildFlags": []
+  },
+  {
+    "label": "Debug Production API (cmd/api)",
+    "adapter": "Delve",
+    "request": "launch",
+    "mode": "debug",
+    "program": "./cmd/api",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "PORT": "8081"
+    },
+    "buildFlags": []
+  },
+  {
+    "label": "Debug Go Tests (All Packages)",
+    "adapter": "Delve",
+    "request": "launch",
+    "mode": "test",
+    "program": "./...",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "buildFlags": []
+  }
+]

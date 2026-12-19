@@ -1,0 +1,86 @@
+@layer cms {
+/* Unified Content List Toolbar, Search & Filters (<cms-content-list>) */
+.content-list-toolbar {
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.15rem;
+  margin-bottom: 1rem;
+}
+
+.content-list-search {
+  flex: 1 1 260px;
+}
+
+.content-list-search .search-page-box {
+  margin-bottom: 0;
+}
+
+.content-list-search .search-input-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.content-list-search .search-page-input {
+  width: 100%;
+  padding: 0.55rem 0.85rem;
+  font-size: 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.content-list-search .search-page-input:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
+  border-color: var(--primary);
+}
+
+.content-list-search .search-spinner {
+  position: absolute;
+  right: 0.85rem;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 1rem;
+}
+
+.content-list-filters {
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.content-list-select {
+  flex: 0 1 240px;
+  min-width: 180px;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.content-list-select:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
+  border-color: var(--primary);
+}
+
+.content-list-status {
+  margin: 0 0 1rem;
+  font-size: 0.85rem;
+}
+
+.content-list-status:empty {
+  display: none;
+}
+}

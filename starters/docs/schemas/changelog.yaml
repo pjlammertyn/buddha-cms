@@ -1,0 +1,60 @@
+name: changelog
+labels:
+  en: Changelog
+folder: content/changelog
+template: changelog.html
+list_summary: [version, release_date]
+sort:
+  field: release_date
+  order: desc
+search:
+  scoped_index: true
+  exclude_from_global: false
+  badges:
+    en: Release
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels: { en: Language }
+    type: select
+    required: true
+    options:
+      - labels: { en: English (en) }
+        value: en
+  - name: url
+    labels: { en: Page URL }
+    type: text
+    required: true
+  - name: title
+    labels: { en: Release Title }
+    type: text
+    required: true
+  - name: version
+    labels: { en: Version }
+    type: text
+    required: true
+    placeholders: { en: "v1.1.0" }
+  - name: release_date
+    labels: { en: Release Date }
+    type: text
+    required: true
+    placeholders: { en: "2026-12-01" }
+  - name: summary
+    labels: { en: Summary }
+    type: text
+    required: true
+  - name: body
+    labels: { en: Release Notes }
+    type: markdown
+    required: true
+    components:
+      - accordion
+  - name: seo
+    labels: { en: SEO }
+    type: component
+    component: seo
+    required: false

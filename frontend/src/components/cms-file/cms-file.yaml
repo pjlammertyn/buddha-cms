@@ -1,0 +1,40 @@
+name: file
+labels:
+  nl: Mediabibliotheek-bestand
+  fr: Fichier de la médiathèque
+  en: Media Library File
+description: Downloadable document or file from the Media Library (PDF, DOCX, XLSX, etc.)
+fields:
+  - name: url
+    labels:
+      nl: Bestands-URL (/static/media_lib/...)
+      fr: URL du fichier (/static/media_lib/...)
+      en: File URL (/static/media_lib/...)
+    type: text
+    required: true
+    placeholders:
+      nl: "/static/media_lib/kunstwandeling-1ad50eed/kunstwandeling.pdf"
+      fr: "/static/media_lib/kunstwandeling-1ad50eed/kunstwandeling.pdf"
+      en: "/static/media_lib/kunstwandeling-1ad50eed/kunstwandeling.pdf"
+  - name: label
+    labels:
+      nl: Link- / documenttitel
+      fr: Titre du lien / document
+      en: Link / Document Title
+    type: text
+    required: true
+    placeholders:
+      nl: "Download brochure (PDF)"
+      fr: "Télécharger la brochure (PDF)"
+      en: "Download brochure (PDF)"
+  - name: description
+    labels:
+      nl: Korte beschrijving (optioneel)
+      fr: Brève description (optionnel)
+      en: Short Description (optional)
+    type: text
+    required: false
+    placeholders:
+      nl: "Optionele toelichting bij het document"
+      fr: "Explication optionnelle du document"
+      en: "Optional explanation for the document"

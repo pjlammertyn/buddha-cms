@@ -1,0 +1,95 @@
+package content
+
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ClaimRule defines allow and deny (disallow) JWT claim rules for a CMS section or content type.
+// Each map key is a JWT claim name (e.g. "roles", "groups", "email", "preferred_username")
+// and the value is a list of matching claim values.
+// Evaluation order:
+//  1. If any claim matches Deny, access is denied.
+//  2. If Allow is non-empty, access is granted only if at least one claim matches Allow.
+//  3. If both Allow and Deny are empty, access is allowed for any authenticated user.
+type ClaimRule struct {
+	Allow map[string][]string `yaml:"allow,omitempty" json:"allow,omitempty"`
+	Deny  map[string][]string `yaml:"deny,omitempty" json:"deny,omitempty"`
+}
+
+// Allowed reports whether claims satisfy this ClaimRule.
+func (r ClaimRule) Allowed(claims map[string]any) bool {
+	if len(r.Deny) > 0 && matchesAnyClaim(r.Deny, claims) {
+		return false
+	}
+	if len(r.Allow) == 0 {
+		return true
+	}
+	return matchesAnyClaim(r.Allow, claims)
+}
+
+// AdminPermissions holds claim-based allow/deny rules for admin sections and specific content types,
+// loaded from content/permissions.yaml.
+type AdminPermissions struct {
+	Media        ClaimRule            `yaml:"media,omitempty" json:"media,omitempty"`
+	Forms        ClaimRule            `yaml:"forms,omitempty" json:"forms,omitempty"`
+	Templates    ClaimRule            `yaml:"templates,omitempty" json:"templates,omitempty"`
+	Schemas      ClaimRule            `yaml:"schemas,omitempty" json:"schemas,omitempty"`
+	CSS          ClaimRule            `yaml:"css,omitempty" json:"css,omitempty"`
+	Publish      ClaimRule            `yaml:"publish,omitempty" json:"publish,omitempty"`
+	MCP          ClaimRule            `yaml:"mcp,omitempty" json:"mcp,omitempty"`
+	ContentTypes map[string]ClaimRule `yaml:"content_types,omitempty" json:"content_types,omitempty"`
+}
+
+// ParseAdminPermissions decodes content/permissions.yaml.
+func ParseAdminPermissions(data []byte) (*AdminPermissions, error) {
+	var p AdminPermissions
+	if err := yaml.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("content: parse admin permissions: %w", err)
+	}
+	return &p, nil
+}
+
+// AllowSection checks whether claims grant access to an admin section:
+// "media", "templates", "schemas", "css", or "publish".
+func (p *AdminPermissions) AllowSection(section string, claims map[string]any) bool {
+	if p == nil {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(section)) {
+	case "media":
+		return p.Media.Allowed(claims)
+	case "forms":
+		return p.Forms.Allowed(claims)
+	case "templates":
+		return p.Templates.Allowed(claims)
+	case "schemas":
+		return p.Schemas.Allowed(claims)
+	case "css":
+		return p.CSS.Allowed(claims)
+	case "publish":
+		return p.Publish.Allowed(claims)
+	case "mcp":
+		return p.MCP.Allowed(claims)
+	default:
+		return true
+	}
+}
+
+// AllowContentType checks whether claims grant access to a specific content type (e.g. "doctor", "specialism", "settings").
+func (p *AdminPermissions) AllowContentType(entityType string, claims map[string]any) bool {
+	if p == nil || len(p.ContentTypes) == 0 {
+		return true
+	}
+	key := strings.ToLower(strings.TrimSpace(entityType))
+	if rule, ok := p.ContentTypes[key]; ok {
+		return rule.Allowed(claims)
+	}
+	canonical := strings.TrimSuffix(key, "s")
+	if rule, ok := p.ContentTypes[canonical]; ok {
+		return rule.Allowed(claims)
+	}
+	return true
+}

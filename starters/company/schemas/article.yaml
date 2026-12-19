@@ -1,0 +1,61 @@
+name: article
+labels:
+  en: Article
+folder: content/articles
+template: article.html
+list_summary: [publish_date]
+sort:
+  field: publish_date
+  order: desc
+search:
+  scoped_index: true
+  exclude_from_global: false
+  badges:
+    en: Article
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels: { en: Language }
+    type: select
+    required: true
+    options:
+      - labels: { en: English (en) }
+        value: en
+  - name: url
+    labels: { en: Page URL }
+    type: text
+    required: true
+    placeholders: { en: /articles/why-static-first-security-wins }
+  - name: title
+    labels: { en: Title }
+    type: text
+    required: true
+  - name: publish_date
+    labels: { en: Publish Date }
+    type: text
+    required: true
+    placeholders: { en: "2026-12-01" }
+  - name: summary
+    labels: { en: Summary }
+    type: text
+    required: true
+  - name: services
+    labels: { en: Related Services }
+    type: multiselect
+    relation: services
+    required: false
+  - name: body
+    labels: { en: Body }
+    type: markdown
+    required: true
+    components:
+      - accordion
+  - name: seo
+    labels: { en: SEO }
+    type: component
+    component: seo
+    required: false

@@ -1,0 +1,13 @@
+name: service_list
+labels: { en: Service Directory }
+description: Filterable directory of all services
+fields:
+  - name: placeholder
+    labels: { en: Search Placeholder }
+    type: text
+  - name: facet_label
+    labels: { en: Category Filter Label }
+    type: text
+  - name: page_size
+    labels: { en: Items Per Page }
+    type: text

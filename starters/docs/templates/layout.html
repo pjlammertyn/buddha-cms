@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="{{.CurrentLang}}" data-theme="{{.Settings.Theme}}"{{if .ClientRouterEnabled}} data-client-router="true"{{end}}>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  {{- if .SEO.Canonical}}
+  <link rel="canonical" href="{{.SEO.Canonical}}">
+  {{- end}}
+  {{- range .SEO.Alternates}}
+  <link rel="alternate" hreflang="{{.Hreflang}}" href="{{.Href}}">
+  {{- end}}
+  {{- if .SEO.Description}}
+  <meta name="description" content="{{.SEO.Description}}">
+  {{- end}}
+  <meta property="og:title" content="{{.SEO.Title}}">
+  {{- if .SEO.Description}}
+  <meta property="og:description" content="{{.SEO.Description}}">
+  {{- end}}
+  {{- if .SEO.Robots}}
+  <meta name="robots" content="{{.SEO.Robots}}">
+  {{- end}}
+  <title>{{.SEO.Title}}</title>
+  <meta name="theme-color" content="{{.Settings.AccentColor}}">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{.MainCSS}}">
+  {{- range .ExtraCSS}}
+  <link rel="stylesheet" href="{{.}}">
+  {{- end}}
+  {{- if .CustomCSS}}
+  <link rel="stylesheet" href="{{.CustomCSS}}">
+  {{- end}}
+  {{- if .ScopedCSS}}
+  <style data-scoped>{{.ScopedCSS}}</style>
+  {{- end}}
+  {{- if .ImportMapHTML}}
+  {{.ImportMapHTML}}
+  {{- end}}
+  {{- range .PreloadJS}}
+  <link rel="modulepreload" href="{{.}}">
+  {{- end}}
+  {{- range .ExtraJS}}
+  <link rel="modulepreload" href="{{.}}">
+  {{- end}}
+  <script type="module">{{.LangScript}}</script>
+</head>
+<body style="--primary: {{.Settings.AccentColor}};">
+  <a class="skip-link visually-hidden" href="#main-content">Skip to main content</a>
+  {{template "site_header" .}}
+
+  <main id="main-content" class="container site-main" tabindex="-1">
+    {{if .Breadcrumbs}}
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <ol class="breadcrumb-list">
+        {{range $i, $c := .Breadcrumbs}}
+        <li class="breadcrumb-item">
+          {{if $i}}<span class="breadcrumb-sep" aria-hidden="true">&#8250;</span>{{end}}
+          {{if $c.Current}}
+          <span class="breadcrumb-current" aria-current="page">{{$c.Label}}</span>
+          {{else}}
+          <a class="breadcrumb-link" href="{{$c.URL}}">{{$c.Label}}</a>
+          {{end}}
+        </li>
+        {{end}}
+      </ol>
+    </nav>
+    {{end}}
+    {{.BodyHTML}}
+  </main>
+
+  {{template "site_footer" .}}
+
+  {{- if .MainJS}}
+  <script type="module" src="{{.MainJS}}"></script>
+  {{- else if .LazySearchScript}}
+  <script type="module">{{.LazySearchScript}}</script>
+  {{- end}}
+  {{- range .ExtraJS}}
+  <script type="module" src="{{.}}"></script>
+  {{- end}}
+</body>
+</html>

@@ -1,0 +1,52 @@
+# Reference Caddy v2 configuration for Draft:
+# Splits Draft-only CMS Admin API + MCP Server + Preview (cms:8080),
+# the isolated RAG Chat Bot (bot:8083), and the stateless public Site API (api:8081).
+#
+# Set SITE_DOMAIN (e.g. draft.example.com) and mount TLS certs at /etc/caddy/certs/.
+# HTTPS-only on port 8443 (no plain HTTP listener).
+
+{
+	auto_https disable_redirects
+	https_port 8443
+}
+
+https://{$SITE_DOMAIN:wwwdraft.example.com}:8443 {
+	tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+	# Security response headers tailored for Buddha-CMS Draft
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Frame-Options "SAMEORIGIN"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "accelerometer=(), autoplay=(), camera=(), encrypted-media=(), fullscreen=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(self), publickey-credentials-get=(), usb=(), xr-spatial-tracking=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com https://open.spotify.com https://w.soundcloud.com https://www.openstreetmap.org; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';"
+	}
+
+	# Draft-only CMS Admin API & MCP Server -> cmd/cms
+	@cms_api path /api/cms /api/cms/* /api/admin /api/admin/* /api/media /api/media/* /api/review /api/review/* /api/auth /api/auth/* /api/mcp /api/mcp/*
+	handle @cms_api {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	# Isolated RAG AI Chat Bot -> cmd/bot
+	handle /api/chat* {
+		request_body {
+			max_size 8KB
+		}
+		reverse_proxy 127.0.0.1:8082
+	}
+
+	# Dynamic public Site API (/api/contact, /api/health, /api/cost-estimates, /api/feedback/*, /api/surveys/*) -> cmd/api
+	handle /api/* {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	# Draft preview, /admin/* Studio UI, /auth/* OIDC, /.well-known/oauth-protected-resource, /static/*, /pagefind/*
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

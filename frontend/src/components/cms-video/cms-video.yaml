@@ -1,0 +1,58 @@
+name: video
+labels:
+  nl: Video (YouTube of Mediabibliotheek)
+  fr: Vidéo (YouTube ou Médiathèque)
+  en: Video (YouTube or Media Library)
+description: Responsive YouTube embed or Media Library HTML5 video (.mp4 / .webm) in text or card layout
+fields:
+  - name: link
+    labels:
+      nl: Video-URL (YouTube of /static/media_lib/.../*.mp4)
+      fr: URL de la vidéo (YouTube ou /static/media_lib/.../*.mp4)
+      en: Video URL (YouTube or /static/media_lib/.../*.mp4)
+    type: text
+    required: true
+    placeholders:
+      nl: "/static/media_lib/.../video.mp4 of https://www.youtube.com/watch?v=..."
+      fr: "/static/media_lib/.../video.mp4 ou https://www.youtube.com/watch?v=..."
+      en: "/static/media_lib/.../video.mp4 or https://www.youtube.com/watch?v=..."
+  - name: title
+    labels:
+      nl: Videotitel
+      fr: Titre de la vidéo
+      en: Video Title
+    type: text
+    required: true
+    placeholders:
+      nl: "Videotitel"
+      fr: "Titre de la vidéo"
+      en: "Video title"
+  - name: description
+    labels:
+      nl: Beschrijving (getoond in kaartweergave)
+      fr: Description (affichée en mode carte)
+      en: Description (shown in card layout)
+    type: text
+    required: false
+    placeholders:
+      nl: "Korte beschrijving van de video..."
+      fr: "Brève description de la vidéo..."
+      en: "Short description of the video..."
+  - name: type
+    labels:
+      nl: Indelingsstijl
+      fr: Style de mise en page
+      en: Layout Style
+    type: radio
+    required: false
+    options:
+      - labels:
+          nl: Tekst (titel boven video)
+          fr: Texte (titre au-dessus de la vidéo)
+          en: Text (title above video)
+        value: text
+      - labels:
+          nl: Kaart (video met beschrijving ernaast)
+          fr: Carte (vidéo avec description à côté)
+          en: Card (video with side description)
+        value: card

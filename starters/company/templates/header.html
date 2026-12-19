@@ -1,0 +1,31 @@
+{{define "site_header"}}
+<header class="site-header">
+  <div class="container site-header-inner">
+    <a class="brand" href="{{.HomeURL}}" aria-label="{{.Settings.SiteTitle}} — Home">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>{{.Settings.SiteTitle}}</span>
+    </a>
+
+    <nav class="site-nav" aria-label="Main navigation">
+      <a class="nav-link" href="/services/">Services</a>
+      <a class="nav-link" href="/articles/">Articles</a>
+      <a class="nav-link" href="/about/">About</a>
+      <a class="nav-link" href="/contact/">Contact</a>
+    </nav>
+
+    <div class="header-tools">
+      <search>
+        <cms-search mode="header" lang="{{.CurrentLang}}" action="{{.Labels.SearchURL}}" placeholder="{{.Labels.SearchPlaceholder}}">
+          <form class="header-search-form" action="{{.Labels.SearchURL}}" method="GET">
+            <input class="search-input" type="search" name="q" placeholder="{{.Labels.SearchPlaceholder}}" aria-label="{{.Labels.SearchPlaceholder}}" autocomplete="off">
+          </form>
+        </cms-search>
+      </search>
+      {{if .IsDraft}}
+      <a class="nav-cms-link" href="/admin/">Admin</a>
+      {{end}}
+      <a class="btn btn-primary" href="/contact/">Get in touch</a>
+    </div>
+  </div>
+</header>
+{{end}}

@@ -1,0 +1,21 @@
+@layer cms {
+/* Responsive Image Component (:::component:image / {{component "image"}}) */
+.cms-component-image {
+  margin: 1.5rem 0;
+}
+
+.cms-component-image img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  display: block;
+}
+
+.cms-component-image .image-caption {
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-top: 0.4rem;
+  font-style: italic;
+}
+}

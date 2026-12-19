@@ -1,0 +1,38 @@
+name: image
+labels:
+  nl: Afbeelding
+  fr: Image
+  en: Image
+description: Afbeelding met optioneel bijschrift en alternatieve tekst
+fields:
+  - name: url
+    labels:
+      nl: Afbeeldings-URL
+      fr: URL de l'image
+      en: Image URL
+    type: text
+    required: true
+    placeholders:
+      nl: "/static/media_lib/..."
+      fr: "/static/media_lib/..."
+      en: "/static/media_lib/..."
+  - name: alt
+    labels:
+      nl: Alt-tekst
+      fr: Texte alternatif
+      en: Alt Text
+    type: text
+    placeholders:
+      nl: "Korte beschrijving van de afbeelding"
+      fr: "Brève description de l'image"
+      en: "Short description of the image"
+  - name: caption
+    labels:
+      nl: Bijschrift
+      fr: Légende
+      en: Caption
+    type: text
+    placeholders:
+      nl: "Optioneel onderschrift"
+      fr: "Légende optionnelle"
+      en: "Optional caption"

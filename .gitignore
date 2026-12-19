@@ -1,0 +1,86 @@
+site/
+
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+__debug_bin.exe*
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.html
+coverage.txt
+coverage.xml
+*.coverprofile
+profile.cov
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env files
+.env
+.env.dev
+.env.draft
+.env.draft.*
+.env.live
+.env.live.*
+!.env.example
+!.env.draft.*.example
+!.env.live.*.example
+
+# Build outputs & frontend dependencies
+dist/
+frontend/dist/
+frontend/node_modules/
+.llm-models/
+lighthouse-report*/
+
+# Editor/IDE
+# .idea/
+# .vscode/
+
+# ==============================================================================
+# AI Agents & Coding Assistants (excluded from version control)
+# ==============================================================================
+.agent/
+.agents/
+.antigravity/
+.gemini/
+.claude/
+.codex/
+.cursor/
+.windsurf/
+.cline/
+.roo/
+.kilocode/
+.continue/
+.opencode/
+.copilot/
+.gortex/
+.aider*
+.cursorrules
+.cursorignore
+.windsurfrules
+.clinerules
+.roorules
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+CODEX.md
+COPILOT.md
+.github/copilot-instructions.md
+.mcp.json
+
+WAPPALYZER.md

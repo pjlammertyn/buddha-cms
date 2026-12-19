@@ -1,0 +1,172 @@
+name: settings
+labels:
+  nl: Site-instellingen & Layout
+  fr: Paramètres du site et mise en page
+  en: Site Settings & Layout
+folder: site/content
+singleton: true
+file: site/content/settings.yaml
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.admin]
+fields:
+  - name: site_title
+    labels:
+      nl: Sitetitel
+      fr: Titre du site
+      en: Site Title
+    type: text
+    required: true
+    placeholders:
+      nl: Mijn Organisatie
+      fr: Mon Organisation
+      en: My Organization
+  - name: site_url
+    labels:
+      nl: Publieke site-URL (voor sitemap.xml & robots.txt)
+      fr: URL publique du site (pour sitemap.xml et robots.txt)
+      en: Public Site URL (for sitemap.xml & robots.txt)
+    type: text
+    required: false
+    placeholders:
+      nl: https://example.com
+      fr: https://example.com
+      en: https://example.com
+  - name: seo_meta_title
+    labels:
+      nl: Standaard SEO-metatitel
+      fr: Méta-titre SEO par défaut
+      en: Default SEO Meta Title
+    type: text
+    required: false
+    placeholders:
+      nl: Mijn Organisatie | Officiële website
+      fr: Mon Organisation | Site officiel
+      en: My Organization | Official website
+  - name: seo_meta_description
+    labels:
+      nl: Standaard SEO-metabeschrijving
+      fr: Méta-description SEO par défaut
+      en: Default SEO Meta Description
+    type: textarea
+    required: false
+    placeholders:
+      nl: Officiële website van onze organisatie.
+      fr: Site officiel de notre organisation.
+      en: Official website of our organization.
+  - name: seo_keywords
+    labels:
+      nl: Standaard SEO-trefwoorden
+      fr: Mots-clés SEO par défaut
+      en: Default SEO Keywords
+    type: text
+    required: false
+    placeholders:
+      nl: Organisatie, Website, Informatie
+      fr: Organisation, Site web, Informations
+      en: Organization, Website, Information
+  - name: seo_og_image
+    labels:
+      nl: Standaard deelafbeelding (og:image / twitter:image)
+      fr: Image de partage par défaut (og:image / twitter:image)
+      en: Default Social Share Image (og:image / twitter:image)
+    type: text
+    required: false
+    placeholders:
+      nl: /static/media_lib/logo/logo.svg
+      fr: /static/media_lib/logo/logo.svg
+      en: /static/media_lib/logo/logo.svg
+  - name: theme
+    labels:
+      nl: Stijlthema van de site
+      fr: Thème visuel du site
+      en: Site Style Theme
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Licht (Standaard)
+          fr: Clair (Par défaut)
+          en: Light (Default)
+        value: light
+      - labels:
+          nl: Donker
+          fr: Sombre
+          en: Dark
+        value: dark
+  - name: accent_color
+    labels:
+      nl: Primaire accentkleur (Hex)
+      fr: Couleur d'accentuation principale (Hex)
+      en: Primary Accent Color (Hex)
+    type: text
+    required: true
+    placeholders:
+      nl: "#0f766e"
+      fr: "#0f766e"
+      en: "#0f766e"
+  - name: entity_layout
+    labels:
+      nl: Indeling van detailpagina's
+      fr: Mise en page des fiches
+      en: Entity Page Layout
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Zijbalk met media
+          fr: Barre latérale avec média
+          en: Sidebar Media Layout
+        value: sidebar
+      - labels:
+          nl: Gecentreerde redactionele indeling
+          fr: Mise en page éditoriale centrée
+          en: Centered Editorial Layout
+        value: centered
+  - name: default_language
+    labels:
+      nl: Standaardtaal
+      fr: Langue par défaut
+      en: Default Language
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Nederlands (nl)
+          fr: Nederlands (nl)
+          en: Nederlands (nl)
+        value: nl
+      - labels:
+          nl: Français (fr)
+          fr: Français (fr)
+          en: Français (fr)
+        value: fr
+      - labels:
+          nl: English (en)
+          fr: English (en)
+          en: English (en)
+        value: en
+  - name: languages
+    labels:
+      nl: Ingeschakelde talen
+      fr: Langues activées
+      en: Enabled Languages
+    type: multiselect
+    options:
+      - labels:
+          nl: Nederlands (nl)
+          fr: Nederlands (nl)
+          en: Nederlands (nl)
+        value: nl
+      - labels:
+          nl: Français (fr)
+          fr: Français (fr)
+          en: Français (fr)
+        value: fr
+      - labels:
+          nl: English (en)
+          fr: English (en)
+          en: English (en)
+        value: en

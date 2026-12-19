@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="{{.AdminLang}}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{.PageTitle}} — {{.Settings.SiteTitle}} Admin</title>
+  <link rel="icon" href="/static/buddha-cms-logo.png" type="image/png">
+  <link rel="icon" href="/static/favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" href="{{.MainCSS}}">
+  <link rel="stylesheet" href="{{.AdminCSS}}">
+  {{- if .ImportMapHTML}}
+  {{.ImportMapHTML}}
+  {{- end}}
+  {{- range .PreloadJS}}
+  <link rel="modulepreload" href="{{.}}">
+  {{- end}}
+</head>
+<body class="admin-body" style="--primary: {{.Settings.AccentColor}};">
+  <a class="skip-link visually-hidden" href="#main-content">{{if eq .AdminLang "nl"}}Naar hoofdinhoud{{else if eq .AdminLang "fr"}}Aller au contenu principal{{else}}Skip to main content{{end}}</a>
+  <header class="site-header admin-site-header">
+    <div class="container header-inner admin-header-inner">
+      <div class="admin-brand-wrap">
+        <a class="brand admin-brand" href="/admin/">
+          <img class="admin-brand-logo" src="/static/buddha-cms-logo.png" alt="" width="36" height="36" decoding="async" />
+          <span class="admin-brand-text">
+            <span class="admin-brand-cms">Buddha-CMS</span>
+            <span class="admin-brand-site">{{.Settings.SiteTitle}}</span>
+          </span>
+          <span class="admin-badge">{{t .AdminLang "nav.admin_badge"}}</span>
+        </a>
+      </div>
+
+      <nav class="site-nav admin-nav" aria-label="{{t .AdminLang "nav.aria_main"}}">
+        <a class="admin-nav-link" href="/admin/">{{t .AdminLang "nav.dashboard"}}</a>
+        {{if gt (len .Schemas) 0}}
+        <details class="admin-nav-dropdown">
+          <summary class="admin-nav-dropdown-toggle">{{t .AdminLang "nav.content_types"}}</summary>
+          <div class="admin-nav-dropdown-menu">
+            <a href="/admin/content-types/"><strong>{{t .AdminLang "nav.all_content_types"}}</strong></a>
+            {{range .Schemas}}
+            <a href="/admin/entities/{{.Name}}/">{{.LabelForLang $.AdminLang}}</a>
+            {{end}}
+          </div>
+        </details>
+        {{end}}
+        {{if .Access.Media}}
+        <a class="admin-nav-link" href="/admin/media/">{{t .AdminLang "nav.media_library"}}</a>
+        {{end}}
+        {{if .Access.Forms}}
+        <a class="admin-nav-link" href="/admin/forms/">{{t .AdminLang "nav.forms"}}</a>
+        {{end}}
+        {{if or .Access.Templates .Access.Schemas .Access.CSS .Access.Settings}}
+        <details class="admin-nav-dropdown">
+          <summary class="admin-nav-dropdown-toggle">{{t .AdminLang "nav.studio"}}</summary>
+          <div class="admin-nav-dropdown-menu">
+            {{if .Access.Templates}}<a href="/admin/templates/">{{t .AdminLang "nav.templates"}}</a>{{end}}
+            {{if .Access.Templates}}<a href="/admin/components/">{{t .AdminLang "nav.components"}}</a>{{end}}
+            {{if .Access.Schemas}}<a href="/admin/schemas/">{{t .AdminLang "nav.schemas"}}</a>{{end}}
+            {{if .Access.CSS}}<a href="/admin/css/">{{t .AdminLang "nav.site_css"}}</a>{{end}}
+            {{if .Access.Settings}}<a href="/admin/settings/">{{t .AdminLang "nav.settings"}}</a>{{end}}
+          </div>
+        </details>
+        {{end}}
+      </nav>
+
+      <div class="admin-header-actions">
+        <a class="btn-live-site" href="/" target="_blank" rel="noopener noreferrer">
+          <span>{{t .AdminLang "nav.view_live_site"}}</span>
+          <span aria-hidden="true">&#8599;</span>
+        </a>
+        {{if gt (len .AdminLangs) 1}}
+        <details class="admin-nav-dropdown admin-lang-switcher">
+          <summary class="admin-nav-dropdown-toggle admin-lang-toggle" aria-label="{{t .AdminLang "nav.aria_language"}}">{{upper .AdminLang}}</summary>
+          <div class="admin-nav-dropdown-menu admin-nav-dropdown-menu-right">
+            {{range .AdminLangs}}
+            <a href="?ui_lang={{.Code}}"{{if eq .Code $.AdminLang}} aria-current="true"{{end}}>{{.Label}} ({{upper .Code}})</a>
+            {{end}}
+          </div>
+        </details>
+        {{end}}
+        {{if .UserEmail}}
+        <div class="admin-user-info">
+          <span class="muted admin-user-email" title="{{.UserEmail}}">{{.UserEmail}}</span>
+          <form method="post" action="/auth/logout" style="display:inline;margin:0;">
+            <button type="submit" class="btn btn-sm btn-secondary">{{t .AdminLang "nav.logout"}}</button>
+          </form>
+        </div>
+        {{end}}
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container admin-main site-main" tabindex="-1">
+    {{if .Breadcrumbs}}
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <ol class="breadcrumb-list">
+        {{range $i, $c := .Breadcrumbs}}
+        <li class="breadcrumb-item">
+          {{if $i}}<span class="breadcrumb-sep" aria-hidden="true">&#8250;</span>{{end}}
+          {{if $c.Current}}
+          <span class="breadcrumb-current" aria-current="page">{{$c.Label}}</span>
+          {{else if $c.IsHome}}
+          <a class="breadcrumb-home" href="{{$c.URL}}" aria-label="{{$c.Label}}" title="{{$c.Label}}">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 3.172 3 11.172V21h6v-6h6v6h6v-9.828L12 3.172z"/></svg>
+          </a>
+          {{else}}
+          <a class="breadcrumb-link" href="{{$c.URL}}">{{$c.Label}}</a>
+          {{end}}
+        </li>
+        {{end}}
+      </ol>
+    </nav>
+    {{end}}
+    {{.BodyHTML}}
+  </main>
+
+  <footer class="site-footer admin-footer">
+    <div class="container admin-footer-inner">
+      <span class="admin-footer-brand">
+        <img class="admin-footer-logo" src="/static/buddha-cms-logo.png" alt="" width="22" height="22" decoding="async" />
+        <strong>Buddha-CMS</strong>
+      </span>
+      <p>&copy; 2026 {{.Settings.SiteTitle}} {{t .AdminLang "footer.tagline"}}</p>
+    </div>
+  </footer>
+
+  <script id="admin-i18n-data" type="application/json">{{.AdminI18nJSON}}</script>
+  <script type="module" src="{{.AdminJS}}"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+<section class="cms-component cms-component-latest-guide latest-guides">
+  <div class="latest-header">
+    <h2>{{if .heading}}{{.heading}}{{else}}Guides{{end}}</h2>
+    <a href="{{if .all_url}}{{.all_url}}{{else if .AllURL}}{{.AllURL}}{{else}}/guides/{{end}}">{{if .all_label}}{{.all_label}}{{else}}All guides{{end}} &rarr;</a>
+  </div>
+  <ul class="card-grid">
+    {{- range .Items}}
+    {{- $cat := .Field "category"}}
+    <li class="card">
+      {{- if $cat}}<span class="badge">{{$cat}}</span>{{end}}
+      <h3><a href="{{.Route}}">{{.Title}}</a></h3>
+      {{- $summary := .Field "summary"}}
+      {{- if $summary}}<p class="muted">{{$summary}}</p>{{end}}
+    </li>
+    {{- end}}
+  </ul>
+</section>

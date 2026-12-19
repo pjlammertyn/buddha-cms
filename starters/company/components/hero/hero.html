@@ -1,0 +1,17 @@
+<section class="cms-component cms-component-hero hero-section">
+  {{- if .eyebrow}}<span class="hero-eyebrow">{{.eyebrow}}</span>{{end}}
+  {{- if .heading}}<h1>{{.heading}}</h1>{{end}}
+  {{- if .subheading}}<p class="hero-lead">{{.subheading}}</p>{{end}}
+  <div class="hero-actions">
+    {{- if and .cta_label .cta_url}}
+    <a class="btn btn-primary" href="{{.cta_url}}">{{.cta_label}}</a>
+    {{- end}}
+    <search aria-label="{{.Labels.SearchPlaceholder}}">
+      <form class="hero-search-form" action="{{.Labels.SearchURL}}" method="GET">
+        <label class="visually-hidden" for="hero-search-input">{{.Labels.SearchPlaceholder}}</label>
+        <input id="hero-search-input" type="search" name="q" placeholder="{{if .search_placeholder}}{{.search_placeholder}}{{else}}{{.Labels.SearchPlaceholder}}{{end}}" autocomplete="off">
+        <button type="submit" class="btn btn-secondary">{{.Labels.Search}}</button>
+      </form>
+    </search>
+  </div>
+</section>

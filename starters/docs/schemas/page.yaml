@@ -1,0 +1,53 @@
+name: page
+labels:
+  en: Page
+folder: content/pages
+template: page.html
+search:
+  scoped_index: false
+  exclude_from_global: false
+  badges:
+    en: Page
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels: { en: Language }
+    type: select
+    required: true
+    options:
+      - labels: { en: English (en) }
+        value: en
+  - name: url
+    labels: { en: Page URL }
+    type: text
+    required: true
+  - name: title
+    labels: { en: Page Title }
+    type: text
+    required: true
+  - name: summary
+    labels: { en: Summary }
+    type: text
+    required: false
+  - name: body
+    labels: { en: Content }
+    type: markdown
+    required: true
+    components:
+      - hero
+      - quick_actions
+      - latest_guide
+      - guide_list
+      - changelog_list
+      - form
+      - accordion
+      - search_page
+  - name: seo
+    labels: { en: SEO }
+    type: component
+    component: seo
+    required: false

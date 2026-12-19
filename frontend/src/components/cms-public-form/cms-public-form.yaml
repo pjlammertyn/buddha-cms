@@ -1,0 +1,32 @@
+name: form
+labels:
+  nl: Formulier
+  fr: Formulaire
+  en: Form
+descriptions:
+  nl: Generiek interactief formulier uit de Formulierbouwer dat inzendingen opslaat in SQLite via /api/forms/.
+  fr: Formulaire interactif générique créé dans le générateur de formulaires et enregistré via /api/forms/.
+  en: Generic interactive form created in the Form Builder and submitted via /api/forms/.
+fields:
+  - name: form_id
+    labels:
+      nl: Formulier
+      fr: Formulaire
+      en: Form
+    type: text
+    required: true
+    placeholders:
+      nl: bijv. contact
+      fr: ex. contact
+      en: e.g. contact
+  - name: heading
+    labels:
+      nl: Sectietitel (optioneel)
+      fr: Titre de section (optionnel)
+      en: Section Heading (optional)
+    type: text
+    required: false
+    placeholders:
+      nl: Laat leeg om de formuliertitel te gebruiken
+      fr: Laisser vide pour utiliser le titre du formulaire
+      en: Leave empty to use form title

@@ -1,0 +1,18 @@
+@layer cms {
+/* Embedded podcast player (<cms-podcast>) */
+.cms-component-podcast {
+  margin: 1.5rem 0;
+}
+
+.cms-podcast-wrap {
+  max-width: 480px;
+  width: 100%;
+}
+
+.cms-podcast-iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius);
+}
+}

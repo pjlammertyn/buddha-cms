@@ -1,0 +1,104 @@
+<section class="admin-workspace">
+  <header class="admin-list-header">
+    <div class="admin-list-title-row">
+      <div>
+        <h1>{{t .AdminLang "list.title" "label" (.Schema.LabelForLang .AdminLang)}}</h1>
+        <p class="muted">{{t .AdminLang "list.subtitle" "name" .Schema.Name}}</p>
+      </div>
+      <a class="btn btn-primary" href="/admin/entities/{{.Schema.Name}}/new">{{t .AdminLang "list.add_new" "label" (.Schema.LabelForLang .AdminLang)}}</a>
+    </div>
+
+    {{$unit := t .AdminLang "common.item_plural"}}{{if eq .TotalItems 1}}{{$unit = t .AdminLang "common.item_singular"}}{{end}}
+    <cms-entity-list
+      action="/admin/entities/{{.Schema.Name}}/"
+      query="{{.Query}}"
+      placeholder="{{t .AdminLang "list.filter_placeholder"}}"
+      target="#admin-entity-results"
+      debounce="300"
+      count-text="{{if gt .TotalItems 0}}{{t .AdminLang "common.showing_range" "start" .StartItem "end" .EndItem "total" .TotalItems "unit" $unit}}{{else}}0 {{t .AdminLang "common.item_plural"}}{{end}}"
+    >
+      <noscript>
+        <search>
+          <form class="admin-filter-form" method="GET" action="/admin/entities/{{.Schema.Name}}/">
+            <input type="search" name="q" value="{{.Query}}" placeholder="{{t .AdminLang "list.filter_placeholder"}}" aria-label="{{t .AdminLang "list.filter_placeholder"}}" autocomplete="off" />
+            <button type="submit" class="btn btn-secondary">{{t .AdminLang "common.filter"}}</button>
+            {{if .Query}}<a class="btn btn-secondary" href="/admin/entities/{{.Schema.Name}}/">{{t .AdminLang "common.clear_filter"}}</a>{{end}}
+          </form>
+        </search>
+      </noscript>
+    </cms-entity-list>
+  </header>
+
+  <div id="admin-entity-results" class="admin-table-container">
+    {{if eq (len .Items) 0}}
+    <div class="admin-empty alert alert-secondary">
+      <p>{{if .Query}}{{t .AdminLang "list.empty_query" "query" .Query}}{{else}}{{t .AdminLang "list.empty"}}{{end}}</p>
+      {{if .Query}}
+      <a class="btn btn-secondary admin-clear-filter" href="/admin/entities/{{.Schema.Name}}/">{{t .AdminLang "list.show_all"}}</a>
+      {{else}}
+      <a class="btn btn-primary" href="/admin/entities/{{.Schema.Name}}/new">{{t .AdminLang "list.create_first" "label" (.Schema.LabelForLang .AdminLang)}}</a>
+      {{end}}
+    </div>
+    {{else}}
+    <table class="admin-table">
+      <caption class="visually-hidden">{{t .AdminLang "list.title" "label" (.Schema.LabelForLang .AdminLang)}}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{{t .AdminLang "list.col_title"}}</th>
+          <th scope="col">{{t .AdminLang "list.col_slug"}}</th>
+          <th scope="col">{{t .AdminLang "list.col_info"}}</th>
+          <th scope="col">{{t .AdminLang "list.col_translations"}}</th>
+          <th scope="col" style="text-align: right;">{{t .AdminLang "list.col_actions"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Items}}
+        {{$item := .}}
+        <tr>
+          <th scope="row" style="font-weight: inherit; text-align: left;">
+            <strong>{{.Title}}</strong>
+            {{if .Route}}<br><a class="muted admin-route-preview" href="{{.Route}}" target="_blank" rel="noopener noreferrer">{{.Route}}</a>{{end}}
+          </th>
+          <td><code>{{.BaseID}}</code></td>
+          <td>{{.ExtraInfo}}</td>
+          <td>
+            {{if .Translations}}
+              <div class="admin-trans-tags">
+                {{range $l, $r := .Translations}}
+                <a class="tag tag-sm" href="/admin/entities/{{$.Schema.Name}}/edit/{{$item.BaseID}}?lang={{$l}}" title="{{t $.AdminLang "list.edit_translation" "lang" (upper $l)}}">{{upper $l}}</a>
+                {{end}}
+              </div>
+            {{else}}
+              <span class="muted">—</span>
+            {{end}}
+          </td>
+          <td style="text-align: right;">
+            <div class="admin-row-actions">
+              <a class="btn btn-sm btn-secondary" href="/admin/entities/{{$.Schema.Name}}/edit/{{.BaseID}}?lang={{.Lang}}" aria-label="{{t $.AdminLang "common.edit"}} {{.Title}}">{{t $.AdminLang "common.edit"}}</a>
+              <button type="button" class="btn btn-sm btn-danger btn-delete-entity" data-type="{{$.Schema.Name}}" data-slug="{{.ID}}" aria-label="{{t $.AdminLang "common.delete"}} {{.Title}}">{{t $.AdminLang "common.delete"}}</button>
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+
+    {{if gt .TotalPages 1}}
+    <nav class="admin-pagination" aria-label="{{t .AdminLang "list.pagination_aria"}}" style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-top:1rem;flex-wrap:wrap;">
+      <span class="muted" style="font-size:0.875rem;">{{t .AdminLang "common.page_of" "page" .Page "total" .TotalPages}}</span>
+      <div style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;">
+        {{if .HasPrev}}
+        <a class="btn btn-sm btn-secondary" href="/admin/entities/{{.Schema.Name}}/?page={{.PrevPage}}{{if .Query}}&amp;q={{.Query}}{{end}}"><span aria-hidden="true">&larr;</span> {{t .AdminLang "common.prev"}}</a>
+        {{end}}
+        {{range .PageNumbers}}
+        <a class="btn btn-sm {{if eq . $.Page}}btn-primary{{else}}btn-secondary{{end}}" href="/admin/entities/{{$.Schema.Name}}/?page={{.}}{{if $.Query}}&amp;q={{$.Query}}{{end}}"{{if eq . $.Page}} aria-current="page"{{end}}>{{.}}</a>
+        {{end}}
+        {{if .HasNext}}
+        <a class="btn btn-sm btn-secondary" href="/admin/entities/{{.Schema.Name}}/?page={{.NextPage}}{{if .Query}}&amp;q={{.Query}}{{end}}">{{t .AdminLang "common.next"}} <span aria-hidden="true">&rarr;</span></a>
+        {{end}}
+      </div>
+    </nav>
+    {{end}}
+    {{end}}
+  </div>
+</section>

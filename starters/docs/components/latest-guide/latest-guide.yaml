@@ -1,0 +1,16 @@
+name: latest_guide
+labels: { en: Featured Guides }
+description: Shows ordered starter guides with a link to all guides
+fields:
+  - name: heading
+    labels: { en: Heading }
+    type: text
+  - name: count
+    labels: { en: Number of Guides }
+    type: text
+  - name: all_label
+    labels: { en: View All Label }
+    type: text
+  - name: all_url
+    labels: { en: View All URL }
+    type: page_link

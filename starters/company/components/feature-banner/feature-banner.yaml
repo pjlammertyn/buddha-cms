@@ -1,0 +1,17 @@
+name: feature_banner
+labels: { en: Feature Banner }
+description: Highlighted callout panel with optional CTA button
+fields:
+  - name: heading
+    labels: { en: Heading }
+    type: text
+    required: true
+  - name: body
+    labels: { en: Body }
+    type: markdown
+  - name: cta_label
+    labels: { en: Button Label }
+    type: text
+  - name: cta_url
+    labels: { en: Button URL }
+    type: page_link

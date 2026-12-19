@@ -1,0 +1,13 @@
+name: article_list
+labels: { en: Article List }
+description: Filterable list of articles sorted by date
+fields:
+  - name: placeholder
+    labels: { en: Search Placeholder }
+    type: text
+  - name: facet_label
+    labels: { en: Service Filter Label }
+    type: text
+  - name: page_size
+    labels: { en: Items Per Page }
+    type: text

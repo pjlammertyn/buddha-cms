@@ -1,0 +1,18 @@
+<article class="entity-page doc-article">
+  <section class="page-card">
+    {{$cat := .Current.Field "category"}}
+    {{$ord := .Current.Field "order"}}
+    <div class="doc-meta-row">
+      {{if $cat}}<span class="badge">{{$cat}}</span>{{end}}
+      {{if $ord}}<span class="meta-muted">Guide {{$ord}}</span>{{end}}
+    </div>
+    <h1>{{.Current.Title}}</h1>
+    {{$summary := .Current.Field "summary"}}
+    {{if $summary}}<p class="lead">{{$summary}}</p>{{end}}
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+</article>

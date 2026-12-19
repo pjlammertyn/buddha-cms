@@ -1,0 +1,27 @@
+id: feedback
+title: Documentation Feedback
+submit_label: Send Feedback
+success_message: Thanks! Your feedback helps us improve these docs.
+require_captcha: true
+fields:
+  - name: page
+    label: Page URL or Topic
+    type: text
+    required: false
+    max_length: 200
+  - name: helpful
+    label: Was this helpful?
+    type: radio
+    required: true
+    options:
+      - value: "yes"
+        label: "Yes"
+      - value: "partially"
+        label: "Partially"
+      - value: "no"
+        label: "No"
+  - name: comment
+    label: Details
+    type: textarea
+    required: true
+    max_length: 4000

@@ -1,0 +1,87 @@
+name: seo
+labels:
+  nl: SEO
+  fr: SEO
+  en: SEO
+description: Search Engine Optimization metadata, Open Graph / Twitter cards, robots directives, and short URLs
+fields:
+  - name: meta_title
+    labels:
+      nl: Metatitel
+      fr: Méta-titre
+      en: Meta Title
+    type: text
+    required: false
+    placeholders:
+      nl: "Paginatitel voor zoekmachines (standaard de paginatitel)"
+      fr: "Titre de page pour les moteurs de recherche (titre de page par défaut)"
+      en: "Page title for search engines (defaults to page title)"
+  - name: meta_description
+    labels:
+      nl: Metabeschrijving
+      fr: Méta-description
+      en: Meta Description
+    type: textarea
+    required: false
+    placeholders:
+      nl: "Korte samenvatting in zoekresultaten en sociale voorbeelden"
+      fr: "Court résumé affiché dans les résultats de recherche et aperçus sociaux"
+      en: "Short summary shown in search results and social previews"
+  - name: keywords
+    labels:
+      nl: Trefwoorden
+      fr: Mots-clés
+      en: Keywords
+    type: text
+    required: false
+    placeholders:
+      nl: "cardiologie, medisch centrum, specialist"
+      fr: "cardiologie, centre médical, spécialiste"
+      en: "cardiology, medical center, specialist"
+  - name: noindex
+    labels:
+      nl: Verbergen voor zoekmachines (noindex)
+      fr: Masquer des moteurs de recherche (noindex)
+      en: Hide from Search Engines (noindex)
+    type: boolean
+    required: false
+  - name: nofollow
+    labels:
+      nl: Uitsluiten van zoekrangschikking (nofollow)
+      fr: Exclure du classement (nofollow)
+      en: Exclude from Search Ranking (nofollow)
+    type: boolean
+    required: false
+  - name: canonical_url
+    labels:
+      nl: Canonieke URL (optionele overschrijving)
+      fr: URL canonique (remplacement optionnel)
+      en: Canonical URL (optional override)
+    type: text
+    required: false
+    placeholders:
+      nl: "https://example.com/custom-canonical/"
+      fr: "https://example.com/custom-canonical/"
+      en: "https://example.com/custom-canonical/"
+  - name: short_urls
+    labels:
+      nl: Korte URL's (komma-gescheiden, optioneel)
+      fr: URL courtes (séparées par des virgules, optionnel)
+      en: Short URLs (comma-separated, optional)
+    type: text
+    required: false
+    placeholders:
+      nl: "/hart, /cardio"
+      fr: "/coeur, /cardio"
+      en: "/heart, /cardio"
+  - name: og_image
+    labels:
+      nl: Afbeelding voor sociaal delen (og:image, optioneel)
+      fr: Image de partage social (og:image, optionnel)
+      en: Social Share Image URL (og:image, optional override)
+    type: text
+    required: false
+    placeholders:
+      nl: "/static/media_lib/site-logo-a1b2c3d4/site-logo.svg"
+      fr: "/static/media_lib/site-logo-a1b2c3d4/site-logo.svg"
+      en: "/static/media_lib/site-logo-a1b2c3d4/site-logo.svg"

@@ -1,0 +1,19 @@
+.feature-banner {
+  margin-top: 1.5rem;
+  padding: clamp(1.5rem, 3.5vw, 2.4rem);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-lg);
+}
+.feature-banner h2 {
+  margin: 0 0 0.6rem;
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 2.6vw, 2rem);
+}
+.feature-banner-body p {
+  margin: 0 0 1rem;
+  max-width: 62ch;
+}
+.feature-banner-cta {
+  margin: 0;
+}

@@ -1,0 +1,20 @@
+<article class="entity-page">
+  <section class="page-card">
+    {{$pub := .Current.Field "publish_date"}}
+    {{if $pub}}<p class="meta-date"><time datetime="{{$pub}}">{{$pub}}</time></p>{{end}}
+    <h1>{{.Current.Title}}</h1>
+    {{$summary := .Current.Field "summary"}}
+    {{if $summary}}<p class="lead">{{$summary}}</p>{{end}}
+    {{$services := .Current.Related "services"}}
+    {{if $services}}
+    <div class="tag-list">
+      {{range $services}}<a class="tag" href="{{.Route}}">{{.Title}}</a>{{end}}
+    </div>
+    {{end}}
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+</article>

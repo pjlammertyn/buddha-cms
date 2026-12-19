@@ -1,0 +1,125 @@
+<section class="admin-workspace">
+  <header class="admin-header admin-dashboard-hero">
+    <img class="admin-dashboard-logo" src="/static/buddha-cms-logo.png" alt="Buddha CMS" width="84" height="84" decoding="async" />
+    <div class="admin-dashboard-hero-text">
+      <h1>{{t .AdminLang "dashboard.title"}}</h1>
+      <p class="lead">{{t .AdminLang "dashboard.subtitle"}}</p>
+      <p class="admin-dashboard-tagline">Buddha CMS &mdash; Be zen with your website security.</p>
+    </div>
+  </header>
+
+  {{if .Access.NoRolesAssigned}}
+  <div class="card admin-no-roles-notice" role="status" style="margin-bottom:1.5rem;border-left:4px solid #f59e0b;background:color-mix(in srgb, #f59e0b 10%, var(--surface, #fff));padding:1rem 1.25rem;">
+    <strong style="display:block;margin-bottom:0.25rem;">{{t .AdminLang "dashboard.no_roles_title"}}</strong>
+    <p class="muted" style="margin:0;">{{t .AdminLang "dashboard.no_roles_desc"}}</p>
+  </div>
+  {{end}}
+
+  <div class="admin-content-types-section">
+    <h2>{{t .AdminLang "dashboard.section_manage"}}</h2>
+    <div class="admin-types-grid">
+      {{if gt .ContentTypeCount 0}}
+      <a class="card admin-type-card" href="/admin/content-types/" style="text-decoration:none;color:inherit;border-left: 4px solid #10b981;">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_content_types_title"}}</h3>
+          <span class="badge">{{.ContentTypeCount}} {{if eq .ContentTypeCount 1}}{{t .AdminLang "common.type_singular"}}{{else}}{{t .AdminLang "common.type_plural"}}{{end}}</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_content_types_desc" "list" .ContentTypeList}}</p>
+        <div class="admin-type-actions">
+          <span class="btn btn-secondary">{{t .AdminLang "dashboard.tile_content_types_cta"}} &rarr;</span>
+        </div>
+      </a>
+      {{end}}
+      {{if .Access.Media}}
+      <div class="card admin-type-card" style="border-left: 4px solid var(--primary);">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_media_title"}}</h3>
+          <span class="badge">Wasm WebP</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_media_desc"}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/media/">{{t .AdminLang "dashboard.tile_media_cta"}} &rarr;</a>
+        </div>
+      </div>
+      {{end}}
+      {{if .Access.Forms}}
+      <div class="card admin-type-card" style="border-left: 4px solid #14b8a6;">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_forms_title"}}</h3>
+          <span class="badge">SQLite · /api</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_forms_desc"}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/forms/">{{t .AdminLang "dashboard.tile_forms_cta"}} &rarr;</a>
+        </div>
+      </div>
+      {{end}}
+      {{if .Access.Templates}}
+      <div class="card admin-type-card" style="border-left: 4px solid #6366f1;">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_templates_title"}}</h3>
+          <span class="badge">HTML</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_templates_desc"}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/templates/">{{t .AdminLang "dashboard.tile_templates_cta"}} &rarr;</a>
+        </div>
+      </div>
+      <div class="card admin-type-card" style="border-left: 4px solid #f59e0b;">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_components_title"}}</h3>
+          <span class="badge">HTML · CSS · YAML · TS</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_components_desc"}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/components/">{{t .AdminLang "dashboard.tile_components_cta"}} &rarr;</a>
+        </div>
+      </div>
+      {{end}}
+      {{if .Access.Schemas}}
+      <div class="card admin-type-card" style="border-left: 4px solid #0ea5e9;">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_schemas_title"}}</h3>
+          <span class="badge">YAML</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_schemas_desc"}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/schemas/">{{t .AdminLang "dashboard.tile_schemas_cta"}} &rarr;</a>
+        </div>
+      </div>
+      {{end}}
+      {{if .Access.CSS}}
+      <div class="card admin-type-card" style="border-left: 4px solid #ec4899;">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_css_title"}}</h3>
+          <span class="badge">Styles</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_css_desc"}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/css/">{{t .AdminLang "dashboard.tile_css_cta"}} &rarr;</a>
+        </div>
+      </div>
+      {{end}}
+      {{if .Access.Settings}}
+      <div class="card admin-type-card" style="border-left: 4px solid #64748b;">
+        <div class="admin-type-header">
+          <h3>{{t .AdminLang "dashboard.tile_settings_title"}}</h3>
+          <span class="badge">YAML</span>
+        </div>
+        <p class="muted">{{t .AdminLang "dashboard.tile_settings_desc"}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/settings/">{{t .AdminLang "dashboard.tile_settings_cta"}} &rarr;</a>
+        </div>
+      </div>
+      {{end}}
+    </div>
+  </div>
+
+  {{if .Access.Publish}}
+  <div class="admin-review-section">
+    <div class="admin-panel">
+      <cms-review></cms-review>
+    </div>
+  </div>
+  {{end}}
+</section>

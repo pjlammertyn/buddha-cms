@@ -1,0 +1,60 @@
+name: service
+labels:
+  en: Service
+folder: content/services
+template: service.html
+list_summary: [category]
+search:
+  scoped_index: true
+  exclude_from_global: false
+  badges:
+    en: Service
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels: { en: Language }
+    type: select
+    required: true
+    options:
+      - labels: { en: English (en) }
+        value: en
+  - name: url
+    labels: { en: Page URL }
+    type: text
+    required: true
+    placeholders: { en: /services/security-architecture }
+  - name: title
+    labels: { en: Service Name }
+    type: text
+    required: true
+  - name: category
+    labels: { en: Category }
+    type: select
+    required: true
+    options:
+      - labels: { en: Security }
+        value: Security
+      - labels: { en: Engineering }
+        value: Engineering
+      - labels: { en: Cloud }
+        value: Cloud
+  - name: summary
+    labels: { en: Short Summary }
+    type: text
+    required: true
+  - name: body
+    labels: { en: Service Description }
+    type: markdown
+    required: true
+    components:
+      - accordion
+      - form
+  - name: seo
+    labels: { en: SEO }
+    type: component
+    component: seo
+    required: false

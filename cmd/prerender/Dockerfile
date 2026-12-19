@@ -1,0 +1,52 @@
+# Multi-stage build for the Buddha-CMS Static Site Prerenderer & Frontend Builder (cmd/prerender).
+# Site repositories (such as buddha-cms-example) mount their repo at /app/site and run:
+#   - Frontend build (including site components/widgets): --entrypoint /app/build-frontend.sh ... /out/frontend-dist
+#   - HTML/Pagefind/RAG prerender: /app/prerender -task=html|pagefind|rag|all -site /app/site -out /app/dist
+
+FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
+WORKDIR /src/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM docker.io/golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/prerender ./cmd/prerender
+COPY internal/content ./internal/content
+COPY internal/forms ./internal/forms
+COPY internal/gitstore ./internal/gitstore
+COPY internal/media ./internal/media
+COPY internal/rag ./internal/rag
+COPY internal/renderer ./internal/renderer
+COPY internal/searchindex ./internal/searchindex
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/prerender ./cmd/prerender
+
+FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+LABEL org.opencontainers.image.title="Buddha-CMS Prerender & Frontend Builder" \
+      org.opencontainers.image.description="Buddha-CMS — Be zen with your website security." \
+      org.opencontainers.image.source="https://github.com/pjlammertyn/buddha-cms" \
+      org.opencontainers.image.licenses="MIT"
+WORKDIR /app
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates poppler-utils \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system nonroot && useradd --system --gid nonroot nonroot \
+ && mkdir -p /app/dist /app/site \
+ && chown -R nonroot:nonroot /app/dist /app/site
+COPY --chown=nonroot:nonroot --from=builder /out/prerender /app/prerender
+COPY --chown=nonroot:nonroot cmd/prerender/build-frontend.sh /app/build-frontend.sh
+RUN sed -i 's/\r$//' /app/build-frontend.sh && chmod +x /app/build-frontend.sh
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/dist /app/frontend/dist
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/src /app/frontend/src
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/scripts /app/frontend/scripts
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/templates_admin /app/frontend/templates_admin
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/package.json /app/frontend/package.json
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/vite.config.ts /app/frontend/vite.config.ts
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/tsconfig.json /app/frontend/tsconfig.json
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/node_modules /app/frontend/node_modules
+ENV FRONTEND_DIR="/app/frontend"
+USER nonroot:nonroot
+ENTRYPOINT ["/app/prerender"]

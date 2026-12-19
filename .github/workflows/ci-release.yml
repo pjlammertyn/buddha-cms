@@ -1,0 +1,129 @@
+name: Build, Test & Publish Containers
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      push_containers:
+        description: "Build and push all 5 Buddha-CMS containers to ghcr.io"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: buddha-cms-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Go Tests & Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Run Go unit tests (no ./site required)
+        run: go test -race ./...
+
+      - name: Build base Lit frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Validate starter site kits (prerender)
+        run: |
+          go run ./cmd/prerender -site ./starters/company -frontend ./frontend/dist -out /tmp/dist-company
+          go run ./cmd/prerender -site ./starters/docs -frontend ./frontend/dist -out /tmp/dist-docs
+
+  containers:
+    name: Build & Push ghcr.io (${{ matrix.service }})
+    needs: [test]
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_containers == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: cms
+            dockerfile: cmd/cms/Dockerfile
+          - service: api
+            dockerfile: cmd/api/Dockerfile
+          - service: bot
+            dockerfile: cmd/bot/Dockerfile
+          - service: prerender
+            dockerfile: cmd/prerender/Dockerfile
+          - service: demo
+            dockerfile: cmd/cms/Dockerfile.demo
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image name & tags
+        id: meta
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          IMAGE=$(printf '%s' "ghcr.io/${REPO}/${SERVICE}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA="${SHA:0:8}"
+          TAGS="${IMAGE}:${SHORT_SHA}"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAGS="${TAGS}"$'\n'"${IMAGE}:${REF_NAME}"$'\n'"${IMAGE}:latest"
+          elif [ "$REF_NAME" = "main" ]; then
+            TAGS="${TAGS}"$'\n'"${IMAGE}:latest"
+          fi
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "$TAGS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push ${{ matrix.service }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.ref.name=${{ github.ref_name }}
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha,scope=buddha-cms-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=buddha-cms-${{ matrix.service }}

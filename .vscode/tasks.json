@@ -1,0 +1,371 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Varlock: Delve DAP (CMS :2345)",
+      "type": "shell",
+      "command": "varlock run -- dlv dap --listen=127.0.0.1:2345",
+      "isBackground": true,
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": {
+        "owner": "dlv-dap",
+        "fileLocation": "relative",
+        "pattern": {
+          "regexp": "^(error) (.*)$",
+          "severity": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Starting Delve DAP",
+          "endsPattern": "DAP server listening at:"
+        }
+      }
+    },
+    {
+      "label": "Varlock: Delve DAP (API :2346)",
+      "type": "shell",
+      "command": "varlock run -- dlv dap --listen=127.0.0.1:2346",
+      "isBackground": true,
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": {
+        "owner": "dlv-dap",
+        "fileLocation": "relative",
+        "pattern": {
+          "regexp": "^(error) (.*)$",
+          "severity": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Starting Delve DAP",
+          "endsPattern": "DAP server listening at:"
+        }
+      }
+    },
+    {
+      "label": "Varlock: Delve DAP (Bot :2347)",
+      "type": "shell",
+      "command": "varlock run -- dlv dap --listen=127.0.0.1:2347",
+      "isBackground": true,
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": {
+        "owner": "dlv-dap",
+        "fileLocation": "relative",
+        "pattern": {
+          "regexp": "^(error) (.*)$",
+          "severity": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Starting Delve DAP",
+          "endsPattern": "DAP server listening at:"
+        }
+      }
+    },
+    {
+      "label": "Varlock: Delve DAP (Prerender :2348)",
+      "type": "shell",
+      "command": "varlock run -- dlv dap --listen=127.0.0.1:2348",
+      "isBackground": true,
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": {
+        "owner": "dlv-dap",
+        "fileLocation": "relative",
+        "pattern": {
+          "regexp": "^(error) (.*)$",
+          "severity": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Starting Delve DAP",
+          "endsPattern": "DAP server listening at:"
+        }
+      }
+    },
+    {
+      "label": "Varlock: Validate Env (load)",
+      "type": "shell",
+      "command": "varlock load",
+      "problemMatcher": []
+    },
+    {
+      "label": "Varlock: Switch APP_ENV",
+      "type": "process",
+      "command": "node",
+      "args": [
+        "-e",
+        "const fs=require('fs'),e=process.argv[1],p='.env';let t=fs.existsSync(p)?fs.readFileSync(p,'utf8'):'';t=/^APP_ENV=.*$/m.test(t)?t.replace(/^APP_ENV=.*$/m,'APP_ENV='+e):(t&&!t.endsWith('\\n')?t+'\\n':t)+'APP_ENV='+e+'\\n';fs.writeFileSync(p,t,'utf8');console.log('Switched APP_ENV='+e+' in .env');",
+        "${input:varlockAppEnv}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Prepare CMS Debug (Varlock + Vite)",
+      "dependsOn": ["Varlock: Delve DAP (CMS :2345)", "Watch Frontend (Vite)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Prepare Chat Bot Debug (Varlock + Ollama)",
+      "dependsOn": ["Varlock: Delve DAP (Bot :2347)", "Start Local LLM (Ollama)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Prepare Chat Bot Debug (Varlock + llama.cpp)",
+      "dependsOn": ["Varlock: Delve DAP (Bot :2347)", "Start Local LLM (llama.cpp)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Prepare Chat Bot Debug (Varlock + Podman)",
+      "dependsOn": ["Varlock: Delve DAP (Bot :2347)", "Start Local LLM (Podman)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Prepare Prerender Debug (Varlock + Vite)",
+      "dependsOn": ["Varlock: Delve DAP (Prerender :2348)", "Build Frontend (Vite)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Frontend (Vite)",
+      "type": "shell",
+      "command": "npm run build",
+      "options": {
+        "cwd": "${workspaceFolder}/frontend"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$tsc"]
+    },
+    {
+      "label": "Watch Frontend (Vite)",
+      "type": "shell",
+      "command": "while true; do ./node_modules/.bin/vite build --watch; echo '[vite-watch] exited — restarting in 2s...'; sleep 2; done",
+      "windows": {
+        "command": "powershell -NoProfile -Command \"for (;1;) { Write-Host '[vite-watch] starting vite build --watch...' -ForegroundColor Cyan; .\\node_modules\\.bin\\vite.cmd build --watch; Write-Host '[vite-watch] exited - restarting in 2s...' -ForegroundColor Yellow; Start-Sleep -Seconds 2 }\""
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/frontend"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": false
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "vite",
+        "fileLocation": "relative",
+        "pattern": {
+          "regexp": "^(error) (.*)$",
+          "severity": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "build started",
+          "endsPattern": "built in"
+        }
+      }
+    },
+    {
+      "label": "Dev Watch (Live Go + Vite)",
+      "dependsOn": ["Watch Frontend (Vite)", "Watch Go (cmd/cms)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Watch Go (cmd/cms)",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File ./scripts/dev-watch.ps1",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Run Site API (cmd/api)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/api",
+      "options": {
+        "env": {
+          "HOST": "127.0.0.1",
+          "PORT": "8082"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Run Chat Bot (cmd/bot)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/bot",
+      "options": {
+        "env": {
+          "HOST": "127.0.0.1",
+          "PORT": "8083",
+          "RAG_INDEX_PATH": "./dist/rag/index.json"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Local LLM (Ollama)",
+      "type": "shell",
+      "command": "bash ./scripts/run-llm.sh",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File ./scripts/run-llm.ps1"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Local LLM (Podman)",
+      "type": "shell",
+      "command": "bash ./scripts/run-llm.sh --engine podman",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File ./scripts/run-llm.ps1 -Engine podman"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Local LLM (llama.cpp)",
+      "type": "shell",
+      "command": "bash ./scripts/run-llm.sh --engine llamacpp",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File ./scripts/run-llm.ps1 -Engine llamacpp"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Local LLM + Bot",
+      "type": "shell",
+      "command": "bash ./scripts/run-llm.sh --test",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File ./scripts/run-llm.ps1 -Test"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Stop Local LLM (Ollama)",
+      "type": "shell",
+      "command": "bash ./scripts/run-llm.sh --engine ollama --stop",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File ./scripts/run-llm.ps1 -Engine ollama -Stop"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Stop Local LLM (Podman)",
+      "type": "shell",
+      "command": "bash ./scripts/run-llm.sh --engine podman --stop",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File ./scripts/run-llm.ps1 -Engine podman -Stop"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Run Go Tests",
+      "type": "shell",
+      "command": "go test ./...",
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "Prerender: HTML Only (Fast)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/prerender -site ./site -out ./dist -task=html",
+      "dependsOn": ["Build Frontend (Vite)"],
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "Prerender: Pagefind Index",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/prerender -site ./site -out ./dist -task=pagefind",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "Prerender: RAG Bot Index",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/prerender -site ./site -out ./dist -task=rag",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "Prerender: All (HTML + Pagefind + RAG)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/prerender -site ./site -out ./dist -task=all",
+      "dependsOn": ["Build Frontend (Vite)"],
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "Lighthouse: Audit Sitemap (Mobile)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/lighthouse -preset mobile",
+      "problemMatcher": []
+    },
+    {
+      "label": "Lighthouse: Audit Sitemap (Desktop)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/lighthouse -preset desktop",
+      "problemMatcher": []
+    },
+    {
+      "label": "Lighthouse: Audit Custom Sitemap (Mobile)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/lighthouse -preset mobile -sitemap ${input:lighthouseSitemapUrl} -out ${input:lighthouseOutDir}",
+      "problemMatcher": []
+    },
+    {
+      "label": "Lighthouse: Audit Sitemap (Resume)",
+      "type": "shell",
+      "command": "varlock run -- go run ./cmd/lighthouse -resume",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "varlockAppEnv",
+      "type": "pickString",
+      "description": "Select active Varlock APP_ENV (.env.dev, .env.draft, or .env.live)",
+      "options": ["dev", "draft", "live"],
+      "default": "draft"
+    },
+    {
+      "id": "lighthouseSitemapUrl",
+      "type": "promptString",
+      "description": "Full sitemap.xml URL to audit (e.g. https://www.example.com/sitemap.xml)",
+      "default": "https://www.example.com/sitemap.xml"
+    },
+    {
+      "id": "lighthouseOutDir",
+      "type": "promptString",
+      "description": "Output directory for Lighthouse reports",
+      "default": "./lighthouse-report-old"
+    }
+  ]
+}

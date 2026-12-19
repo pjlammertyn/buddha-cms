@@ -1,0 +1,212 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug CMS + Draft Preview (cmd/cms)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2345,
+      "program": "${workspaceFolder}/cmd/cms",
+      "cwd": "${workspaceFolder}",
+      "args": ["-dev"],
+      "preLaunchTask": "Prepare CMS Debug (Varlock + Vite)"
+    },
+    {
+      "name": "Debug Site API (cmd/api)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2346,
+      "program": "${workspaceFolder}/cmd/api",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Varlock: Delve DAP (API :2346)",
+      "env": {
+        "PORT": "8081"
+      }
+    },
+    {
+      "name": "Debug Chat Bot (cmd/bot)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2347,
+      "program": "${workspaceFolder}/cmd/bot",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Varlock: Delve DAP (Bot :2347)",
+      "env": {
+        "PORT": "8082"
+      }
+    },
+    {
+      "name": "Debug Chat Bot + Local LLM (Ollama)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2347,
+      "program": "${workspaceFolder}/cmd/bot",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Prepare Chat Bot Debug (Varlock + Ollama)",
+      "env": {
+        "PORT": "8082"
+      }
+    },
+    {
+      "name": "Debug Chat Bot + Local LLM (llama.cpp)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2347,
+      "program": "${workspaceFolder}/cmd/bot",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Prepare Chat Bot Debug (Varlock + llama.cpp)",
+      "env": {
+        "PORT": "8082",
+        "LLM_MODEL": "qwen2.5-3b"
+      }
+    },
+    {
+      "name": "Debug Chat Bot + Local LLM (Podman)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2347,
+      "program": "${workspaceFolder}/cmd/bot",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Prepare Chat Bot Debug (Varlock + Podman)",
+      "env": {
+        "PORT": "8082"
+      }
+    },
+    {
+      "name": "Debug Prerender: HTML Only (cmd/prerender)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2348,
+      "program": "${workspaceFolder}/cmd/prerender",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Prepare Prerender Debug (Varlock + Vite)",
+      "args": [
+        "-task", "html",
+        "-site", "./site",
+        "-frontend", "./frontend/dist",
+        "-out", "./dist"
+      ]
+    },
+    {
+      "name": "Debug Prerender: Pagefind Index (cmd/prerender)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2348,
+      "program": "${workspaceFolder}/cmd/prerender",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Varlock: Delve DAP (Prerender :2348)",
+      "args": [
+        "-task", "pagefind",
+        "-site", "./site",
+        "-out", "./dist"
+      ]
+    },
+    {
+      "name": "Debug Prerender: RAG Index (cmd/prerender)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "outputMode": "remote",
+      "host": "127.0.0.1",
+      "port": 2348,
+      "program": "${workspaceFolder}/cmd/prerender",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Varlock: Delve DAP (Prerender :2348)",
+      "args": [
+        "-task", "rag",
+        "-site", "./site",
+        "-out", "./dist"
+      ]
+    },
+    {
+      "name": "Debug Browser (Chrome -> 127.0.0.1:8081)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8081",
+      "webRoot": "${workspaceFolder}/frontend"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Debug Draft Stack (CMS + Site API)",
+      "configurations": [
+        "Debug CMS + Draft Preview (cmd/cms)",
+        "Debug Site API (cmd/api)"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "Debug Draft Stack (CMS + Site API + Chat Bot)",
+      "configurations": [
+        "Debug CMS + Draft Preview (cmd/cms)",
+        "Debug Site API (cmd/api)",
+        "Debug Chat Bot (cmd/bot)"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "Debug Full Stack (CMS + Site API + Chat Bot + Chrome)",
+      "configurations": [
+        "Debug CMS + Draft Preview (cmd/cms)",
+        "Debug Site API (cmd/api)",
+        "Debug Chat Bot (cmd/bot)",
+        "Debug Browser (Chrome -> 127.0.0.1:8081)"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "Debug Full Stack + Local LLM (Ollama)",
+      "configurations": [
+        "Debug CMS + Draft Preview (cmd/cms)",
+        "Debug Site API (cmd/api)",
+        "Debug Chat Bot + Local LLM (Ollama)",
+        "Debug Browser (Chrome -> 127.0.0.1:8081)"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "Debug Full Stack + Local LLM (llama.cpp)",
+      "configurations": [
+        "Debug CMS + Draft Preview (cmd/cms)",
+        "Debug Site API (cmd/api)",
+        "Debug Chat Bot + Local LLM (llama.cpp)",
+        "Debug Browser (Chrome -> 127.0.0.1:8081)"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "Debug Full Stack + Local LLM (Podman)",
+      "configurations": [
+        "Debug CMS + Draft Preview (cmd/cms)",
+        "Debug Site API (cmd/api)",
+        "Debug Chat Bot + Local LLM (Podman)",
+        "Debug Browser (Chrome -> 127.0.0.1:8081)"
+      ],
+      "stopAll": true
+    }
+  ]
+}

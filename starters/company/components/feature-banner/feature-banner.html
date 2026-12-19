@@ -1,0 +1,7 @@
+<section class="cms-component cms-component-feature-banner feature-banner">
+  {{- if .heading}}<h2>{{.heading}}</h2>{{end}}
+  {{- if .BodyHTML}}<div class="feature-banner-body">{{.BodyHTML}}</div>{{end}}
+  {{- if and .cta_label .cta_url}}
+  <p class="feature-banner-cta"><a class="btn btn-primary" href="{{.cta_url}}">{{.cta_label}}</a></p>
+  {{- end}}
+</section>

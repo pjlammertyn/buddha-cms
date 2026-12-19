@@ -1,0 +1,155 @@
+# Deployment Guide (Draft, Live Production & CI/CD)
+
+This guide explains how to deploy **Buddha-CMS** across **Draft** (authoring/preview) and **Live** (public production) using either **Docker Compose** or **Rootless Podman**, plus automated container-based CI/CD pipelines.
+
+---
+
+## Start Small: 3-Tier Deployment Progression
+
+You do **not** need all containers, CrowdSec, or an LLM on day one. Start at Level 1 and add layers only when your site needs them:
+
+| Tier | Config | What You Deploy |
+| :--- | :--- | :--- |
+| **Level 1 — Minimal** | [`deploy/docker-compose.minimal.yml`](deploy/docker-compose.minimal.yml) or `ghcr.io/pjlammertyn/buddha-cms/demo:latest` | Single `cmd/cms` container in local mode (zero Git tokens, zero OIDC, zero Forms API, zero AI bot, zero `.dcz`). |
+| **Level 2 — Standard** | [`deploy/docker-compose.draft.yml`](deploy/docker-compose.draft.yml) + [`deploy/docker-compose.live.yml`](deploy/docker-compose.live.yml) | Separate `Draft` (`cmd/cms` + `cmd/api`) and `Live` (static `dist/` + `cmd/api` + Pagefind search) with Git `draft -> live` CI/CD. |
+| **Level 3 — Hardened Enterprise** | [`deploy/PODMAN.md`](deploy/PODMAN.md) + [`deploy/PODMAN-DRAFT.md`](deploy/PODMAN-DRAFT.md) / [`deploy/PODMAN-LIVE.md`](deploy/PODMAN-LIVE.md) | **Rootless Podman only (no Docker Compose).** Separate **on-premise Draft server** (`wwwdraft`, Nginx or HAProxy TLS/routing) + **public Live VPS** (`wwwlive`, Nginx static + TLS + routing), cgroup v2 caps, firewalld `443 -> 8443`, systemd Quadlets, OIDC PKCE/RBAC, dual-origin isolation, air-gapped RAG bot (`cmd/bot`), CrowdSec IPS & RFC 9842 `.dcz`. |
+
+---
+
+## 1. Security Topology: Strict Draft / Live Separation
+
+Buddha-CMS separates authoring/admin infrastructure from the public runtime so production servers never hold CMS code, Git API tokens, or OIDC admin credentials:
+
+| Service | Container Image | Draft | Live | Responsibility |
+| :--- | :--- | :---: | :---: | :--- |
+| **Static Site** | Reverse proxy (`dist/`) | Served live by `cmd/cms` | **Yes** | Pre-rendered HTML (`.br`/`.gz`), WebP media, Pagefind search, RFC 9842 `.dcz` deltas |
+| **CMS Studio & Preview** | `ghcr.io/pjlammertyn/buddha-cms/cms:latest` | **Yes** | **Never** | Admin UI (`/admin/`), live Draft preview, Git `draft -> live` diff/merge, Draft form results |
+| **Public Forms API** | `ghcr.io/pjlammertyn/buddha-cms/api:latest` | **Yes** | **Yes** | Distroless SQLite API: `/api/health`, `/api/challenge`, `/api/forms/{id}`, fail-closed `/api/form-results*` |
+| **AI RAG Chat Bot** | `ghcr.io/pjlammertyn/buddha-cms/bot:latest` | Optional | Optional | Distroless RAG backend (`POST /api/chat`, BM25 + quantized `int8` RRF + phone/URL verifier) |
+| **Prerender CLI** | `ghcr.io/pjlammertyn/buddha-cms/prerender:latest` | CI Dry-Run | **CI/CD Only** | Compiles custom `/site` widgets + renders HTML, media manifest, Pagefind, and RAG index |
+| **Domain Site API** | Standalone repo (e.g. `buddha-cms-example-api`) | Optional | Optional | Custom dynamic endpoints (e.g. `/api/cost-estimates*`) routed cleanly at the proxy |
+
+---
+
+## 2. Published Container Images (`ghcr.io`)
+
+Engine releases from [`.github/workflows/ci-release.yml`](.github/workflows/ci-release.yml) run on `main` and `v*` tags (the `buddha-cms` engine repository does **not** use `draft`/`live` branches) and publish five images:
+
+```text
+ghcr.io/pjlammertyn/buddha-cms/cms:latest
+ghcr.io/pjlammertyn/buddha-cms/api:latest
+ghcr.io/pjlammertyn/buddha-cms/bot:latest
+ghcr.io/pjlammertyn/buddha-cms/prerender:latest
+ghcr.io/pjlammertyn/buddha-cms/demo:latest
+```
+
+---
+
+## 3. Docker Compose Reference Stacks
+
+Reference Compose and reverse proxy configurations live under [`deploy/`](deploy/):
+
+| Scenario | Compose File | Reverse Proxy Examples |
+| :--- | :--- | :--- |
+| **Draft** | [`deploy/docker-compose.draft.yml`](deploy/docker-compose.draft.yml) | [`deploy/nginx.draft.conf`](deploy/nginx.draft.conf), [`deploy/Caddyfile.draft`](deploy/Caddyfile.draft), [`deploy/haproxy.draft.cfg`](deploy/haproxy.draft.cfg) |
+| **Live (Production)** | [`deploy/docker-compose.live.yml`](deploy/docker-compose.live.yml) | [`deploy/nginx.live.conf`](deploy/nginx.live.conf), [`deploy/Caddyfile.live`](deploy/Caddyfile.live), [`deploy/haproxy.live.cfg`](deploy/haproxy.live.cfg) |
+| **Live + AI Bot + LLM + CrowdSec** *(Docker Compose option)* | [`deploy/docker-compose.security.yml`](deploy/docker-compose.security.yml) | Security headers include [`deploy/nginx-security-headers.conf`](deploy/nginx-security-headers.conf) *(not used in Level 3 Podman)* |
+
+### Starting Draft with Docker Compose
+
+1. Create `.env.draft.cms`, `.env.draft.api`, `.env.draft.bot` (from `.env.draft.*.example` templates).
+2. Ensure `GIT_PROVIDER`, `GIT_OWNER`, `GIT_REPO`, `GIT_TOKEN`, and OIDC settings (`OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URL`, `OIDC_SESSION_SECRET`) are populated.
+   - If your site files sit inside a subdirectory (such as `site/`), set `GIT_SITE_PREFIX=site`. For a dedicated site repository (recommended, like [`buddha-cms-example`](https://github.com/pjlammertyn/buddha-cms-example)), set `GIT_SITE_PREFIX=""`.
+3. Launch the stack:
+   ```sh
+   docker compose -f deploy/docker-compose.draft.yml up -d
+   ```
+
+### Optional Dual-Origin Draft Isolation
+
+To isolate Draft Admin cookies (`cms_session`) from editable Draft preview pages on a separate origin, configure:
+
+```env
+CMS_ADMIN_HOST=admin-draft.example.com
+CMS_PREVIEW_HOST=preview-draft.example.com
+```
+
+`cmd/cms` enforces `404` for `/admin*`, `/auth*`, and CMS API routes on `CMS_PREVIEW_HOST`, and `302`-redirects preview `GET`/`HEAD` requests off `CMS_ADMIN_HOST`.
+
+### Level 3 — Hardened Enterprise (Rootless Podman Only)
+
+For hardened production Linux servers, Level 3 uses **Rootless Podman + systemd Quadlets exclusively** (no Docker Compose) across **two separate Linux hosts**:
+- Host OS prerequisites (per-server user, linger, cgroup v2, firewalld `443 -> 8443`, auto-updates): [`deploy/PODMAN.md`](deploy/PODMAN.md)
+- **On-premise Draft server** (`wwwdraft`, behind corporate firewall, **Nginx or HAProxy** for TLS offloading & routing): [`deploy/PODMAN-DRAFT.md`](deploy/PODMAN-DRAFT.md)
+- **Public Live VPS** (`wwwlive`, **Nginx** serves static `dist/` + `.dcz`, handles TLS offloading & API/bot routing directly; includes 3-tier AI model/hardware sizing): [`deploy/PODMAN-LIVE.md`](deploy/PODMAN-LIVE.md)
+
+---
+
+## 4. Two-Repo Container CI/CD for Site Repositories
+
+> **Two-Branch Git Workflow (`draft` -> `live`):** This branching model applies **exclusively to your site content repository** (e.g. `buddha-cms-example`), not to `buddha-cms` itself. `cmd/cms` authors and previews drafts on your site repo's `draft` branch, and human approval merges `draft -> live` to trigger the static prerender pipeline below.
+
+Your site repository only needs the `ghcr.io/.../prerender:latest` container image to compile custom site Lit widgets (`widgets/`), pre-render HTML, copy static assets, build Pagefind scopes, and index RAG passages. See [`buddha-cms-example/.github/workflows/prerender-deploy.yml`](https://github.com/pjlammertyn/buddha-cms-example/blob/main/.github/workflows/prerender-deploy.yml) for the full GitHub Actions workflow.
+
+### How `/app/build-frontend.sh` + Incremental Prerender Works
+
+```sh
+# 1. Compile engine frontend + your custom site/widgets/*/*.ts and site/components/*/*.ts
+mkdir -p .out-frontend
+docker run --rm \
+  -v "$PWD:/app/site:ro" \
+  -v "$PWD/.out-frontend:/out" \
+  --entrypoint /app/build-frontend.sh \
+  ghcr.io/pjlammertyn/buddha-cms/prerender:latest /out
+
+# 2. Incrementally render HTML, Pagefind, and RAG index
+mkdir -p dist
+docker run --rm \
+  -v "$PWD:/app/site:ro" \
+  -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
+  -v "$PWD/dist:/app/dist" \
+  ghcr.io/pjlammertyn/buddha-cms/prerender:latest \
+  -task=all -site /app/site -frontend /app/frontend/dist -out /app/dist \
+  -site-url "https://www.example.com" \
+  -pagefind -rag
+```
+
+In CI/CD on merges to `live`, run deploys in 5 ordered stages so live HTML never links to missing assets:
+1. **Frontend JS/CSS (`frontend/`)** -> upload immutable `/static/assets/*` (never `--delete` so RFC 9842 `.dcz.*` base dictionaries stay valid).
+2. **HTML + Merged Theme CSS (`-task=html -prune-assets-days 14`)** -> pass `-changed` paths from `git diff`; upload changed/deleted HTML immediately (excluding `dist/static/media_lib/`).
+3. **Media Library (`media_lib/`)** -> sync when `MEDIA_STORAGE=git` (skip when using S3/SFTP direct upload from Draft).
+4. **Pagefind Search (`-task=pagefind`)** -> upload updated `dist/pagefind/` scopes.
+5. **RAG Bot Index (`-task=rag`)** -> upload `dist/rag/index.json` (and optionally reload/restart `cmd/bot`).
+
+---
+
+## 5. Forms, Storage Backends & Live -> Draft Form Results Bridge
+
+`cmd/api` is a stateless, SQLite-backed Forms service (`FORM_DB_PATH`).
+
+- **Storage (`FORMS_STORAGE`):**
+  - **Live:** set `FORMS_STORAGE=local` and mount your deployed `forms/*.yaml` folder read-only (e.g. `FORMS_DIR=/site/forms`).
+  - **Draft:** set `FORMS_STORAGE=git` (auto-enabled when `GIT_PROVIDER` + `GIT_TOKEN` are set with a read-only token) or share S3/SFTP (`FORMS_STORAGE=s3|sftp`).
+- **Reading Live Submissions from Draft Admin (`/admin/forms/`):**
+  - On **Live `cmd/api`**, configure **both** `FORM_RESULTS_ALLOWED_IPS` (the Draft `cmd/cms` egress IP/CIDR) and `FORM_RESULTS_SECRET`. When either is empty, `/api/form-results*` **fails closed (`403`/`503`)**.
+  - On **Draft `cmd/cms`**, set `LIVE_API_URL` (e.g. `https://www.example.com`) and `LIVE_API_SECRET` (matching Live's `FORM_RESULTS_SECRET`), plus `SITE_API_URL` / `DRAFT_API_SECRET` for draft test submissions.
+
+---
+
+## 6. Deploying Custom Site APIs Separately
+
+Domain-specific dynamic endpoints (outside generic YAML forms) belong in their own dedicated microservice repository rather than `buddha-cms/cmd/api`.
+
+For example, the cost estimator widget in `buddha-cms-example` (`<cost-simulator>`) calls `/api/cost-estimates*`, implemented separately in `buddha-cms-example-api`. Route that prefix in Nginx/Caddy/HAProxy directly to the domain API container while keeping `/api/challenge`, `/api/forms/*`, and `/api/health` on `cmd/api`.
+
+---
+
+## 7. Production Hardening Checklist
+
+- [ ] **No `cmd/cms` in Live:** Verify `/admin/`, `/auth/`, and `/api/cms/*` are unreachable on live production hosts.
+- [ ] **Unique Secrets:** Generate strong random secrets for `ALTCHA_HMAC_SECRET`, `FORM_RESULTS_SECRET`, and `OIDC_SESSION_SECRET` (`openssl rand -hex 32`).
+- [ ] **Fail-Closed RBAC:** Restrict write permissions in `site/content/permissions.yaml` and `site/schemas/*.yaml` to explicit OIDC groups/emails.
+- [ ] **Trusted Proxies:** Set `TRUSTED_PROXIES` on `cmd/api` and `cmd/bot` to your actual reverse-proxy IP/CIDR so rate limiting inspects the right client IP.
+- [ ] **SSH Host-Key Pinning:** When using `SFTP`, configure `MEDIA_SFTP_KNOWN_HOSTS` / `MEDIA_SFTP_HOST_KEY` and never enable insecure host-key skipping in production.
+- [ ] **HTTPS + Headers:** Terminate TLS with HSTS at Nginx/Caddy/HAProxy and preserve `nginx-security-headers.conf` / CSP rules.
+- [ ] **Search Crawlers:** Verify `robots.txt` serves `Disallow: /` on Draft and `Allow: /` + `Sitemap:` on Live.

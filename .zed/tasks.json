@@ -1,0 +1,26 @@
+[
+  {
+    "label": "Build Frontend (Vite)",
+    "command": "npm",
+    "args": ["run", "build"],
+    "cwd": "$ZED_WORKTREE_ROOT/frontend"
+  },
+  {
+    "label": "Watch Frontend (Vite)",
+    "command": "npx",
+    "args": ["vite", "build", "--watch"],
+    "cwd": "$ZED_WORKTREE_ROOT/frontend"
+  },
+  {
+    "label": "Run Go Tests",
+    "command": "go",
+    "args": ["test", "./..."],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Prerender Static Site",
+    "command": "go",
+    "args": ["run", "./cmd/prerender", "-site", "./site", "-out", "./dist"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

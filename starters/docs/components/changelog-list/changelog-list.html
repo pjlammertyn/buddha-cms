@@ -1,0 +1,32 @@
+<div class="cms-component cms-component-changelog-list">
+  <cms-content-list scope="{{.Scope}}-{{.CurrentLang}}" lang="{{.CurrentLang}}"{{if .page_size}} page-size="{{.page_size}}"{{end}}>
+    <div class="content-list-toolbar">
+      <search class="content-list-search">
+        <cms-search mode="page" type="{{.Scope}}" scope="{{.Scope}}-{{.CurrentLang}}" lang="{{.CurrentLang}}" action="{{.ActionURL}}" placeholder="{{.Placeholder}}"></cms-search>
+      </search>
+      <div class="content-list-filters">
+        <select class="content-list-select" data-filter="tags" aria-label="{{.FacetLabel}}">
+          <option value="">{{.FacetLabel}}</option>
+        </select>
+        <button type="button" class="btn btn-secondary" data-content-list-reset hidden>{{.Labels.ClearFilters}}</button>
+      </div>
+    </div>
+    <p class="content-list-status muted" role="status" aria-live="polite" data-content-list-status></p>
+    <ul class="card-grid" data-content-list-items>
+      {{- range .Items}}
+      {{- $ver := .Field "version"}}
+      {{- $date := .Field "release_date"}}
+      <li class="card" data-url="{{.Route}}" data-filter-tags="{{$ver}}">
+        <div class="doc-meta-row">
+          {{- if $ver}}<span class="badge">{{$ver}}</span>{{end}}
+          {{- if $date}}<span class="meta-muted"><time datetime="{{$date}}">{{$date}}</time></span>{{end}}
+        </div>
+        <h2><a href="{{.Route}}">{{.Title}}</a></h2>
+        {{- $summary := .Field "summary"}}
+        {{- if $summary}}<p class="muted">{{$summary}}</p>{{end}}
+      </li>
+      {{- end}}
+    </ul>
+    <cms-pagination lang="{{.CurrentLang}}" label="{{.Labels.Pagination}}" data-content-list-pager></cms-pagination>
+  </cms-content-list>
+</div>

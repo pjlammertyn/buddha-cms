@@ -1,0 +1,9 @@
+.latest-guides { margin-top: 2rem; }
+.latest-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+}
+.latest-header h2 { margin: 0; }
+.latest-guides .card p { margin: 0; font-size: 0.94rem; }

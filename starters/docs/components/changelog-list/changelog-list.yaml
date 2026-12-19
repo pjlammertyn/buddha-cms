@@ -1,0 +1,13 @@
+name: changelog_list
+labels: { en: Changelog List }
+description: Filterable release history sorted newest first
+fields:
+  - name: placeholder
+    labels: { en: Search Placeholder }
+    type: text
+  - name: facet_label
+    labels: { en: Release Filter Label }
+    type: text
+  - name: page_size
+    labels: { en: Items Per Page }
+    type: text

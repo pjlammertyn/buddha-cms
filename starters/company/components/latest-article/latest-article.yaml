@@ -1,0 +1,16 @@
+name: latest_article
+labels: { en: Latest Articles }
+description: Shows the most recent articles with a link to the full list
+fields:
+  - name: heading
+    labels: { en: Heading }
+    type: text
+  - name: count
+    labels: { en: Number of Articles }
+    type: text
+  - name: all_label
+    labels: { en: View All Label }
+    type: text
+  - name: all_url
+    labels: { en: View All URL }
+    type: page_link

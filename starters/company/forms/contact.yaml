@@ -1,0 +1,21 @@
+id: contact
+title: Contact Solstice Studio
+submit_label: Send Message
+success_message: Thank you! We received your message and will reply within one business day.
+require_captcha: true
+fields:
+  - name: name
+    label: Full Name
+    type: text
+    required: true
+    max_length: 120
+  - name: email
+    label: Email Address
+    type: email
+    required: true
+    max_length: 254
+  - name: message
+    label: Message
+    type: textarea
+    required: true
+    max_length: 4000

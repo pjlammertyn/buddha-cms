@@ -1,0 +1,133 @@
+# Build static site first with prerender container or CLI:
+#   docker run --rm -v "$PWD/site:/app/site" -v "$PWD/dist:/app/dist" ghcr.io/pjlammertyn/buddha-cms/prerender:latest -site /app/site -out /app/dist -pagefind -rag
+#
+# Services:
+#   - proxy    : Nginx serving prerendered dist/ with strict per-IP rate limiting (/api/chat 5r/m, /api/* 30r/m)
+#   - api      : Stateless public Site API (cmd/api, distroless, 64MB RAM cap)
+#   - bot      : Isolated RAG Chat Bot (cmd/bot, distroless, 128MB RAM cap, BM25 + optional hybrid int8 embeddings + RRF, anti-hallucination verifier)
+#   - llm      : Local Ollama runtime (gemma3:4b + bge-m3, strictly isolated on internal network, 5.5GB / 5632m RAM, 2 CPU cap)
+#   - crowdsec : Behavioral IPS reading Nginx access logs and banning abusive IPs / bots
+#
+# For Podman without Docker Compose, see deploy/PODMAN.md.
+
+services:
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.live.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx-security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro
+      - ../dist:/usr/share/nginx/html:ro
+      - nginx-logs:/var/log/nginx
+    depends_on:
+      - api
+      - bot
+    networks:
+      - edge
+    mem_limit: 128m
+    cpus: "0.5"
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+
+  api:
+    build:
+      context: ..
+      dockerfile: cmd/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      - PORT=8081
+      - FORM_DB_PATH=/data/db/forms.db
+    volumes:
+      - ../site/forms:/site/forms:ro
+      - api-forms-data:/data/db
+    networks:
+      - edge
+    mem_limit: 64m
+    cpus: "0.5"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+  bot:
+    build:
+      context: ..
+      dockerfile: cmd/bot/Dockerfile
+    restart: unless-stopped
+    environment:
+      - PORT=8082
+      - RAG_INDEX_PATH=/data/rag/index.json
+      - RAG_EMBED_API_URL=http://llm:11434/api/embed
+      - RAG_EMBED_MODEL=bge-m3
+      - RAG_EMBED_TIMEOUT_SEC=5
+      - LLM_API_URL=http://llm:11434/v1/chat/completions
+      - LLM_MODEL=gemma3:4b
+      - LLM_TIMEOUT_SEC=120
+      - LLM_KEEP_ALIVE=-1
+      - LLM_THINK=false
+      - BOT_MAX_CONCURRENT=2
+      - BOT_RATE_LIMIT_PER_MIN=5
+      - BOT_CACHE_TTL_MIN=30
+    volumes:
+      - ../dist/rag:/data/rag:ro
+    depends_on:
+      - llm
+    networks:
+      - edge
+      - ai-internal
+    mem_limit: 128m
+    cpus: "0.5"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+  # Local low-RAM LLM runtime (no host ports exposed; reachable ONLY by cmd/bot on ai-internal network)
+  llm:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      - OLLAMA_NUM_PARALLEL=1
+      - OLLAMA_MAX_LOADED_MODELS=2
+      - OLLAMA_MAX_QUEUE=4
+      - OLLAMA_KEEP_ALIVE=-1
+    volumes:
+      - ollama-models:/root/.ollama
+    networks:
+      - ai-internal
+    mem_limit: 5632m
+    cpus: "2.0"
+    security_opt:
+      - no-new-privileges:true
+
+  # CrowdSec Security Engine: parses Nginx logs for HTTP floods, 429 abuse, scrapers, and CVEs
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    restart: unless-stopped
+    environment:
+      - COLLECTIONS=crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/base-http-scenarios
+      - GID=1000
+    volumes:
+      - nginx-logs:/var/log/nginx:ro
+      - crowdsec-db:/var/lib/crowdsec/data
+      - crowdsec-config:/etc/crowdsec
+    networks:
+      - edge
+    mem_limit: 256m
+    cpus: "0.5"
+
+networks:
+  edge:
+    driver: bridge
+  ai-internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  nginx-logs:
+  ollama-models:
+  crowdsec-db:
+  crowdsec-config:
+  api-forms-data:

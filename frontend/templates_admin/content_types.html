@@ -1,0 +1,29 @@
+<section class="admin-workspace">
+  <header class="admin-header">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
+      <div>
+        <h1>{{t .AdminLang "content_types.title"}}</h1>
+        <p class="lead">{{t .AdminLang "content_types.subtitle"}}</p>
+      </div>
+      <a class="btn btn-secondary" href="/admin/"><span aria-hidden="true">&larr;</span> {{t .AdminLang "common.back_to_dashboard"}}</a>
+    </div>
+  </header>
+
+  <div class="admin-content-types-section">
+    <div class="admin-types-grid">
+      {{range .ContentCards}}
+      <div class="card admin-type-card">
+        <div class="admin-type-header">
+          <h2>{{.Label}}</h2>
+          <span class="badge">{{.Count}} {{if eq .Count 1}}{{t $.AdminLang "common.item_singular"}}{{else}}{{t $.AdminLang "common.item_plural"}}{{end}}</span>
+        </div>
+        <p class="muted">{{.Description}}</p>
+        <div class="admin-type-actions">
+          <a class="btn btn-secondary" href="/admin/entities/{{.Name}}/">{{t $.AdminLang "content_types.manage" "label" .Label}} <span aria-hidden="true">&rarr;</span></a>
+          <a class="btn btn-primary" href="/admin/entities/{{.Name}}/new">{{t $.AdminLang "common.new"}}</a>
+        </div>
+      </div>
+      {{end}}
+    </div>
+  </div>
+</section>

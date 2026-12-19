@@ -1,0 +1,67 @@
+# Zero-config 30-second demo container for Buddha-CMS.
+# Preloads a built-in starter site (default: starters/company) in local mode:
+# zero Git tokens, zero OIDC config, zero .env files required.
+#
+# Usage:
+#   docker run --rm -p 8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest
+#   Open http://localhost:8080/ (preview) or http://localhost:8080/admin/ (CMS Studio)
+
+FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
+WORKDIR /src/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM docker.io/golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/cms ./cmd/cms
+COPY internal/auth ./internal/auth
+COPY internal/content ./internal/content
+COPY internal/forms ./internal/forms
+COPY internal/gitstore ./internal/gitstore
+COPY internal/media ./internal/media
+COPY internal/rag ./internal/rag
+COPY internal/renderer ./internal/renderer
+COPY internal/searchindex ./internal/searchindex
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/cms ./cmd/cms
+
+FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+ARG STARTER_DIR=starters/company
+LABEL org.opencontainers.image.title="Buddha-CMS Demo" \
+      org.opencontainers.image.description="Zero-config 30-second demo of Buddha-CMS — Be zen with your website security." \
+      org.opencontainers.image.source="https://github.com/pjlammertyn/buddha-cms" \
+      org.opencontainers.image.licenses="MIT"
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system nonroot && useradd --system --gid nonroot nonroot \
+ && mkdir -p /app/dist /app/site/media_lib \
+ && chown -R nonroot:nonroot /app/dist /app/site
+COPY --chown=nonroot:nonroot --from=builder /out/cms /app/cms
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/dist /app/frontend/dist
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/src /app/frontend/src
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/scripts /app/frontend/scripts
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/templates_admin /app/frontend/templates_admin
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/package.json /app/frontend/package.json
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/vite.config.ts /app/frontend/vite.config.ts
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/tsconfig.json /app/frontend/tsconfig.json
+COPY --chown=nonroot:nonroot --from=frontend /src/frontend/node_modules /app/frontend/node_modules
+COPY --chown=nonroot:nonroot ${STARTER_DIR}/ /app/site/
+ENV HOST="" \
+    PORT="8080" \
+    SITE_DIR="/app/site" \
+    GIT_PROVIDER="local" \
+    GIT_DRAFT_BRANCH="draft" \
+    GIT_LIVE_BRANCH="live" \
+    OIDC_ENABLED="false" \
+    MEDIA_STORAGE="local" \
+    FORMS_STORAGE="local" \
+    AI_BOT_ENABLED="false" \
+    PAGEFIND_AUTO_REBUILD="true" \
+    PAGEFIND_OUT_DIR="/app/dist" \
+    FRONTEND_DIR="/app/frontend"
+EXPOSE 8080
+USER nonroot:nonroot
+ENTRYPOINT ["/app/cms"]

@@ -1,0 +1,55 @@
+# OIDC claim-based access control for CMS Admin sections and content types.
+# Enforced only when OIDC is enabled (-oidc or OIDC_ENABLED=true).
+
+media:
+  allow:
+    roles: [cms.editor, cms.admin]
+  deny: {}
+
+forms:
+  allow:
+    roles: [cms.editor, cms.admin]
+  deny: {}
+
+templates:
+  allow:
+    roles: [cms.admin, cms.developer]
+  deny: {}
+
+schemas:
+  allow:
+    roles: [cms.admin, cms.developer]
+  deny: {}
+
+css:
+  allow:
+    roles: [cms.admin, cms.developer]
+  deny: {}
+
+publish:
+  allow:
+    roles: [cms.admin, cms.reviewer]
+  deny: {}
+
+mcp:
+  allow:
+    roles: [cms.mcp]
+  deny: {}
+
+content_types:
+  page:
+    allow:
+      roles: [cms.reader, cms.editor, cms.admin]
+    deny: {}
+  guide:
+    allow:
+      roles: [cms.reader, cms.editor, cms.admin]
+    deny: {}
+  changelog:
+    allow:
+      roles: [cms.reader, cms.editor, cms.admin]
+    deny: {}
+  settings:
+    allow:
+      roles: [cms.admin]
+    deny: {}

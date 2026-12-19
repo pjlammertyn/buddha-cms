@@ -1,0 +1,17 @@
+<section class="cms-component cms-component-latest-article latest-section">
+  <div class="latest-header">
+    <h2>{{if .heading}}{{.heading}}{{else}}Latest Articles{{end}}</h2>
+    <a href="{{if .all_url}}{{.all_url}}{{else if .AllURL}}{{.AllURL}}{{else}}/articles/{{end}}">{{if .all_label}}{{.all_label}}{{else}}All articles{{end}} &rarr;</a>
+  </div>
+  <ul class="card-grid">
+    {{- range .Items}}
+    <li class="card">
+      {{- $pub := .Field "publish_date"}}
+      {{- if $pub}}<p class="meta-date"><time datetime="{{$pub}}">{{$pub}}</time></p>{{end}}
+      <h3><a href="{{.Route}}">{{.Title}}</a></h3>
+      {{- $summary := .Field "summary"}}
+      {{- if $summary}}<p class="muted">{{$summary}}</p>{{end}}
+    </li>
+    {{- end}}
+  </ul>
+</section>

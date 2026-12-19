@@ -1,0 +1,34 @@
+# Level 1 (Minimal) stack: single container running cmd/cms in local mode.
+# Zero Git tokens, zero OIDC config, zero Forms API, zero AI bot, zero reverse proxy.
+# Great for evaluating Buddha-CMS or editing a local starter site in under 5 minutes.
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.minimal.yml up --build
+#   STARTER_DIR=../starters/docs docker compose -f deploy/docker-compose.minimal.yml up
+#
+# Then open:
+#   Preview:    http://localhost:8080/
+#   CMS Studio: http://localhost:8080/admin/
+
+services:
+  cms:
+    build:
+      context: ..
+      dockerfile: cmd/cms/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      HOST: ""
+      PORT: "8080"
+      SITE_DIR: "/app/site"
+      GIT_PROVIDER: "local"
+      GIT_DRAFT_BRANCH: "draft"
+      GIT_LIVE_BRANCH: "live"
+      OIDC_ENABLED: "false"
+      MEDIA_STORAGE: "local"
+      FORMS_STORAGE: "local"
+      AI_BOT_ENABLED: "false"
+      PAGEFIND_AUTO_REBUILD: "true"
+      PAGEFIND_OUT_DIR: "/app/dist"
+    volumes:
+      - ${STARTER_DIR:-../starters/company}:/app/site

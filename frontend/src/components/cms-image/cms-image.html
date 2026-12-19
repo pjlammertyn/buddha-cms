@@ -1,0 +1,6 @@
+<figure class="cms-component cms-component-image cms-image">
+  <img src="{{.url}}"{{- if .srcset}} srcset="{{.srcset}}"{{- end}}{{- if .sizes}} sizes="{{.sizes}}"{{- end}} alt="{{.alt}}"{{- if .width}} width="{{.width}}"{{- end}}{{- if .height}} height="{{.height}}"{{- end}}{{- if eq .priority "high"}} fetchpriority="high"{{- else}} loading="lazy"{{- end}} decoding="async"{{- if .class}} class="{{.class}}"{{- end}} />
+{{- if .caption}}
+  <figcaption class="image-caption">{{.caption}}</figcaption>
+{{- end}}
+</figure>

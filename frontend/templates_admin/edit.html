@@ -1,0 +1,10 @@
+<section class="admin-workspace">
+  <header class="admin-edit-header">
+    <h1>{{if .Schema.IsSingleton}}{{.Schema.LabelForLang .AdminLang}}{{else if .IsNew}}{{t .AdminLang "edit.heading_new" "label" (.Schema.LabelForLang .AdminLang)}}{{else}}{{t .AdminLang "edit.heading_existing" "label" (.Schema.LabelForLang .AdminLang) "slug" .Slug}}{{end}}</h1>
+    <p class="muted">{{if .Schema.IsSingleton}}{{t .AdminLang "edit.subtitle_settings"}}{{else}}{{t .AdminLang "edit.subtitle" "name" .Schema.Name}}{{end}}</p>
+  </header>
+
+  <div class="admin-form-container">
+    <cms-form type="{{.Schema.Name}}" slug="{{.Slug}}" lang="{{.Lang}}"></cms-form>
+  </div>
+</section>

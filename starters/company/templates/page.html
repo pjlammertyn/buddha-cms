@@ -1,0 +1,25 @@
+{{$isHome := or (eq .Current.Route "/") (eq .Current.Route (printf "/%s/" .Current.Lang))}}
+{{if $isHome}}
+<div class="home-page">
+  {{if .IsDraft}}
+  <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+  {{else}}
+  <div class="markdown-body">{{.Current.ContentHTML}}</div>
+  {{end}}
+  <cms-lightbox></cms-lightbox>
+</div>
+{{else}}
+<article class="entity-page layout-{{.Settings.EntityLayout}}">
+  <section class="page-card">
+    <h1>{{.Current.Title}}</h1>
+    {{$summary := .Current.Field "summary"}}
+    {{if $summary}}<p class="lead">{{$summary}}</p>{{end}}
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+  <cms-lightbox></cms-lightbox>
+</article>
+{{end}}

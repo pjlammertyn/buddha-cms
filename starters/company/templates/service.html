@@ -1,0 +1,26 @@
+<article class="entity-page">
+  <section class="page-card">
+    {{$cat := .Current.Field "category"}}
+    {{if $cat}}<p class="badge">{{$cat}}</p>{{end}}
+    <h1>{{.Current.Title}}</h1>
+    {{$summary := .Current.Field "summary"}}
+    {{if $summary}}<p class="lead">{{$summary}}</p>{{end}}
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+
+  {{$articles := .Current.Related "articles"}}
+  {{if $articles}}
+  <aside class="related-panel">
+    <h2>Related Articles</h2>
+    <ul class="related-list">
+      {{range $articles}}
+      <li><a href="{{.Route}}">{{.Title}}</a></li>
+      {{end}}
+    </ul>
+  </aside>
+  {{end}}
+</article>

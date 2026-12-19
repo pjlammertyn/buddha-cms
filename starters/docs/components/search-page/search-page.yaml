@@ -1,0 +1,7 @@
+name: search_page
+labels: { en: Search Page }
+description: Scoped Pagefind search box and paginated results
+fields:
+  - name: placeholder
+    labels: { en: Search Placeholder }
+    type: text

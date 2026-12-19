@@ -1,0 +1,18 @@
+<article class="entity-page doc-article">
+  <section class="page-card">
+    {{$ver := .Current.Field "version"}}
+    {{$date := .Current.Field "release_date"}}
+    <div class="doc-meta-row">
+      {{if $ver}}<span class="badge">{{$ver}}</span>{{end}}
+      {{if $date}}<span class="meta-muted"><time datetime="{{$date}}">{{$date}}</time></span>{{end}}
+    </div>
+    <h1>{{.Current.Title}}</h1>
+    {{$summary := .Current.Field "summary"}}
+    {{if $summary}}<p class="lead">{{$summary}}</p>{{end}}
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+</article>

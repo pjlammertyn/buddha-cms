@@ -1,0 +1,98 @@
+# Reference Caddy v2 configuration for Live:
+# Serves prerendered static content (dist/) with native precompressed Brotli/Gzip,
+# routes /api/chat* to the isolated RAG chat bot (bot:8083), and routes other
+# dynamic public /api/* endpoints to the stateless cmd/api container.
+# No CMS Admin container or /admin/* routes exist in production.
+#
+# Set SITE_DOMAIN (e.g. www.example.com) and mount TLS certs at /etc/caddy/certs/.
+# HTTPS-only on port 8443 (no plain HTTP listener).
+
+{
+	auto_https disable_redirects
+	https_port 8443
+}
+
+https://{$SITE_DOMAIN:www.example.com}:8443 {
+	tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+	# Security response headers tailored for Buddha-CMS
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Frame-Options "SAMEORIGIN"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "accelerometer=(), autoplay=(), camera=(), encrypted-media=(), fullscreen=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(self), publickey-credentials-get=(), usb=(), xr-spatial-tracking=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com https://open.spotify.com https://w.soundcloud.com https://www.openstreetmap.org; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';"
+	}
+
+	# Block direct public download of the internal RAG index
+	handle /rag/* {
+		respond 404
+	}
+
+	# Isolated RAG AI Chat Bot -> cmd/bot
+	handle /api/chat* {
+		request_body {
+			max_size 8KB
+		}
+		reverse_proxy 127.0.0.1:8082
+	}
+
+	# Dynamic public Site API -> cmd/api
+	handle /api/* {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	# Pre-rendered static site (dist/)
+	handle {
+		root * /srv/dist
+
+		@hashed_asset path_regexp asset ^/static/assets/([A-Za-z0-9._-]+)-([0-9a-f]{8})\.(js|css)$
+		header @hashed_asset Cache-Control "public, max-age=31536000, immutable"
+		header @hashed_asset Vary "Accept-Encoding, Available-Dictionary"
+		header @hashed_asset Use-As-Dictionary "match=\"/static/assets/{re.asset.1}-*.{re.asset.3}\", id=\"{re.asset.2}\""
+
+		@immutable path /static/assets/* /static/media_lib/*
+		header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+		@html not path /static/assets/* /static/media_lib/*
+		header @html Cache-Control "public, max-age=300, stale-while-revalidate=604800, stale-if-error=604800"
+
+		@dcz_js {
+			path_regexp dcz_target ^(/static/assets/[A-Za-z0-9._-]+-[0-9a-f]{8}\.js)$
+			header Accept-Encoding *dcz*
+			header_regexp Available-Dictionary ^:[A-Za-z0-9+/=]+:$
+			header_regexp dict_id Dictionary-ID ^"([0-9a-f]{8})"$
+			file {re.dcz_target.1}.dcz.{re.dict_id.1}
+		}
+		handle @dcz_js {
+			header Content-Encoding "dcz"
+			header Content-Type "text/javascript; charset=utf-8"
+			rewrite * {re.dcz_target.1}.dcz.{re.dict_id.1}
+			file_server
+		}
+
+		@dcz_css {
+			path_regexp dcz_target ^(/static/assets/[A-Za-z0-9._-]+-[0-9a-f]{8}\.css)$
+			header Accept-Encoding *dcz*
+			header_regexp Available-Dictionary ^:[A-Za-z0-9+/=]+:$
+			header_regexp dict_id Dictionary-ID ^"([0-9a-f]{8})"$
+			file {re.dcz_target.1}.dcz.{re.dict_id.1}
+		}
+		handle @dcz_css {
+			header Content-Encoding "dcz"
+			header Content-Type "text/css; charset=utf-8"
+			rewrite * {re.dcz_target.1}.dcz.{re.dict_id.1}
+			file_server
+		}
+
+		handle {
+			file_server {
+				precompressed br gzip
+			}
+		}
+	}
+}

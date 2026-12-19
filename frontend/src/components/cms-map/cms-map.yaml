@@ -1,0 +1,40 @@
+name: map
+labels:
+  nl: Kaart (Google Maps / OpenStreetMap)
+  fr: Carte (Google Maps / OpenStreetMap)
+  en: Map (Google Maps / OpenStreetMap)
+description: Embedded interactive Google Maps or OpenStreetMap location view
+fields:
+  - name: link
+    labels:
+      nl: Kaart-URL (Google Maps embed of OpenStreetMap-URL)
+      fr: URL de la carte (Google Maps ou OpenStreetMap)
+      en: Map URL (Google Maps embed or OpenStreetMap URL)
+    type: text
+    required: true
+    placeholders:
+      nl: "https://www.openstreetmap.org/?mlat=50.9181&mlon=3.1657#map=16/50.9181/3.1657"
+      fr: "https://www.openstreetmap.org/?mlat=50.9181&mlon=3.1657#map=16/50.9181/3.1657"
+      en: "https://www.openstreetmap.org/?mlat=50.9181&mlon=3.1657#map=16/50.9181/3.1657"
+  - name: title
+    labels:
+      nl: Toegankelijke kaarttitel
+      fr: Titre accessible de la carte
+      en: Accessible Map Title
+    type: text
+    required: false
+    placeholders:
+      nl: "Weergave op kaart"
+      fr: "Affichage sur la carte"
+      en: "Map view"
+  - name: height
+    labels:
+      nl: Hoogte (optioneel, bv. 450px)
+      fr: Hauteur (optionnel, ex. 450px)
+      en: Height (optional, e.g. 450px)
+    type: text
+    required: false
+    placeholders:
+      nl: "450px"
+      fr: "450px"
+      en: "450px"
