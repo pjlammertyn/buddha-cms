@@ -1,0 +1,126 @@
+name: specialism
+labels:
+  nl: Specialisme
+  fr: Spécialité
+  en: Specialism
+folder: content/specialisms
+template: specialism.html
+list_summary: [category]
+search:
+  scoped_index: true
+  exclude_from_global: false
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels:
+      nl: Taal
+      fr: Langue
+      en: Language
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Nederlands (nl)
+          fr: Nederlands (nl)
+          en: Nederlands (nl)
+        value: nl
+      - labels:
+          nl: Français (fr)
+          fr: Français (fr)
+          en: Français (fr)
+        value: fr
+      - labels:
+          nl: English (en)
+          fr: English (en)
+          en: English (en)
+        value: en
+  - name: url
+    labels:
+      nl: Pagina-URL
+      fr: URL de la page
+      en: Page URL
+    type: text
+    required: true
+    placeholders:
+      nl: /specialismen/cardiologie
+      fr: /fr/specialites/cardiologie
+      en: /en/specialisms/cardiology
+  - name: title
+    labels:
+      nl: Naam van het specialisme
+      fr: Nom de la spécialité
+      en: Specialism Name
+    type: text
+    required: true
+    placeholders:
+      nl: Cardiologie
+      fr: Cardiologie
+      en: Cardiology
+  - name: category
+    labels:
+      nl: Afdelingscategorie
+      fr: Catégorie de service
+      en: Department Category
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Interne & Cardiovasculaire Geneeskunde
+          fr: Médecine Interne & Cardiovasculaire
+          en: Internal & Cardiovascular
+        value: Internal & Cardiovascular
+      - labels:
+          nl: Heelkunde & Acute Zorg
+          fr: Chirurgie & Soins Aigus
+          en: Surgical & Acute Care
+        value: Surgical & Acute Care
+      - labels:
+          nl: Huisartsgeneeskunde & Pediatrie
+          fr: Médecine Familiale & Pédiatrie
+          en: Family & Pediatrics
+        value: Family & Pediatrics
+  - name: summary
+    labels:
+      nl: Korte samenvatting
+      fr: Bref résumé
+      en: Short Summary
+    type: text
+    required: true
+    placeholders:
+      nl: Volledige zorg voor hart en bloedvaten.
+      fr: Soins complets cardiovasculaires.
+      en: Comprehensive heart and vascular care.
+  - name: hero_image
+    labels:
+      nl: Afbeelding
+      fr: Image
+      en: Image
+    type: image
+    required: false
+  - name: body
+    labels:
+      nl: Overzicht & behandelingen
+      fr: Aperçu et traitements
+      en: Overview & Treatments
+    type: markdown
+    required: true
+    components:
+      - phone
+      - image
+      - file
+      - person
+      - map
+      - video
+      - podcast
+  - name: seo
+    labels:
+      nl: SEO
+      fr: SEO
+      en: SEO
+    type: component
+    component: seo
+    required: false

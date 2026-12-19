@@ -1,0 +1,151 @@
+name: doctor
+labels:
+  nl: Dokter
+  fr: Médecin
+  en: Doctor
+folder: content/doctors
+template: doctor.html
+list_summary: [role]
+search:
+  scoped_index: true
+  exclude_from_global: false
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels:
+      nl: Taal
+      fr: Langue
+      en: Language
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Nederlands (nl)
+          fr: Nederlands (nl)
+          en: Nederlands (nl)
+        value: nl
+      - labels:
+          nl: Français (fr)
+          fr: Français (fr)
+          en: Français (fr)
+        value: fr
+      - labels:
+          nl: English (en)
+          fr: English (en)
+          en: English (en)
+        value: en
+  - name: url
+    labels:
+      nl: Pagina-URL
+      fr: URL de la page
+      en: Page URL
+    type: text
+    required: true
+    placeholders:
+      nl: /dokters/dr-jan-peeters
+      fr: /fr/medecins/dr-jean-peeters
+      en: /en/doctors/dr-jan-peeters
+  - name: title
+    labels:
+      nl: Volledige naam
+      fr: Nom complet
+      en: Full Name
+    type: text
+    required: true
+    placeholders:
+      nl: Dr. Jan Peeters
+      fr: Dr. Jean Peeters
+      en: Dr. Jan Peeters
+  - name: role
+    labels:
+      nl: Functie / Titel
+      fr: Fonction / Titre
+      en: Role / Title
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Senior Consulent
+          fr: Consultant Senior
+          en: Senior Consultant
+        value: Senior Consultant
+      - labels:
+          nl: Behandelend Arts
+          fr: Médecin Traitant
+          en: Attending Physician
+        value: Attending Physician
+      - labels:
+          nl: Diensthoofd
+          fr: Chef de Service
+          en: Department Head
+        value: Department Head
+      - labels:
+          nl: Arts-Specialist
+          fr: Médecin Spécialiste
+          en: Resident Specialist
+        value: Resident Specialist
+  - name: availability
+    labels:
+      nl: Raadplegingsstatus
+      fr: Statut de consultation
+      en: Consultation Status
+    type: radio
+    required: true
+    options:
+      - labels:
+          nl: Nieuwe patiënten welkom
+          fr: Nouveaux patients acceptés
+          en: Accepting New Patients
+        value: accepting
+      - labels:
+          nl: Enkel wachtlijst
+          fr: Liste d'attente uniquement
+          en: Waitlist Only
+        value: waitlist
+      - labels:
+          nl: Enkel op doorverwijzing
+          fr: Sur recommandation uniquement
+          en: Referrals Only
+        value: referrals
+  - name: specialisms
+    labels:
+      nl: Specialismen
+      fr: Spécialités
+      en: Specialisms
+    type: multiselect
+    relation: specialisms
+    required: false
+  - name: photo
+    labels:
+      nl: Profielfoto
+      fr: Photo de profil
+      en: Profile Photo
+    type: image
+    required: false
+  - name: body
+    labels:
+      nl: Biografie & klinische focus
+      fr: Biographie et spécialisation clinique
+      en: Biography & Clinical Focus
+    type: markdown
+    required: true
+    components:
+      - phone
+      - image
+      - person
+      - map
+      - video
+      - podcast
+      - doctor_schedule
+  - name: seo
+    labels:
+      nl: SEO
+      fr: SEO
+      en: SEO
+    type: component
+    component: seo
+    required: false

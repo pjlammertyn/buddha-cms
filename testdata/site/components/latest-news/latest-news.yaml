@@ -1,0 +1,54 @@
+name: latest_news
+labels:
+  nl: Laatste nieuws
+  fr: Dernières actualités
+  en: Latest News
+descriptions:
+  nl: Toont de meest recente nieuwsberichten in een 3-kolomsraster met knop naar het nieuwsoverzicht.
+  fr: Affiche les actualités les plus récentes en grille à 3 colonnes avec lien vers toutes les actualités.
+  en: Displays the most recent news articles in a 3-column grid with a link to all news.
+fields:
+  - name: heading
+    labels:
+      nl: Sectietitel
+      fr: Titre de la section
+      en: Section Heading
+    type: text
+    required: false
+    placeholders:
+      nl: BLIJF OP DE HOOGTE
+      fr: RESTEZ INFORMÉ
+      en: STAY INFORMED
+  - name: count
+    labels:
+      nl: Aantal berichten
+      fr: Nombre d'articles
+      en: Number of items
+    type: text
+    required: false
+    placeholders:
+      nl: "3"
+      fr: "3"
+      en: "3"
+  - name: all_label
+    labels:
+      nl: Tekst op overzichtsknop
+      fr: Libellé du bouton tout voir
+      en: All items button label
+    type: text
+    required: false
+    placeholders:
+      nl: MEER NIEUWS
+      fr: PLUS D'ACTUALITÉS
+      en: MORE NEWS
+  - name: all_url
+    labels:
+      nl: Link naar overzicht
+      fr: Lien vers l'aperçu
+      en: Overview link
+    type: text
+    required: false
+    placeholders:
+      nl: /nieuws/
+      fr: /fr/actualites/
+      en: /en/news/

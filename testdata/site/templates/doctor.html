@@ -1,0 +1,42 @@
+<article class="entity-page doctor-page layout-{{.Settings.EntityLayout}}">
+  <header class="entity-header">
+    {{$photo := .Current.Image "photo"}}
+    {{if and $photo (gt (len $photo.Widths) 0)}}
+    <div class="entity-media">
+      {{component "image" $photo "class" "doctor-photo" "alt_fallback" .Current.Title "priority" "high"}}
+    </div>
+    {{end}}
+    <div class="entity-meta">
+      <h1>{{.Current.Title}}</h1>
+      {{$role := .Current.Field "role"}}
+      {{if $role}}
+      <p class="badge">{{optionLabel "doctor" "role" $role .Current.Lang}}</p>
+      {{end}}
+      {{$avail := .Current.Field "availability"}}
+      {{if $avail}}
+      <p class="availability status-{{$avail}}">{{.Labels.Status}}: {{optionLabel "doctor" "availability" $avail .Current.Lang}}</p>
+      {{end}}
+      {{$specs := .Current.Related "specialisms"}}
+      {{if $specs}}
+      <div class="relations">
+        <h2>{{schemaTitle "specialism" .Current.Lang}}</h2>
+        <ul class="tag-list">
+          {{range $specs}}
+          <li><a href="{{.Route}}">{{.Title}}</a></li>
+          {{end}}
+        </ul>
+      </div>
+      {{end}}
+    </div>
+  </header>
+
+  <section class="entity-content">
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+
+  <cms-lightbox></cms-lightbox>
+</article>

@@ -1,0 +1,118 @@
+name: page
+labels:
+  nl: Pagina
+  fr: Page
+  en: Page
+folder: content/pages
+template: page.html
+search:
+  scoped_index: false
+  exclude_from_global: false
+  badges:
+    nl: Pagina
+    fr: Page
+    en: Page
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels:
+      nl: Taal
+      fr: Langue
+      en: Language
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Nederlands (nl)
+          fr: Nederlands (nl)
+          en: Nederlands (nl)
+        value: nl
+      - labels:
+          nl: Français (fr)
+          fr: Français (fr)
+          en: Français (fr)
+        value: fr
+      - labels:
+          nl: English (en)
+          fr: English (en)
+          en: English (en)
+        value: en
+  - name: url
+    labels:
+      nl: Pagina-URL
+      fr: URL de la page
+      en: Page URL
+    type: text
+    required: true
+    placeholders:
+      nl: /patient/bereikbaarheid
+      fr: /fr/patient/accessibilite
+      en: /en/patient/accessibility
+  - name: title
+    labels:
+      nl: Paginatitel
+      fr: Titre de la page
+      en: Page Title
+    type: text
+    required: true
+    placeholders:
+      nl: Bereikbaarheid & Parking
+      fr: Accessibilité et parking
+      en: Accessibility & Parking
+  - name: summary
+    labels:
+      nl: Korte samenvatting
+      fr: Bref résumé
+      en: Short Summary
+    type: text
+    required: false
+    placeholders:
+      nl: Korte inleiding of samenvatting van de pagina.
+      fr: Courte introduction ou résumé de la page.
+      en: Short introduction or page summary.
+  - name: hero_image
+    labels:
+      nl: Headerafbeelding
+      fr: Image d'en-tête
+      en: Header Image
+    type: image
+    required: false
+  - name: body
+    labels:
+      nl: Pagina-inhoud
+      fr: Contenu de la page
+      en: Page Content
+    type: markdown
+    required: true
+    components:
+      - hero
+      - phone
+      - image
+      - file
+      - person
+      - map
+      - video
+      - podcast
+      - form
+      - accordion
+      - quick_actions
+      - latest_news
+      - feature_banner
+      - cost_simulator
+      - feedback_form
+      - doctor_list
+      - specialism_list
+      - news_list
+      - search_page
+  - name: seo
+    labels:
+      nl: SEO
+      fr: SEO
+      en: SEO
+    type: component
+    component: seo
+    required: false

@@ -1,0 +1,20 @@
+<div class="cms-component cms-component-person">
+{{- if .image}}{{- if .image.url}}
+  <div class="person-photo-wrap">{{if .url}}<a href="{{.url}}" aria-label="{{.name}}"><img class="person-photo" src="{{.image.url}}"{{- if .image.srcset}} srcset="{{.image.srcset}}"{{- end}}{{- if .image.sizes}} sizes="{{.image.sizes}}"{{- end}} alt="{{if .image.alt}}{{.image.alt}}{{else}}{{.name}}{{end}}" width="88" height="88"{{- if eq .priority "high"}} fetchpriority="high"{{- else}} loading="lazy"{{- end}} decoding="async" /></a>{{else}}<img class="person-photo" src="{{.image.url}}"{{- if .image.srcset}} srcset="{{.image.srcset}}"{{- end}}{{- if .image.sizes}} sizes="{{.image.sizes}}"{{- end}} alt="{{if .image.alt}}{{.image.alt}}{{else}}{{.name}}{{end}}" width="88" height="88"{{- if eq .priority "high"}} fetchpriority="high"{{- else}} loading="lazy"{{- end}} decoding="async" />{{end}}</div>
+{{- end}}{{- end}}
+  <div class="person-info">
+    <h3 class="person-name">{{if .url}}<a href="{{.url}}">{{.name}}</a>{{else}}{{.name}}{{end}}</h3>
+{{- if .role}}
+    <span class="badge person-role">{{.role}}</span>
+{{- end}}
+{{- if .phone}}{{- if .phone.number}}
+  <div class="person-contact-item person-phone">{{component "phone" .phone}}</div>
+{{- end}}{{- end}}
+{{- if .email}}
+  <div class="person-contact-item person-email">
+    <span aria-hidden="true">✉️</span>
+    <a href="mailto:{{.email}}">{{.email}}</a>
+  </div>
+{{- end}}
+  </div>
+</div>

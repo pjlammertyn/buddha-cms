@@ -1,0 +1,94 @@
+{{define "site_footer"}}
+<footer class="site-footer">
+  <div class="container">
+    <div class="footer-grid">
+      <div class="footer-brand-col">
+        <a class="brand" href="{{.HomeURL}}" aria-label="{{.Settings.SiteTitle}} — Home">
+          <img class="brand-logo" src="/static/media_lib/zenith-logo-fca4c1e3/zenith-logo.svg" alt="{{.Settings.SiteTitle}}" width="220" height="56" loading="lazy" decoding="async" />
+        </a>
+        <p class="footer-tagline">
+          {{if eq .CurrentLang "nl"}}
+          Toegankelijke, mensgerichte ziekenhuiszorg in Rivierstad — duidelijke communicatie en transparante kwaliteit.
+          {{else}}
+          Calm, evidence-based community hospital care in Riverton — built on clear communication and safety.
+          {{end}}
+        </p>
+        <img class="footer-accreditation-logo" src="/static/media_lib/zenith-accreditation-3b96b7e8/zenith-accreditation.svg" alt="{{if eq .CurrentLang "nl"}}Gecertificeerde patiëntveiligheid &amp; kwaliteitszorg{{else}}Certified Patient Safety &amp; Quality Care{{end}}" width="240" height="52" loading="lazy" decoding="async" />
+      </div>
+
+      <div class="footer-col">
+        <h2>{{if eq .CurrentLang "nl"}}Zorg &amp; Diensten{{else}}Care &amp; Services{{end}}</h2>
+        <ul class="footer-link-list">
+          {{if eq .CurrentLang "nl"}}
+          <li><a href="/nl/specialismen/">Alle specialismen</a></li>
+          <li><a href="/nl/dokters/">Vind een arts</a></li>
+          <li><a href="/nl/nieuws/">Nieuws &amp; updates</a></li>
+          <li><a href="/nl/kostensimulator/">Kostensimulator</a></li>
+          {{else}}
+          <li><a href="/specialisms/">All Specialisms</a></li>
+          <li><a href="/doctors/">Find a Doctor</a></li>
+          <li><a href="/news/">News &amp; Updates</a></li>
+          <li><a href="/cost-estimator/">Cost Estimator</a></li>
+          {{end}}
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h2>{{if eq .CurrentLang "nl"}}Patiënteninfo{{else}}Patient Info{{end}}</h2>
+        <ul class="footer-link-list">
+          {{if eq .CurrentLang "nl"}}
+          <li><a href="/nl/bezoek-en-bereikbaarheid/">Bezoekuren &amp; parking</a></li>
+          <li><a href="/nl/over-ons/">Over ons ziekenhuis</a></li>
+          <li><a href="/nl/feedback/">Feedback &amp; meldingen</a></li>
+          <li><a href="/nl/contact/">Afspraak &amp; contact</a></li>
+          {{else}}
+          <li><a href="/visiting/">Visiting Hours &amp; Parking</a></li>
+          <li><a href="/about/">About Our Hospital</a></li>
+          <li><a href="/feedback/">Patient Feedback</a></li>
+          <li><a href="/contact/">Appointments &amp; Contact</a></li>
+          {{end}}
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h2>{{if eq .CurrentLang "nl"}}Adres &amp; Contact{{else}}Location &amp; Contact{{end}}</h2>
+        <address style="font-style: normal;">
+          {{if eq .CurrentLang "nl"}}
+          <p>Harmonielaan 120<br>9000 Rivierstad</p>
+          {{else}}
+          <p>120 Harmony Avenue<br>Riverton, RC 90210</p>
+          {{end}}
+          <p style="margin-top: 0.6rem;">
+            <strong>T</strong> <a href="tel:+15550100">+1 555 0100</a><br>
+            <strong>E</strong> <a href="mailto:info@zenithmedical.example">info@zenithmedical.example</a>
+          </p>
+        </address>
+      </div>
+    </div>
+
+    <div class="footer-legal-bar">
+      <nav aria-label="{{if eq .CurrentLang "nl"}}Juridische links{{else}}Legal links{{end}}">
+        {{if eq .CurrentLang "nl"}}
+        <a href="/nl/privacy/">Privacy &amp; Patiëntenrechten</a>
+        <span class="footer-legal-sep" aria-hidden="true">/</span>
+        <a href="/nl/feedback/">Klachten &amp; Feedback</a>
+        <span class="footer-legal-sep" aria-hidden="true">/</span>
+        <a href="/nl/over-ons/">Over ons</a>
+        {{else}}
+        <a href="/privacy/">Privacy &amp; Patient Rights</a>
+        <span class="footer-legal-sep" aria-hidden="true">/</span>
+        <a href="/feedback/">Patient Feedback</a>
+        <span class="footer-legal-sep" aria-hidden="true">/</span>
+        <a href="/about/">About Us</a>
+        {{end}}
+      </nav>
+      <p class="footer-copy">&copy; 2026 {{.Settings.SiteTitle}} &mdash; Powered by Buddha-CMS</p>
+    </div>
+  </div>
+</footer>
+{{if .AIBotEnabled}}
+<site-chatbot data-persist="chat" {{if .ChatbotCSS}}data-chatbot-css="{{.ChatbotCSS}}"{{end}} data-site-name="{{.Settings.SiteTitle}}" data-contact-phone="+1 555 0100" data-contact-url="{{if eq .CurrentLang "nl"}}/nl/contact/{{else}}/contact/{{end}}" {{if eq .CurrentLang "nl"}}data-welcome="Stel een vraag over Zenith Medisch Centrum (bezoekuren, afdelingen, artsen, bereikbaarheid...)."{{else}}data-welcome="Ask a question about Zenith Medical Center (visiting hours, departments, doctors, parking...)."{{end}}>
+  <button type="button" class="chatbot-fab" aria-label="{{if eq .CurrentLang "nl"}}Vraag stellen — open assistent{{else}}Ask a question — open assistant{{end}}">{{if eq .CurrentLang "nl"}}Vraag stellen{{else}}Ask a question{{end}}</button>
+</site-chatbot>
+{{end}}
+{{end}}

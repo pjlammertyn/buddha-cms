@@ -1,0 +1,18 @@
+<section id="latest-news" class="cms-component cms-component-latest-news directory-section home-news-section" aria-label="{{if .heading}}{{.heading}}{{else}}{{if eq .CurrentLang "nl"}}Laatste nieuws{{else}}Latest News{{end}}{{end}}">
+  <div class="home-news-header">
+    <h2 class="home-news-heading">{{if .heading}}{{.heading}}{{else}}{{if eq .CurrentLang "nl"}}Laatste nieuws{{else}}Latest News{{end}}{{end}}</h2>
+    <a class="section-search-link home-news-all-link" href="{{if .all_url}}{{.all_url}}{{else if .AllURL}}{{.AllURL}}{{else}}/news/{{end}}">{{if .all_label}}{{.all_label}}{{else}}{{if eq .CurrentLang "nl"}}Alle nieuwsberichten{{else}}View all news{{end}}{{end}} &rarr;</a>
+  </div>
+  <ul class="home-news-grid">
+    {{- range .Items}}
+    <li class="home-news-card">
+      {{- $pub := .Field "publish_date"}}
+      {{- if $pub}}<p class="home-news-date"><time datetime="{{$pub}}">{{$pub}}</time></p>{{end}}
+      <h3 class="home-news-title"><a href="{{.Route}}">{{.Title}}</a></h3>
+      {{- $summary := .Field "summary"}}
+      {{- if $summary}}<p class="home-news-summary">{{$summary}}</p>{{end}}
+      <a class="home-news-more" href="{{.Route}}">{{if eq $.CurrentLang "nl"}}Lees meer{{else}}Read article{{end}} &rarr;</a>
+    </li>
+    {{- end}}
+  </ul>
+</section>

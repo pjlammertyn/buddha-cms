@@ -1,0 +1,76 @@
+.specialism-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: clamp(1.5rem, 3vw, 2.25rem);
+  margin-bottom: 2rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.specialism-card::after {
+  content: "";
+  display: table;
+  clear: both;
+}
+
+.layout-centered {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.specialism-hero-media {
+  float: inline-end;
+  width: min(46%, 440px);
+  margin: 0 0 1.5rem 2rem;
+}
+
+.specialism-hero-media :global(.cms-component-image) {
+  margin: 0;
+}
+
+:global(.specialism-hero-photo) {
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+  object-fit: cover;
+  display: block;
+}
+
+.specialism-title {
+  margin: 0.35rem 0 1.25rem;
+  color: var(--text);
+  font-size: clamp(1.7rem, 2.8vw, 2.25rem);
+  line-height: 1.2;
+}
+
+.doctor-card-link {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+:global(.doctor-thumb) {
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+  object-position: top center;
+  flex-shrink: 0;
+  display: block;
+}
+
+.doctor-card-info {
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .specialism-card {
+    padding: 1.35rem;
+  }
+  .specialism-hero-media {
+    float: none;
+    width: 100%;
+    margin: 0 0 1.25rem 0;
+  }
+}

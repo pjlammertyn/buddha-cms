@@ -1,0 +1,11 @@
+<section class="cms-component cms-component-feature-banner directory-section home-feature-split" aria-label="{{if .heading}}{{.heading}}{{else}}{{if eq .CurrentLang "nl"}}Over Zenith Medisch Centrum{{else}}About Zenith Medical Center{{end}}{{end}}">
+  {{- if .image}}
+  <div class="home-feature-media">
+    <img src="{{.image}}" alt="{{if .alt}}{{.alt}}{{else if .heading}}{{.heading}}{{else}}{{if eq .CurrentLang "nl"}}Zorgverlening bij Zenith Medisch Centrum{{else}}Patient care at Zenith Medical Center{{end}}{{end}}" width="1510" height="850" loading="lazy" decoding="async" />
+  </div>
+  {{- end}}
+  <div class="home-feature-card">
+    {{- if .heading}}<h2>{{.heading}}</h2>{{end}}
+    {{- if .BodyHTML}}<div class="home-feature-body">{{.BodyHTML}}</div>{{end}}
+  </div>
+</section>

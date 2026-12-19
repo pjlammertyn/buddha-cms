@@ -1,0 +1,85 @@
+/* Doctor Weekly Consultation Timetable (<doctor-schedule>) */
+.doctor-schedule {
+  margin: 1.5rem 0;
+}
+
+.doctor-schedule-heading {
+  margin: 0 0 0.75rem;
+  color: var(--text);
+}
+
+.doctor-schedule-grid {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.doctor-schedule-header,
+.doctor-schedule-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 160px;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.doctor-schedule-header {
+  background: var(--surface-subtle);
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.doctor-schedule-row:last-child {
+  border-bottom: 0;
+}
+
+.doctor-schedule-day-col {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.doctor-schedule-axis {
+  position: relative;
+  height: 1.25rem;
+}
+
+.doctor-schedule-tick {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.doctor-schedule-track {
+  position: relative;
+  height: 1.1rem;
+  background: var(--surface-subtle);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.doctor-schedule-bar {
+  position: absolute;
+  inset-block: 0;
+  background: linear-gradient(90deg, var(--primary-hover), var(--primary));
+  border-radius: 999px;
+}
+
+.doctor-schedule-summary-col {
+  font-size: 0.88rem;
+  text-align: end;
+}
+
+@media (max-width: 680px) {
+  .doctor-schedule-header,
+  .doctor-schedule-row {
+    grid-template-columns: 95px 1fr;
+  }
+  .doctor-schedule-axis,
+  .doctor-schedule-track {
+    display: none;
+  }
+}

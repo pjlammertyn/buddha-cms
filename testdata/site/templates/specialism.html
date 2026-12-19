@@ -1,0 +1,46 @@
+<article class="entity-page specialism-page layout-{{.Settings.EntityLayout}}">
+  <section class="specialism-card">
+    {{$hero := .Current.Image "hero_image"}}
+    {{if and $hero (gt (len $hero.Widths) 0)}}
+    <div class="entity-media specialism-hero-media">
+      {{component "image" $hero "class" "specialism-hero-photo" "alt_fallback" .Current.Title "priority" "high"}}
+    </div>
+    {{end}}
+    {{$cat := .Current.Field "category"}}
+    {{if $cat}}
+    <p class="badge">{{optionLabel "specialism" "category" $cat .Current.Lang}}</p>
+    {{end}}
+    <h1 class="specialism-title">{{.Current.Title}}</h1>
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+
+  {{$docs := .Current.Related "doctors"}}
+  {{if $docs}}
+  <section class="relations">
+    <h2>{{.Labels.SpecialistsIn}} {{.Current.Title}}</h2>
+    <ul class="card-grid">
+      {{range $docs}}
+      <li class="card">
+        <div class="doctor-card-link">
+          {{$photo := .Image "photo"}}
+          {{if and $photo (gt (len $photo.Widths) 0)}}
+          <img class="doctor-thumb" src="{{$photo.DefaultSrc}}" srcset="{{$photo.SrcSet}}" sizes="72px" alt="{{.Title}}" width="72" height="72" loading="lazy" decoding="async" />
+          {{end}}
+          <div class="doctor-card-info">
+            <h3><a href="{{.Route}}">{{.Title}}</a></h3>
+            {{$role := .Field "role"}}
+            {{if $role}}<p class="muted">{{optionLabel "doctor" "role" $role .Lang}}</p>{{end}}
+          </div>
+        </div>
+      </li>
+      {{end}}
+    </ul>
+  </section>
+  {{end}}
+
+  <cms-lightbox></cms-lightbox>
+</article>

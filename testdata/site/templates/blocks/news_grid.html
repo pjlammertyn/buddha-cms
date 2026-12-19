@@ -1,0 +1,22 @@
+{{define "block_news_grid"}}
+<section id="latest-news" class="directory-section home-news-section" aria-label="{{if .Block.Heading}}{{.Block.Heading}}{{else}}Blijf op de hoogte{{end}}">
+  <h2 class="home-news-heading">{{if .Block.Heading}}{{.Block.Heading}}{{else}}BLIJF OP DE HOOGTE{{end}}</h2>
+  <ul class="home-news-grid">
+    {{range $i, $item := index .Entities "news"}}
+    {{if lt $i 3}}
+    <li class="home-news-card">
+      <h3 class="home-news-title"><a href="{{$item.Route}}">{{$item.Title}}</a></h3>
+      {{$pub := $item.Field "publish_date"}}
+      {{if $pub}}<p class="home-news-date"><time datetime="{{$pub}}">{{$pub}}</time></p>{{end}}
+      {{$summary := $item.Field "summary"}}
+      {{if $summary}}<p class="home-news-summary">{{$summary}}</p>{{end}}
+      <a class="home-news-more" href="{{$item.Route}}">Lees meer &rsaquo;</a>
+    </li>
+    {{end}}
+    {{end}}
+  </ul>
+  <div class="home-news-cta-row">
+    <a class="btn btn-primary home-news-all-btn" href="/nieuws/">MEER NIEUWS</a>
+  </div>
+</section>
+{{end}}

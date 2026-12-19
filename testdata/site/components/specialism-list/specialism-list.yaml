@@ -1,0 +1,41 @@
+name: specialism_list
+labels:
+  nl: Specialismenoverzicht
+  fr: Annuaire des spécialités
+  en: Specialism Directory
+description: Filterable overview of medical specialisms and department categories
+descriptions:
+  nl: Filterbaar overzicht van medische specialismen en afdelingscategorieën
+  fr: Liste filtrable des spécialités médicales et catégories de services
+  en: Filterable overview of medical specialisms and department categories
+fields:
+  - name: placeholder
+    labels:
+      nl: Zoekveld plaatshouder
+      fr: Texte indicatif de recherche
+      en: Search Input Placeholder
+    type: text
+    placeholders:
+      nl: "Filter specialismen op naam of afdeling..."
+      fr: "Filtrer les spécialités par nom ou service..."
+      en: "Filter specialisms by name or department..."
+  - name: facet_label
+    labels:
+      nl: Label facetfilter
+      fr: Libellé du filtre à facettes
+      en: Facet Filter Label
+    type: text
+    placeholders:
+      nl: "Filter op afdelingscategorie"
+      fr: "Filtrer par catégorie de service"
+      en: "Filter by department category"
+  - name: page_size
+    labels:
+      nl: Items per pagina (optioneel)
+      fr: Éléments par page (optionnel)
+      en: Items Per Page (optional)
+    type: text
+    placeholders:
+      nl: "12"
+      fr: "12"
+      en: "12"

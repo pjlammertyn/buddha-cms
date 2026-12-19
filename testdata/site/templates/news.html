@@ -1,0 +1,35 @@
+<article class="entity-page news-page layout-{{.Settings.EntityLayout}}">
+  <header class="entity-header">
+    {{$img := .Current.Image "image"}}
+    {{if and $img (gt (len $img.Widths) 0)}}
+    <div class="entity-media">
+      {{component "image" $img "class" "news-featured-image" "alt_fallback" .Current.Title "priority" "high"}}
+    </div>
+    {{end}}
+    <div class="entity-meta">
+      {{$cat := .Current.Field "category"}}
+      {{if $cat}}
+      <p class="badge">{{optionLabel "news" "category" $cat .Current.Lang}}</p>
+      {{end}}
+      <h1>{{.Current.Title}}</h1>
+      {{$pub := .Current.Field "publish_date"}}
+      {{$ev := .Current.Field "event_date"}}
+      {{if or $pub $ev}}
+      <p class="muted news-dates">
+        {{if $pub}}<time datetime="{{$pub}}">{{$pub}}</time>{{end}}
+        {{if $ev}} &middot; {{.Labels.EventDate}}: <time datetime="{{$ev}}">{{$ev}}</time>{{end}}
+      </p>
+      {{end}}
+    </div>
+  </header>
+
+  <section class="entity-content">
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+
+  <cms-lightbox></cms-lightbox>
+</article>

@@ -1,0 +1,11 @@
+site_title: Zenith Medical Center
+site_url: https://www.zenithmedical.example
+seo_meta_title: Zenith Medical Center
+seo_meta_description: Official demo website of Zenith Medical Center powered by Buddha-CMS.
+seo_keywords: Zenith Medical Center, Healthcare, Doctors, Specialisms
+theme: light
+accent_color: "#0f766e"
+entity_layout: sidebar
+default_language: nl
+languages:
+  - nl

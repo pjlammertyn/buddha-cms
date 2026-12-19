@@ -1,0 +1,47 @@
+<div class="cms-component cms-component-doctor-list">
+  <cms-content-list scope="{{.Scope}}-{{.CurrentLang}}" lang="{{.CurrentLang}}"{{if .page_size}} page-size="{{.page_size}}"{{end}}>
+    <div class="content-list-toolbar">
+      <search class="content-list-search">
+        <cms-search
+          mode="page"
+          type="{{.Scope}}"
+          scope="{{.Scope}}-{{.CurrentLang}}"
+          lang="{{.CurrentLang}}"
+          action="{{.ActionURL}}"
+          placeholder="{{.Placeholder}}"
+        ></cms-search>
+      </search>
+      <div class="content-list-filters">
+        <select class="content-list-select" data-filter="tags" aria-label="{{.FacetLabel}}">
+          <option value="">{{.FacetLabel}}</option>
+        </select>
+        <button type="button" class="btn btn-secondary" data-content-list-reset hidden>{{.Labels.ClearFilters}}</button>
+      </div>
+    </div>
+    <p class="content-list-status muted" role="status" aria-live="polite" data-content-list-status></p>
+    <ul class="card-grid" data-content-list-items>
+      {{- range .Items}}
+      {{- $specs := .Related "specialisms"}}
+      <li class="card" data-url="{{.Route}}" data-filter-tags="{{range $i, $s := $specs}}{{if $i}}|{{end}}{{$s.Title}}{{end}}">
+        <div class="doctor-card-header">
+          {{- $photo := .Image "photo"}}
+          {{- if and $photo (gt (len $photo.Widths) 0)}}
+          <img class="doctor-card-thumb" src="{{$photo.DefaultSrc}}" srcset="{{$photo.SrcSet}}" sizes="64px" alt="{{.Title}}" width="64" height="64" loading="lazy" decoding="async" />
+          {{- end}}
+          <div>
+            <h2><a href="{{.Route}}">{{.Title}}</a></h2>
+            {{- $role := .Field "role"}}
+            {{- if $role}}<p class="muted">{{optionLabel "doctor" "role" $role .Lang}}</p>{{end}}
+          </div>
+        </div>
+        {{- if $specs}}
+        <div class="tag-list">
+          {{- range $specs}}<a class="tag" href="{{.Route}}">{{.Title}}</a>{{end}}
+        </div>
+        {{- end}}
+      </li>
+      {{- end}}
+    </ul>
+    <cms-pagination lang="{{.CurrentLang}}" label="{{.Labels.Pagination}}" data-content-list-pager></cms-pagination>
+  </cms-content-list>
+</div>

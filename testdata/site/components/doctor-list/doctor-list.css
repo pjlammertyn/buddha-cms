@@ -1,0 +1,48 @@
+.cms-component-doctor-list {
+  clear: both;
+  margin-top: 1.25rem;
+}
+
+.cms-component-doctor-list .card-grid {
+  list-style: none;
+  padding-left: 0;
+  margin: 1rem 0 0;
+}
+
+.cms-component-doctor-list .card a {
+  text-decoration: none;
+}
+
+.cms-component-doctor-list .doctor-card-header {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin-bottom: 0.5rem;
+}
+
+.cms-component-doctor-list .doctor-card-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+  object-position: top center;
+  flex-shrink: 0;
+  display: block;
+}
+
+.cms-component-doctor-list .doctor-card-header h2 {
+  margin: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+  font-size: 1.1rem;
+  color: var(--text);
+}
+
+.cms-component-doctor-list .doctor-card-header h2 a:hover {
+  text-decoration: underline;
+}
+
+.cms-component-doctor-list .doctor-card-header p {
+  margin: 0.15rem 0 0;
+}

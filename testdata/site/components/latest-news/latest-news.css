@@ -1,0 +1,106 @@
+.home-news-section {
+  margin-block: 3rem;
+}
+
+.home-news-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1.35rem;
+}
+
+.home-news-heading {
+  font-size: clamp(1.4rem, 2.2vw, 1.8rem);
+  font-weight: 700;
+  color: var(--text);
+  margin: 0;
+}
+
+.home-news-grid {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+@media (max-width: 820px) {
+  .home-news-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.home-news-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 1.35rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.home-news-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow);
+  border-color: var(--primary);
+}
+
+.home-news-date {
+  margin: 0;
+  align-self: flex-start;
+  padding: 0.18rem 0.6rem;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  font-size: 0.78rem;
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.home-news-title {
+  margin: 0.15rem 0 0;
+  font-size: 1.12rem;
+  line-height: 1.35;
+}
+
+.cms-component-latest-news .home-news-title a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.cms-component-latest-news .home-news-title a:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+.home-news-summary {
+  margin: 0.15rem 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.93rem;
+  line-height: 1.55;
+  flex: 1 0 auto;
+}
+
+.cms-component-latest-news .home-news-more {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--primary);
+  align-self: flex-start;
+  text-decoration: none;
+}
+
+.cms-component-latest-news .home-news-more:hover {
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-news-card {
+    transition: none;
+  }
+}

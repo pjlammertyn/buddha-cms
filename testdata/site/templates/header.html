@@ -1,0 +1,83 @@
+{{define "site_header"}}
+<header class="site-header">
+  <div class="container site-header-inner">
+    <a class="brand" href="{{.HomeURL}}" aria-label="{{.Settings.SiteTitle}} — Home">
+      <img class="brand-logo" src="/static/media_lib/zenith-logo-fca4c1e3/zenith-logo.svg" alt="{{.Settings.SiteTitle}}" width="220" height="56" decoding="async" />
+    </a>
+
+    <nav class="site-nav site-main-nav" aria-label="{{if eq .CurrentLang "nl"}}Hoofdnavigatie{{else}}Main navigation{{end}}">
+      {{if eq .CurrentLang "nl"}}
+      <div class="nav-dropdown">
+        <a class="main-nav-link" href="/nl/specialismen/">Specialismen</a>
+        <ul class="nav-submenu" aria-label="Specialismen submenu">
+          <li><a href="/nl/specialismen/cardiologie/">Cardiologie</a></li>
+          <li><a href="/nl/specialismen/orthopedie/">Orthopedie</a></li>
+          <li><a href="/nl/specialismen/pediatrie/">Pediatrie</a></li>
+          <li><a href="/nl/specialismen/neurologie/">Neurologie</a></li>
+          <li><a href="/nl/specialismen/medische-beeldvorming/">Medische beeldvorming</a></li>
+          <li><a href="/nl/specialismen/spoedgevallen/">Spoedgevallen</a></li>
+        </ul>
+      </div>
+      <a class="main-nav-link" href="/nl/dokters/">Artsen</a>
+      <a class="main-nav-link" href="/nl/bezoek-en-bereikbaarheid/">Bezoek</a>
+      <a class="main-nav-link" href="/nl/kostensimulator/">Kostensimulator</a>
+      <a class="main-nav-link" href="/nl/nieuws/">Nieuws</a>
+      <a class="main-nav-link" href="/nl/over-ons/">Over ons</a>
+      {{else}}
+      <div class="nav-dropdown">
+        <a class="main-nav-link" href="/specialisms/">Specialisms</a>
+        <ul class="nav-submenu" aria-label="Specialisms submenu">
+          <li><a href="/specialisms/cardiology/">Cardiology</a></li>
+          <li><a href="/specialisms/orthopedics/">Orthopedics</a></li>
+          <li><a href="/specialisms/pediatrics/">Pediatrics</a></li>
+          <li><a href="/specialisms/neurology/">Neurology</a></li>
+          <li><a href="/specialisms/medical-imaging/">Medical Imaging</a></li>
+          <li><a href="/specialisms/emergency-medicine/">Emergency Medicine</a></li>
+        </ul>
+      </div>
+      <a class="main-nav-link" href="/doctors/">Doctors</a>
+      <a class="main-nav-link" href="/visiting/">Visiting</a>
+      <a class="main-nav-link" href="/cost-estimator/">Cost Estimator</a>
+      <a class="main-nav-link" href="/news/">News</a>
+      <a class="main-nav-link" href="/about/">About</a>
+      {{end}}
+    </nav>
+
+    <div class="header-tools">
+      <search>
+        <cms-search mode="header" lang="{{.CurrentLang}}" action="{{.Labels.SearchURL}}" placeholder="{{.Labels.SearchPlaceholder}}">
+          <form class="header-search-form" action="{{.Labels.SearchURL}}" method="GET">
+            <input class="search-input" type="search" name="q" placeholder="{{.Labels.SearchPlaceholder}}" aria-label="{{.Labels.SearchPlaceholder}}" autocomplete="off">
+          </form>
+        </cms-search>
+      </search>
+
+      {{if gt (len .LangLinks) 1}}
+      <nav class="lang-switcher" aria-label="Language">
+        {{range .LangLinks}}
+        <a href="{{.URL}}" data-lang="{{.Code}}" class="lang-link{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>
+        {{end}}
+      </nav>
+      {{end}}
+
+      <cms-font-size-toggle>
+        <div class="cms-font-size-toggle" role="group" aria-label="{{if eq .CurrentLang "nl"}}Tekstgrootte aanpassen{{else}}Adjust text size{{end}}">
+          <button type="button" class="font-size-btn font-size-sm active" aria-pressed="true" aria-label="{{if eq .CurrentLang "nl"}}Normale tekstgrootte{{else}}Normal text size{{end}}" title="{{if eq .CurrentLang "nl"}}Normaal{{else}}Normal{{end}}">A</button>
+          <button type="button" class="font-size-btn font-size-md" aria-pressed="false" aria-label="{{if eq .CurrentLang "nl"}}Grote tekstgrootte{{else}}Large text size{{end}}" title="{{if eq .CurrentLang "nl"}}Groot{{else}}Large{{end}}">A</button>
+          <button type="button" class="font-size-btn font-size-lg" aria-pressed="false" aria-label="{{if eq .CurrentLang "nl"}}Extra grote tekstgrootte{{else}}Extra large text size{{end}}" title="{{if eq .CurrentLang "nl"}}Extra groot{{else}}Extra large{{end}}">A</button>
+        </div>
+      </cms-font-size-toggle>
+
+      {{if .IsDraft}}
+      <a class="nav-cms-link" href="/admin/">Admin</a>
+      {{end}}
+
+      {{if eq .CurrentLang "nl"}}
+      <a class="nav-cta-btn" href="/nl/contact/">Afspraak</a>
+      {{else}}
+      <a class="nav-cta-btn" href="/contact/">Appointments</a>
+      {{end}}
+    </div>
+  </div>
+</header>
+{{end}}

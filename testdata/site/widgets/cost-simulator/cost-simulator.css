@@ -1,0 +1,91 @@
+/* Cost Simulator (<cost-simulator>) */
+.cs-fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.9rem 1.05rem;
+  margin: 0;
+}
+
+.cs-fieldset legend {
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--text);
+  padding: 0 0.35rem;
+}
+
+.cs-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.cs-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  cursor: pointer;
+}
+
+.cs-radio input {
+  accent-color: var(--primary);
+}
+
+.cs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.cs-result-region {
+  margin-top: 1.25rem;
+}
+
+.cs-result-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--accent-border);
+  border-inline-start: 4px solid var(--primary);
+  border-radius: var(--radius-lg);
+  padding: 1.35rem 1.5rem;
+}
+
+.cs-result-card h3 {
+  margin: 0 0 0.35rem;
+  color: var(--text);
+}
+
+.cs-breakdown {
+  margin: 1rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.cs-breakdown > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.cs-breakdown dt {
+  color: var(--text);
+}
+
+.cs-breakdown dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.cs-breakdown .cs-total {
+  border-bottom: 0;
+  padding-top: 0.35rem;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.cs-disclaimer {
+  font-size: 0.85rem;
+  margin: 0.5rem 0 0;
+}

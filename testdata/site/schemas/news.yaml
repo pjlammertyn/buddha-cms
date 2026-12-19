@@ -1,0 +1,151 @@
+name: news
+labels:
+  nl: Nieuws
+  fr: Actualités
+  en: News
+folder: content/news
+template: news.html
+list_summary: [publish_date, category]
+sort:
+  field: publish_date
+  order: desc
+search:
+  scoped_index: true
+  exclude_from_global: false
+permissions:
+  read:
+    roles: [cms.reader, cms.editor, cms.admin]
+  write:
+    roles: [cms.editor, cms.admin]
+fields:
+  - name: lang
+    labels:
+      nl: Taal
+      fr: Langue
+      en: Language
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Nederlands (nl)
+          fr: Nederlands (nl)
+          en: Nederlands (nl)
+        value: nl
+      - labels:
+          nl: Français (fr)
+          fr: Français (fr)
+          en: Français (fr)
+        value: fr
+      - labels:
+          nl: English (en)
+          fr: English (en)
+          en: English (en)
+        value: en
+  - name: url
+    labels:
+      nl: Pagina-URL
+      fr: URL de la page
+      en: Page URL
+    type: text
+    required: true
+    placeholders:
+      nl: /nieuws/infoavond-slaap
+      fr: /fr/actualites/soiree-info-sommeil
+      en: /en/news/sleep-info-session
+  - name: title
+    labels:
+      nl: Koptekst / Titel
+      fr: Titre
+      en: Headline
+    type: text
+    required: true
+    placeholders:
+      nl: Kom langs op onze infoavond over slaap
+      fr: Participez à notre soirée d'info sur le sommeil
+      en: Join our community info session on sleep
+  - name: publish_date
+    labels:
+      nl: Publicatiedatum (JJJJ-MM-DD)
+      fr: Date de publication (AAAA-MM-JJ)
+      en: Publish Date (YYYY-MM-DD)
+    type: text
+    required: true
+    placeholders:
+      nl: "2026-11-26"
+      fr: "2026-11-26"
+      en: "2026-11-26"
+  - name: category
+    labels:
+      nl: Categorie
+      fr: Catégorie
+      en: Category
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Nieuws
+          fr: Actualité
+          en: News
+        value: news
+      - labels:
+          nl: Infoavond / Evenement
+          fr: Événement / Séance d'info
+          en: Event / Info Session
+        value: event
+      - labels:
+          nl: Persbericht
+          fr: Communiqué de presse
+          en: Press Release
+        value: press
+  - name: event_date
+    labels:
+      nl: Evenementdatum (optioneel, JJJJ-MM-DD)
+      fr: Date de l'événement (optionnel, AAAA-MM-JJ)
+      en: Event Date (optional, YYYY-MM-DD)
+    type: text
+    required: false
+    placeholders:
+      nl: "2026-12-10"
+      fr: "2026-12-10"
+      en: "2026-12-10"
+  - name: summary
+    labels:
+      nl: Korte samenvatting
+      fr: Bref résumé
+      en: Short Summary
+    type: text
+    required: true
+    placeholders:
+      nl: Korte samenvatting voor het nieuwsoverzicht.
+      fr: Bref résumé pour l'aperçu des actualités.
+      en: Short summary for the news overview.
+  - name: image
+    labels:
+      nl: Uitgelichte afbeelding
+      fr: Image mise en avant
+      en: Featured Image
+    type: image
+    required: false
+  - name: body
+    labels:
+      nl: Artikelinhoud
+      fr: Contenu de l'article
+      en: Article Content
+    type: markdown
+    required: true
+    components:
+      - phone
+      - image
+      - file
+      - person
+      - map
+      - video
+      - podcast
+  - name: seo
+    labels:
+      nl: SEO
+      fr: SEO
+      en: SEO
+    type: component
+    component: seo
+    required: false

@@ -1,0 +1,79 @@
+name: search_page
+labels:
+  nl: Zoekpagina
+  fr: Page de recherche
+  en: Search Page
+description: Full-page Pagefind search box, scope tabs, and paginated results
+descriptions:
+  nl: Zoekpagina met zoekbalk, bereiktabbladen en gepagineerde resultaten
+  fr: Page de recherche avec champ de saisie, onglets de portée et résultats paginés
+  en: Full-page Pagefind search box, scope tabs, and paginated results
+fields:
+  - name: scope
+    labels:
+      nl: Zoekbereik
+      fr: Portée de recherche
+      en: Search Scope
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Alle content (globaal)
+          fr: Tout le contenu (global)
+          en: All content (global)
+        value: global
+      - labels:
+          nl: Dokters
+          fr: Médecins
+          en: Doctors
+        value: doctor
+      - labels:
+          nl: Nieuws
+          fr: Actualités
+          en: News
+        value: news
+      - labels:
+          nl: Specialismen
+          fr: Spécialités
+          en: Specialisms
+        value: specialism
+  - name: placeholder
+    labels:
+      nl: Zoekveld plaatshouder
+      fr: Texte indicatif de recherche
+      en: Search Placeholder
+    type: text
+    placeholders:
+      nl: "Zoek in alle content..."
+      fr: "Rechercher dans tout le site..."
+      en: "Search all content..."
+  - name: page_size
+    labels:
+      nl: Resultaten per pagina
+      fr: Résultats par page
+      en: Results Per Page
+    type: text
+    placeholders:
+      nl: "5"
+      fr: "5"
+      en: "5"
+  - name: badge
+    labels:
+      nl: Badge-label op resultatenkaart
+      fr: Libellé du badge sur la carte
+      en: Result Card Badge Label
+    type: text
+    placeholders:
+      nl: "Dokter"
+      fr: "Médecin"
+      en: "Doctor"
+  - name: tab_label
+    labels:
+      nl: Label in bereiktabblad
+      fr: Libellé de l'onglet de portée
+      en: Scope Tab Label
+    type: text
+    placeholders:
+      nl: "Alle resultaten"
+      fr: "Tous les résultats"
+      en: "All results"

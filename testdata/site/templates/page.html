@@ -1,0 +1,30 @@
+{{$isHome := or (eq .Current.Route "/") (eq .Current.Route (printf "/%s/" .Current.Lang))}}
+{{if $isHome}}
+<div class="home-page">
+  {{if .IsDraft}}
+  <cms-markdown-renderer><div class="markdown-body home-markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+  {{else}}
+  <div class="markdown-body home-markdown-body">{{.Current.ContentHTML}}</div>
+  {{end}}
+  <cms-lightbox></cms-lightbox>
+</div>
+{{else}}
+<article class="entity-page generic-page layout-{{.Settings.EntityLayout}}">
+  <section class="page-card">
+    {{$hero := .Current.Image "hero_image"}}
+    {{if and $hero (gt (len $hero.Widths) 0)}}
+    <div class="entity-media page-hero-media">
+      {{component "image" $hero "class" "page-hero-image" "alt_fallback" .Current.Title "priority" "high"}}
+    </div>
+    {{end}}
+    <h1 class="page-title">{{.Current.Title}}</h1>
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+
+  <cms-lightbox></cms-lightbox>
+</article>
+{{end}}

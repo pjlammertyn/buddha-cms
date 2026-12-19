@@ -1,0 +1,3 @@
+{{range .Site.Settings.HomeBlocks}}
+  {{renderBlock . $.Site $.Entities $.Lang $.Labels $.IsDraft}}
+{{end}}

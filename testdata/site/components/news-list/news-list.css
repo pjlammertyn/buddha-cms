@@ -1,0 +1,25 @@
+.cms-component-news-list {
+  clear: both;
+  margin-top: 1.25rem;
+}
+
+.cms-component-news-list .card-grid {
+  list-style: none;
+  padding-left: 0;
+  margin: 1rem 0 0;
+}
+
+.cms-component-news-list .card h2 {
+  margin: 0 0 0.35rem;
+  padding-bottom: 0;
+  border-bottom: none;
+  color: var(--text);
+}
+
+.cms-component-news-list .card a {
+  text-decoration: none;
+}
+
+.cms-component-news-list .card h2 a:hover {
+  text-decoration: underline;
+}

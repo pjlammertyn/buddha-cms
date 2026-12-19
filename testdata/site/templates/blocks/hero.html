@@ -1,0 +1,28 @@
+{{define "block_hero"}}
+<section class="hero hero-split" aria-label="{{if .Block.Heading}}{{.Block.Heading}}{{else}}{{if eq .Lang "nl"}}Welkom{{else}}Welcome{{end}}{{end}}">
+  <div class="hero-split-copy">
+    <span class="hero-eyebrow">{{if eq .Lang "nl"}}Zenith Medisch Centrum &middot; Rivierstad{{else}}Zenith Medical Center &middot; Riverton{{end}}</span>
+    {{if .Block.Heading}}<h1>{{.Block.Heading}}</h1>{{end}}
+    {{if .Block.Subheading}}<p class="lead">{{.Block.Subheading}}</p>{{end}}
+    <search aria-label="{{.Labels.SearchPlaceholder}}">
+      <form class="hero-search-form" action="{{.Labels.SearchURL}}" method="GET">
+        <label class="visually-hidden" for="hero-search-input">{{.Labels.SearchPlaceholder}}</label>
+        <input id="hero-search-input" class="hero-search-input" type="search" name="q" placeholder="{{.Labels.SearchPlaceholder}}" autocomplete="off" />
+        <button type="submit" class="btn btn-primary hero-search-btn">{{.Labels.Search}}</button>
+      </form>
+    </search>
+  </div>
+  <div class="hero-split-media">
+    <img
+      src="/static/media_lib/zenith-hospital-hero-3f6e75c6/1000w.webp"
+      srcset="/static/media_lib/zenith-hospital-hero-3f6e75c6/768w.webp 768w, /static/media_lib/zenith-hospital-hero-3f6e75c6/1000w.webp 1000w"
+      sizes="(max-width: 860px) 100vw, 480px"
+      alt="{{if eq .Lang "nl"}}Zenith Medisch Centrum — moderne ziekenhuiscampus{{else}}Zenith Medical Center — modern hospital campus{{end}}"
+      width="1000"
+      height="750"
+      fetchpriority="high"
+      decoding="async"
+    />
+  </div>
+</section>
+{{end}}

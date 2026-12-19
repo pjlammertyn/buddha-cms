@@ -1,0 +1,29 @@
+name: doctor_schedule
+labels:
+  nl: Raadplegingsrooster
+  fr: Horaire des consultations
+  en: Consultation Schedule
+description: Weekly overview of consultation hours (06:00 - 22:00)
+descriptions:
+  nl: Wekelijks overzicht van raadplegingsuren (06:00 - 22:00)
+  fr: Aperçu hebdomadaire des heures de consultation (06:00 - 22:00)
+  en: Weekly overview of consultation hours (06:00 - 22:00)
+fields:
+  - name: heading
+    labels:
+      nl: Titel (optioneel)
+      fr: Titre (optionnel)
+      en: Heading (optional)
+    type: text
+    required: false
+    placeholders:
+      nl: "Raadplegingen"
+      fr: "Consultations"
+      en: "Consultations"
+  - name: slots
+    labels:
+      nl: Raadplegingsuren
+      fr: Heures de consultation
+      en: Consultation Hours
+    type: text
+    required: true

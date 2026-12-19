@@ -1,0 +1,78 @@
+/* Person Card Component (:::component:person) */
+.cms-component-person {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  margin: 1.25rem 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 1.1rem 1.35rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.person-photo-wrap {
+  flex-shrink: 0;
+  width: 84px;
+  height: 84px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.person-photo-wrap a {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.person-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+}
+
+.person-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.person-name {
+  margin: 0;
+  font-size: 1.1rem;
+  color: var(--text);
+}
+
+.person-name a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.person-name a:hover {
+  text-decoration: underline;
+}
+
+.person-role {
+  width: fit-content;
+  font-size: 0.75rem;
+}
+
+.person-contact-item {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.875rem;
+  color: var(--text);
+}
+
+.person-contact-item a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.person-contact-item a:hover {
+  text-decoration: underline;
+}

@@ -1,0 +1,66 @@
+name: person
+labels:
+  nl: Persoonskaart
+  fr: Fiche personne
+  en: Person Card
+description: Person with nested photo (image) and contact number (phone)
+descriptions:
+  nl: Persoon met geneste foto (image) en contactnummer (phone)
+  fr: Personne avec photo imbriquée (image) et numéro de téléphone (phone)
+  en: Person with nested photo (image) and contact number (phone)
+fields:
+  - name: name
+    labels:
+      nl: Volledige naam
+      fr: Nom complet
+      en: Full Name
+    type: text
+    required: true
+    placeholders:
+      nl: "Dr. Jan Peeters"
+      fr: "Dr. Jean Peeters"
+      en: "Dr. John Peeters"
+  - name: role
+    labels:
+      nl: Functie / Titel
+      fr: Fonction / Titre
+      en: Role / Title
+    type: text
+    placeholders:
+      nl: "Senior Consulent Cardiologie"
+      fr: "Consultant Senior Cardiologie"
+      en: "Senior Consultant Cardiology"
+  - name: url
+    labels:
+      nl: URL detailpagina (optioneel)
+      fr: URL de la page détaillée (optionnel)
+      en: Detail Page URL (optional)
+    type: text
+    placeholders:
+      nl: "/nl/dokters/dr-elena-vance/"
+      fr: "/fr/medecins/dr-elena-vance/"
+      en: "/doctors/dr-elena-vance/"
+  - name: image
+    labels:
+      nl: Foto
+      fr: Photo
+      en: Photo
+    type: component
+    component: image
+  - name: phone
+    labels:
+      nl: Telefoon
+      fr: Téléphone
+      en: Phone
+    type: component
+    component: phone
+  - name: email
+    labels:
+      nl: E-mail
+      fr: E-mail
+      en: Email
+    type: text
+    placeholders:
+      nl: "jan.peeters@hospital.be"
+      fr: "jean.peeters@hospital.be"
+      en: "john.peeters@hospital.be"

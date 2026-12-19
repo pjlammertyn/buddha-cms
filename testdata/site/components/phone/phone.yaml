@@ -1,0 +1,32 @@
+name: phone
+labels:
+  nl: Telefoonnummer
+  fr: Numéro de téléphone
+  en: Phone Number
+description: Phone number with optional label or department
+descriptions:
+  nl: Telefoonnummer met optioneel label of dienst
+  fr: Numéro de téléphone avec libellé ou service optionnel
+  en: Phone number with optional label or department
+fields:
+  - name: number
+    labels:
+      nl: Telefoonnummer
+      fr: Numéro de téléphone
+      en: Phone Number
+    type: text
+    required: true
+    placeholders:
+      nl: "+32 3 123 45 67"
+      fr: "+32 3 123 45 67"
+      en: "+32 3 123 45 67"
+  - name: label
+    labels:
+      nl: Label
+      fr: Libellé
+      en: Label
+    type: text
+    placeholders:
+      nl: "Secretariaat, Spreekuur, Spoed"
+      fr: "Secrétariat, Consultations, Urgences"
+      en: "Secretariat, Consultations, Emergency"

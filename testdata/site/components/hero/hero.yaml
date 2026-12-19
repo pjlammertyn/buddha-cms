@@ -1,0 +1,43 @@
+name: hero
+labels:
+  nl: Herobanner
+  fr: Bannière principale
+  en: Hero Banner
+descriptions:
+  nl: Paginabrede banner bovenaan met titel, introductietekst en zoekbalk.
+  fr: Bannière pleine largeur en haut de page avec titre, introduction et barre de recherche.
+  en: Full-width top banner with heading, subtitle, and search bar.
+fields:
+  - name: heading
+    labels:
+      nl: Titel
+      fr: Titre
+      en: Heading
+    type: text
+    required: true
+    placeholders:
+      nl: Welkom bij Zenith Medisch Centrum
+      fr: Bienvenue à Zenith Medical Center
+      en: Welcome to Zenith Medical Center
+  - name: subheading
+    labels:
+      nl: Ondertitel
+      fr: Sous-titre
+      en: Subheading
+    type: textarea
+    required: false
+    placeholders:
+      nl: Korte introductietekst onder de titel...
+      fr: Court texte d'introduction sous le titre...
+      en: Short introductory text below the heading...
+  - name: search_placeholder
+    labels:
+      nl: Plaatshouder zoekbalk
+      fr: Texte indicatif de recherche
+      en: Search input placeholder
+    type: text
+    required: false
+    placeholders:
+      nl: Zoek een arts, dienst of informatie...
+      fr: Rechercher un médecin, un service ou une information...
+      en: Search a doctor, service or information...

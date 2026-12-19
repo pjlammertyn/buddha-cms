@@ -1,0 +1,31 @@
+/* Phone Pill Component (:::component:phone / {{component "phone"}}) */
+.cms-component-phone {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.5rem 0;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 0.4rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.94rem;
+}
+
+.phone-icon {
+  font-size: 1rem;
+}
+
+.phone-number {
+  font-weight: 600;
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.phone-number:hover {
+  text-decoration: underline;
+}
+
+.phone-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+}

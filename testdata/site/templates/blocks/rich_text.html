@@ -1,0 +1,10 @@
+{{define "block_rich_text"}}
+<section class="directory-section entity-content">
+  {{if .Block.Heading}}<h2>{{.Block.Heading}}</h2>{{end}}
+  {{if .IsDraft}}
+  <cms-markdown-renderer><div class="markdown-body">{{.Block.BodyHTML}}</div></cms-markdown-renderer>
+  {{else}}
+  <div class="markdown-body">{{.Block.BodyHTML}}</div>
+  {{end}}
+</section>
+{{end}}

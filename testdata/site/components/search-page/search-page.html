@@ -1,0 +1,20 @@
+<div class="cms-component cms-component-search-page search-page-container search-{{.Scope}}-container">
+  {{- if gt (len .SearchTabs) 1}}
+  <nav class="search-scope-tabs" aria-label="Search filter">
+    {{- range .SearchTabs}}
+    <a href="{{.URL}}" class="search-tab{{if .Active}} active{{end}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>
+    {{- end}}
+  </nav>
+  {{- end}}
+  <search>
+    <cms-search
+      mode="page"
+      type="{{.Scope}}"
+      scope="{{.Scope}}-{{.CurrentLang}}"
+      lang="{{.CurrentLang}}"
+      action="{{.ActionURL}}"
+      placeholder="{{.Placeholder}}"
+    ></cms-search>
+  </search>
+  <cms-search-results type="{{.Scope}}" page-size="{{.PageSize}}" lang="{{.CurrentLang}}"{{if .Badge}} badge="{{.Badge}}"{{end}}{{if ne .Scope "global"}} view-details-label="{{.Labels.ViewDetails}}"{{end}}></cms-search-results>
+</div>

@@ -1,0 +1,25 @@
+@import "./light.css";
+
+:root {
+  --bg: #0e1413;
+  --surface: #151d1b;
+  --surface-subtle: #1c2724;
+  --surface-hover: #25332f;
+  --text: #f0f2ef;
+  --muted: #9aa8a3;
+  --border: #26332f;
+  --primary: #2dd4bf;
+  --primary-hover: #14b8a6;
+  --accent-bg: #112925;
+  --accent-border: #1d4d45;
+  --danger: #f87171;
+  --danger-bg: #450a0a;
+  --danger-border: #7f1d1d;
+  --shadow: 0 14px 32px rgba(0, 0, 0, 0.48);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --mark-bg: #713f12;
+  --mark-text: #fef08a;
+  --radius: 0.75rem;
+  --radius-lg: 1.125rem;
+  color-scheme: dark;
+}

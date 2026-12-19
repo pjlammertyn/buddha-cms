@@ -1,0 +1,56 @@
+name: feedback_form
+labels:
+  nl: Feedback-, meldings- of enquêteformulier
+  fr: Formulaire de retour, d'incident ou d'enquête
+  en: Feedback / Incident / Survey Form
+description: Interactive form submitting to /api/feedback/incident, /api/feedback/compliment, or /api/surveys/{id}
+descriptions:
+  nl: Interactief formulier dat verstuurt naar /api/feedback/incident, /api/feedback/compliment of /api/surveys/{id}
+  fr: Formulaire interactif envoyé vers /api/feedback/incident, /api/feedback/compliment ou /api/surveys/{id}
+  en: Interactive form submitting to /api/feedback/incident, /api/feedback/compliment, or /api/surveys/{id}
+fields:
+  - name: mode
+    labels:
+      nl: Formuliertype
+      fr: Type de formulaire
+      en: Form Mode
+    type: select
+    required: true
+    options:
+      - labels:
+          nl: Incidentmelding
+          fr: Déclaration d'incident
+          en: Incident Report
+        value: incident
+      - labels:
+          nl: Compliment
+          fr: Compliment
+          en: Compliment
+        value: compliment
+      - labels:
+          nl: Bevraging / Enquête
+          fr: Enquête
+          en: Survey
+        value: survey
+  - name: survey_id
+    labels:
+      nl: Enquête-ID (wanneer mode=survey)
+      fr: ID d'enquête (si mode=survey)
+      en: Survey ID (when mode=survey)
+    type: text
+    required: false
+    placeholders:
+      nl: "studentenbevraging"
+      fr: "enquete-etudiants"
+      en: "student-survey"
+  - name: heading
+    labels:
+      nl: Titel (optioneel)
+      fr: Titre (optionnel)
+      en: Heading (optional)
+    type: text
+    required: false
+    placeholders:
+      nl: "Een incident melden"
+      fr: "Signaler un incident"
+      en: "Report an incident"

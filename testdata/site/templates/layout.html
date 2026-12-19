@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="{{.CurrentLang}}" data-theme="{{.Settings.Theme}}"{{if .ClientRouterEnabled}} data-client-router="true"{{end}}>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  {{- if .SEO.Canonical}}
+  <link rel="canonical" href="{{.SEO.Canonical}}">
+  {{- end}}
+  {{- range .SEO.Alternates}}
+  <link rel="alternate" hreflang="{{.Hreflang}}" href="{{.Href}}">
+  {{- end}}
+  {{- if .SEO.Description}}
+  <meta name="description" content="{{.SEO.Description}}">
+  {{- end}}
+  {{- if .SEO.Keywords}}
+  <meta name="keywords" content="{{.SEO.Keywords}}">
+  {{- end}}
+  <meta property="og:title" content="{{.SEO.Title}}">
+  {{- if .SEO.Description}}
+  <meta property="og:description" content="{{.SEO.Description}}">
+  {{- end}}
+  {{- if .SEO.OGImage}}
+  <meta property="og:image" content="{{.SEO.OGImage}}">
+  {{- end}}
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{.SEO.Title}}">
+  {{- if .SEO.Description}}
+  <meta name="twitter:description" content="{{.SEO.Description}}">
+  {{- end}}
+  {{- if .SEO.OGImage}}
+  <meta name="twitter:image" content="{{.SEO.OGImage}}">
+  {{- end}}
+  {{- if .SEO.Robots}}
+  <meta name="robots" content="{{.SEO.Robots}}">
+  {{- end}}
+  <title>{{.SEO.Title}}</title>
+  <meta name="theme-color" content="{{.Settings.AccentColor}}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/favicon.ico" type="image/x-icon">
+  {{- range .PreloadImages}}
+  <link rel="preload" as="image" imagesrcset="{{.ImageSrcSet}}" media="{{.Media}}" fetchpriority="high">
+  {{- end}}
+  <link rel="stylesheet" href="{{.MainCSS}}">
+  {{- range .ExtraCSS}}
+  <link rel="stylesheet" href="{{.}}">
+  {{- end}}
+  {{- if .CustomCSS}}
+  <link rel="stylesheet" href="{{.CustomCSS}}">
+  {{- end}}
+  {{- if .ScopedCSS}}
+  <style data-scoped>{{.ScopedCSS}}</style>
+  {{- end}}
+  {{- if .ImportMapHTML}}
+  {{.ImportMapHTML}}
+  {{- end}}
+  {{- range .PreloadJS}}
+  <link rel="modulepreload" href="{{.}}">
+  {{- end}}
+  {{- range .ExtraJS}}
+  <link rel="modulepreload" href="{{.}}">
+  {{- end}}
+  <script type="module">{{.LangScript}}</script>
+</head>
+<body style="--primary: {{.Settings.AccentColor}};">
+  <a class="skip-link visually-hidden" href="#main-content">{{if eq .CurrentLang "nl"}}Naar hoofdinhoud{{else if eq .CurrentLang "fr"}}Aller au contenu principal{{else}}Skip to main content{{end}}</a>
+  {{template "site_header" .}}
+
+  <main id="main-content" class="container site-main" tabindex="-1">
+    {{if .Breadcrumbs}}
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <ol class="breadcrumb-list">
+        {{range $i, $c := .Breadcrumbs}}
+        <li class="breadcrumb-item">
+          {{if $i}}<span class="breadcrumb-sep" aria-hidden="true">&#8250;</span>{{end}}
+          {{if $c.Current}}
+          <span class="breadcrumb-current" aria-current="page">{{$c.Label}}</span>
+          {{else if $c.IsHome}}
+          <a class="breadcrumb-home" href="{{$c.URL}}" aria-label="{{$c.Label}}" title="{{$c.Label}}">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 3.172 3 11.172V21h6v-6h6v6h6v-9.828L12 3.172z"/></svg>
+          </a>
+          {{else}}
+          <a class="breadcrumb-link" href="{{$c.URL}}">{{$c.Label}}</a>
+          {{end}}
+        </li>
+        {{end}}
+      </ol>
+    </nav>
+    {{end}}
+    {{.BodyHTML}}
+  </main>
+
+  {{template "site_footer" .}}
+
+  {{- if .MainJS}}
+  <script type="module" src="{{.MainJS}}"></script>
+  {{- else if .LazySearchScript}}
+  <script type="module">{{.LazySearchScript}}</script>
+  {{- end}}
+  {{- range .ExtraJS}}
+  <script type="module" src="{{.}}"></script>
+  {{- end}}
+  {{- if not .ClientRouterEnabled}}
+  <script type="speculationrules">
+  {
+    "tag": "hover-prerender",
+    "prerender": [
+      {
+        "where": {
+          "and": [
+            { "href_matches": "/*" },
+            { "not": { "href_matches": "/admin" } },
+            { "not": { "href_matches": "/admin/*" } },
+            { "not": { "href_matches": "/api" } },
+            { "not": { "href_matches": "/api/*" } },
+            { "not": { "href_matches": "/static/*" } },
+            { "not": { "href_matches": "/auth" } },
+            { "not": { "href_matches": "/auth/*" } },
+            { "not": { "href_matches": "/logout" } },
+            { "not": { "href_matches": "/logout/*" } },
+            { "not": { "selector_matches": "[download]" } },
+            { "not": { "selector_matches": ".do-not-prerender" } },
+            { "not": { "selector_matches": "[rel~=nofollow]" } }
+          ]
+        },
+        "eagerness": "moderate"
+      }
+    ]
+  }
+  </script>
+  {{- end}}
+</body>
+</html>

@@ -1,0 +1,22 @@
+name: cost_simulator
+labels:
+  nl: Kostensimulator
+  fr: Simulateur de coûts
+  en: Cost Simulator
+description: Interactive hospital procedure cost estimator backed by /api/cost-estimates
+descriptions:
+  nl: Interactieve simulator om ziekenhuiskosten te ramen via /api/cost-estimates
+  fr: Simulateur interactif d'estimation des frais hospitaliers via /api/cost-estimates
+  en: Interactive hospital procedure cost estimator backed by /api/cost-estimates
+fields:
+  - name: heading
+    labels:
+      nl: Titel (optioneel)
+      fr: Titre (optionnel)
+      en: Heading (optional)
+    type: text
+    required: false
+    placeholders:
+      nl: "Bereken uw geraamde kostprijs"
+      fr: "Calculez votre coût estimé"
+      en: "Calculate your estimated cost"

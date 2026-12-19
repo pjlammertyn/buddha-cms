@@ -1,0 +1,38 @@
+name: feature_banner
+labels:
+  nl: Banner met afbeelding & tekst
+  fr: Bannière avec image et texte
+  en: Feature Image & Text Banner
+descriptions:
+  nl: Brede afbeelding met een overlappend tekstblok.
+  fr: Grande image accompagnée d'un bloc de texte superposé.
+  en: Wide feature image paired with an overlapping text card.
+fields:
+  - name: heading
+    labels:
+      nl: Titel (optioneel)
+      fr: Titre (optionnel)
+      en: Heading (optional)
+    type: text
+    required: false
+  - name: image
+    labels:
+      nl: Afbeelding
+      fr: Image
+      en: Image
+    type: image
+    required: false
+  - name: alt
+    labels:
+      nl: Alt-tekst afbeelding
+      fr: Texte alternatif
+      en: Image Alt Text
+    type: text
+    required: false
+  - name: body
+    labels:
+      nl: Tekst (Markdown)
+      fr: Texte (Markdown)
+      en: Body Text (Markdown)
+    type: textarea
+    required: true
