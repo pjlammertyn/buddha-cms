@@ -90,7 +90,7 @@ func TestAssetManifestAndIslandPreloads(t *testing.T) {
 	searchHTML := string(searchOut)
 	for _, expected := range []string{
 		`/styles/themes/light.css`,
-		`/styles/custom.css`,
+		`<link rel="stylesheet" href="/styles/themes/dark.css" media="(prefers-color-scheme: dark)">`,
 		`/styles/components/cms-pagination.css`,
 		`/styles/components/search-page.css`,
 		`<style data-scoped>`,

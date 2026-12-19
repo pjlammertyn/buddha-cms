@@ -166,7 +166,7 @@ Open in your browser:
 In CMS Studio you can:
 - Browse **Content Types** (`/admin/content-types/`) with live debounced search & pagination, and edit any schema-defined content type plus **Site Settings & Layout**. Adding a new content type, template, schema, stylesheet, or custom widget requires **zero Go or engine code changes** — only adding declarative files under `site/schemas/`, `site/templates/`, `site/components/`, `site/widgets/`, `site/forms/`, `site/styles/`, and `site/content/`. See [SITE_AUTHORING.md](SITE_AUTHORING.md).
 - Manage images (client-side WebAssembly WebP conversion) and documents (PDF, DOCX, XLSX, ...) in the **Media Library** (`/admin/media/`).
-- Edit public **Templates** (`/admin/templates/`, with drag-and-drop fields & live AST schema-field validation with exact line numbers and typo suggestions), **Content Type Schema's** (`/admin/schemas/`, which auto-scaffold missing starter detail/overview templates on save), and **Site CSS** (`/admin/css/`, editable `styles/custom.css` alongside read-only `styles/themes/*.css` references). When backed by a Git provider (`github`, `gitlab`, `forgejo`, or `memory`), every template, schema, CSS, and content editor includes a **Version History & Diff** modal (`<cms-file-history>`) to inspect older revisions, compare line-by-line diffs between any two commits, and restore a previous version to `Draft`.
+- Edit public **Templates** (`/admin/templates/`, with drag-and-drop fields & live AST schema-field validation with exact line numbers and typo suggestions), **Content Type Schema's** (`/admin/schemas/`, which auto-scaffold missing starter detail/overview templates on save), and **Site CSS** (`/admin/css/`, editable `styles/themes/light.css` and `styles/themes/dark.css`, applied automatically via browser/OS `prefers-color-scheme`). When backed by a Git provider (`github`, `gitlab`, `forgejo`, or `memory`), every template, schema, CSS, and content editor includes a **Version History & Diff** modal (`<cms-file-history>`) to inspect older revisions, compare line-by-line diffs between any two commits, and restore a previous version to `Draft`.
 - Inspect the `Live..Draft` diff and merge `Draft -> Live`.
 
 ---
@@ -233,7 +233,7 @@ docker compose -f deploy/docker-compose.live.yml up --build
 
 ## 7. Performance & Per-Component CSS Rules
 
-> **The 1-Rule CSS Guide:** For everyday rebranding, change colors, fonts, and overrides in `styles/custom.css` and leave `styles/themes/*.css` untouched. Only touch per-component CSS when creating a new component.
+> **The 1-Rule CSS Guide:** Edit `styles/themes/light.css` (shared layout + light palette) and `styles/themes/dark.css` (dark overrides applied via browser/OS `prefers-color-scheme: dark`) in `/admin/css/`. Only touch per-component CSS when creating a new component.
 
 When adding a new Light DOM Lit component or template block:
 - Put site component/widget CSS alongside the component (`site/components/<name>/<name>.css` or `site/widgets/<tag>/<tag>.css`, or legacy `site/styles/components/<tag>.css` — never bloat `site/styles/custom.css`). Both `cmd/cms` (dev reload) and `cmd/prerender` (hashed `/static/assets/comp-<tag>-<hash>.css` + `.gz`/`.br`) discover and load it automatically **only on pages where the component appears**.

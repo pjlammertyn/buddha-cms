@@ -1381,68 +1381,6 @@ func (s *cmsServer) discoverBlockOptions(ctx context.Context, existing []content
 	return out
 }
 
-func (s *cmsServer) discoverThemeOptions(ctx context.Context, existing []content.SelectOption) []content.SelectOption {
-	byVal := make(map[string]content.SelectOption, len(existing))
-	for _, opt := range existing {
-		byVal[opt.Value] = opt
-	}
-	found := make(map[string]bool)
-	addFromPath := func(p string) {
-		if !strings.HasSuffix(strings.ToLower(p), ".css") {
-			return
-		}
-		name := strings.TrimSuffix(path.Base(p), path.Ext(p))
-		if name == "" {
-			return
-		}
-		found[name] = true
-		if _, ok := byVal[name]; !ok {
-			parts := strings.Split(name, "-")
-			for i := range parts {
-				if len(parts[i]) > 0 {
-					parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
-				}
-			}
-			byVal[name] = content.SelectOption{Label: strings.Join(parts, " "), Value: name}
-		}
-	}
-	for _, dir := range []string{"site/styles/themes", "styles/themes"} {
-		if paths, err := s.store.ListFiles(ctx, s.draftBranch, dir); err == nil {
-			for _, p := range paths {
-				addFromPath(p)
-			}
-		}
-	}
-	siteRoot := siteRootFromTemplatesDir(s.templatesDir)
-	for _, localDir := range []string{filepath.Join(siteRoot, "styles", "themes"), filepath.Join(".", "styles", "themes")} {
-		if entries, err := os.ReadDir(localDir); err == nil {
-			for _, e := range entries {
-				if !e.IsDir() {
-					addFromPath(e.Name())
-				}
-			}
-		}
-	}
-	if len(found) == 0 {
-		return existing
-	}
-	var opts []content.SelectOption
-	// Preserve order of existing options first, then append any newly discovered themes
-	seen := make(map[string]bool)
-	for _, opt := range existing {
-		if found[opt.Value] {
-			opts = append(opts, opt)
-			seen[opt.Value] = true
-		}
-	}
-	for name := range found {
-		if !seen[name] {
-			opts = append(opts, byVal[name])
-		}
-	}
-	return opts
-}
-
 func (s *cmsServer) commitContext(r *http.Request) context.Context {
 	if s.auth == nil || !s.auth.Enabled() {
 		return r.Context()
@@ -1525,9 +1463,6 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 		for i := range cloned.Fields {
 			if cloned.Fields[i].Relation != "" {
 				cloned.Fields[i].Options = site.RelationOptions(cloned.Fields[i].Relation)
-			}
-			if cloned.IsSingleton() && cloned.Fields[i].Name == "theme" {
-				cloned.Fields[i].Options = s.discoverThemeOptions(r.Context(), cloned.Fields[i].Options)
 			}
 			if cloned.Fields[i].Type == "blocks" {
 				cloned.Fields[i].Options = s.discoverBlockOptions(r.Context(), cloned.Fields[i].Options)

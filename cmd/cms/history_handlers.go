@@ -73,8 +73,6 @@ func sanitizeHistoryRepoPath(raw string) (cleanPath string, section string, ok b
 			return "", "", false
 		}
 		return clean, "schemas", true
-	case clean == "site/styles/custom.css" || clean == "styles/custom.css":
-		return clean, "css", true
 	case (strings.HasPrefix(clean, "site/styles/themes/") || strings.HasPrefix(clean, "styles/themes/")) && strings.HasSuffix(clean, ".css"):
 		return clean, "css", true
 	case strings.HasPrefix(clean, "site/content/"), strings.HasPrefix(clean, "content/"):
@@ -317,10 +315,6 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or unsupported file path"})
 		return
 	}
-	if strings.HasPrefix(cleanPath, "site/styles/themes/") || strings.HasPrefix(cleanPath, "styles/themes/") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "theme stylesheets are read-only and cannot be modified"})
-		return
-	}
 	if !s.checkHistoryPermission(w, r, cleanPath, section) {
 		return
 	}
@@ -356,7 +350,7 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot restore invalid component YAML: " + err.Error()})
 			return
 		}
-	case cleanPath == "site/styles/custom.css" || cleanPath == "styles/custom.css" || ((strings.HasPrefix(cleanPath, "site/templates/") || strings.HasPrefix(cleanPath, "templates/") || strings.HasPrefix(cleanPath, "site/components/") || strings.HasPrefix(cleanPath, "site/widgets/")) && strings.HasSuffix(strings.ToLower(cleanPath), ".css")):
+	case strings.HasPrefix(cleanPath, "site/styles/themes/") || strings.HasPrefix(cleanPath, "styles/themes/") || ((strings.HasPrefix(cleanPath, "site/templates/") || strings.HasPrefix(cleanPath, "templates/") || strings.HasPrefix(cleanPath, "site/components/") || strings.HasPrefix(cleanPath, "site/widgets/")) && strings.HasSuffix(strings.ToLower(cleanPath), ".css")):
 		if ok, errMsg, line := renderer.ValidateCSS(string(oldFC.Content)); !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": errMsg, "line": line})
 			return

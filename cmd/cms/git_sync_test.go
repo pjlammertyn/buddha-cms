@@ -18,7 +18,7 @@ func TestHydrateAssetDirsFromGit(t *testing.T) {
 	if err := mem.SaveFile(ctx, "draft", "site/templates/layout.html", []byte("<html>v1</html>"), "seed"); err != nil {
 		t.Fatalf("seed layout: %v", err)
 	}
-	if err := mem.SaveFile(ctx, "draft", "site/styles/custom.css", []byte("body { color: #111; }"), "seed"); err != nil {
+	if err := mem.SaveFile(ctx, "draft", "site/styles/themes/light.css", []byte("body { color: #111; }"), "seed"); err != nil {
 		t.Fatalf("seed css: %v", err)
 	}
 	if err := mem.SaveFile(ctx, "draft", "site/static/favicon.ico", []byte("ico"), "seed"); err != nil {

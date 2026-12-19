@@ -222,7 +222,7 @@ func TestOIDCSchemaClaimPermissions(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/cms/entities/specialism/test-ro", `{"frontmatter":{"title":"Blocked"},"body":""}`},
 		{http.MethodPost, "/api/admin/schemas/specialism", `{"content":"name: specialism\n"}`},
-		{http.MethodPost, "/api/admin/css/save", `{"path":"styles/custom.css","content":"body{}"}`},
+		{http.MethodPost, "/api/admin/css/save", `{"path":"styles/themes/light.css","content":"body{}"}`},
 		{http.MethodPost, "/api/review/publish", `{}`},
 	}
 	for _, tc := range writeChecks {
@@ -453,10 +453,9 @@ func TestAdminAndSiteAPISeparation(t *testing.T) {
 	}
 }
 
-func TestAdminCSSListsThemesReadOnlyAndBlocksThemeSave(t *testing.T) {
+func TestAdminCSSListsAndSavesEditableThemes(t *testing.T) {
 	srv := newTestCMSServer(t)
 	ctx := t.Context()
-	_ = srv.store.SaveFile(ctx, "draft", "styles/custom.css", []byte("body { color: #111; }"), "seed custom css")
 	_ = srv.store.SaveFile(ctx, "draft", "styles/themes/light.css", []byte(":root { --bg: #fff; }"), "seed light theme")
 	_ = srv.store.SaveFile(ctx, "draft", "styles/themes/dark.css", []byte(":root { --bg: #000; }"), "seed dark theme")
 	_ = srv.store.SaveFile(ctx, "draft", "site/components/demo-card/demo-card.css", []byte(".demo-card { color: red; }"), "seed component css")
@@ -468,11 +467,14 @@ func TestAdminCSSListsThemesReadOnlyAndBlocksThemeSave(t *testing.T) {
 		t.Fatalf("expected 200 on /api/admin/css, got %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `"path":"site/styles/custom.css"`) {
-		t.Fatalf("expected site/styles/custom.css in response, got: %s", body)
+	if !strings.Contains(body, `"path":"site/styles/themes/light.css"`) || !strings.Contains(body, `"path":"site/styles/themes/dark.css"`) {
+		t.Fatalf("expected editable light.css and dark.css in response, got: %s", body)
 	}
-	if !strings.Contains(body, `"path":"styles/themes/light.css"`) || !strings.Contains(body, `"read_only":true`) {
-		t.Fatalf("expected read-only theme CSS files in response, got: %s", body)
+	if strings.Contains(body, `"read_only":true`) {
+		t.Fatalf("expected theme CSS files to be editable, got: %s", body)
+	}
+	if strings.Contains(body, "custom.css") {
+		t.Fatalf("did not expect custom.css in /api/admin/css, got: %s", body)
 	}
 	if strings.Contains(body, "site/components/") {
 		t.Fatalf("expected site component CSS to be excluded from /api/admin/css, got: %s", body)
@@ -481,11 +483,20 @@ func TestAdminCSSListsThemesReadOnlyAndBlocksThemeSave(t *testing.T) {
 		t.Fatalf("expected built-in engine component CSS to be excluded from /api/admin/css, got: %s", body)
 	}
 
-	// Attempting to overwrite a theme CSS file must be rejected with 400 Bad Request
+	// Saving light.css and dark.css succeeds
+	for _, p := range []string{"styles/themes/light.css", "styles/themes/dark.css"} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/css/save", strings.NewReader(`{"path":"`+p+`","content":"body{color:#111;}"}`)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 saving %s, got %d: %s", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Saving removed custom.css is rejected with 400 Bad Request
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/css/save", strings.NewReader(`{"path":"styles/themes/light.css","content":"body{}"}`)))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/css/save", strings.NewReader(`{"path":"styles/custom.css","content":"body{}"}`)))
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 rejecting theme CSS save, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 rejecting custom.css save, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -746,7 +757,7 @@ func TestAdminSchemasBlocksBuiltInSettings(t *testing.T) {
 	_ = srv.store.SaveFile(ctx, "draft", "site/styles/themes/ocean.css", []byte(":root {}"), "seed ocean theme")
 	h := srv.routes()
 
-	// 1. /api/cms/schemas still auto-registers the built-in settings schema with discovered theme options
+	// 1. /api/cms/schemas auto-registers the built-in settings schema without a theme selector (browser/OS prefers-color-scheme)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil))
 	if rec.Code != http.StatusOK {
@@ -756,10 +767,7 @@ func TestAdminSchemasBlocksBuiltInSettings(t *testing.T) {
 		Schemas []struct {
 			Name   string `json:"name"`
 			Fields []struct {
-				Name    string `json:"name"`
-				Options []struct {
-					Value string `json:"value"`
-				} `json:"options"`
+				Name string `json:"name"`
 			} `json:"fields"`
 		} `json:"schemas"`
 	}
@@ -767,7 +775,6 @@ func TestAdminSchemasBlocksBuiltInSettings(t *testing.T) {
 		t.Fatalf("decode /api/cms/schemas: %v", err)
 	}
 	foundSettings := false
-	foundOcean := false
 	for _, sc := range cmsResp.Schemas {
 		if sc.Name != "settings" {
 			continue
@@ -775,19 +782,12 @@ func TestAdminSchemasBlocksBuiltInSettings(t *testing.T) {
 		foundSettings = true
 		for _, f := range sc.Fields {
 			if f.Name == "theme" {
-				for _, opt := range f.Options {
-					if opt.Value == "ocean" {
-						foundOcean = true
-					}
-				}
+				t.Fatalf("did not expect settings schema to contain a theme field (theme follows browser/OS prefers-color-scheme)")
 			}
 		}
 	}
 	if !foundSettings {
 		t.Fatalf("expected /api/cms/schemas to include built-in settings schema")
-	}
-	if !foundOcean {
-		t.Fatalf("expected settings theme options to include dynamically discovered 'ocean' theme")
 	}
 
 	// 2. Saving settings schema by name or via YAML name is blocked with 403
@@ -921,13 +921,13 @@ func TestGetSchemasLoadsComponentsFromSchemasComponentsDir(t *testing.T) {
 func TestAdminFileHistoryDiffAndRestore(t *testing.T) {
 	srv := newTestCMSServer(t)
 	ctx := t.Context()
-	_ = srv.store.SaveFile(ctx, "draft", "styles/custom.css", []byte("body { color: #111; }\n"), "v1 custom css")
-	_ = srv.store.SaveFile(ctx, "draft", "styles/custom.css", []byte("body { color: #222; }\n.hero { padding: 2rem; }\n"), "v2 custom css")
+	_ = srv.store.SaveFile(ctx, "draft", "styles/themes/light.css", []byte("body { color: #111; }\n"), "v1 light css")
+	_ = srv.store.SaveFile(ctx, "draft", "styles/themes/light.css", []byte("body { color: #222; }\n.hero { padding: 2rem; }\n"), "v2 light css")
 	h := srv.routes()
 
 	// 1. List file history returns newest-first commits
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history?path=styles/custom.css", nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history?path=styles/themes/light.css", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /api/admin/history, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -949,28 +949,28 @@ func TestAdminFileHistoryDiffAndRestore(t *testing.T) {
 
 	// 2. Fetch old version content
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history/version?path=styles/custom.css&ref="+v1SHA, nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history/version?path=styles/themes/light.css&ref="+v1SHA, nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "#111") {
 		t.Fatalf("expected v1 content #111, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 3. Diff between v1 and v2
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history/diff?path=styles/custom.css&from="+v1SHA+"&to="+v2SHA, nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/history/diff?path=styles/themes/light.css&from="+v1SHA+"&to="+v2SHA, nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"additions":2`) || !strings.Contains(rec.Body.String(), `"deletions":1`) {
 		t.Fatalf("expected diff with 2 additions and 1 deletion, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 4. Restore v1 -> commits v1 content back onto Draft
-	restorePayload, _ := json.Marshal(map[string]string{"path": "styles/custom.css", "ref": v1SHA})
+	restorePayload, _ := json.Marshal(map[string]string{"path": "styles/themes/light.css", "ref": v1SHA})
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/history/restore", bytes.NewReader(restorePayload)))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Fatalf("expected 200 on restore, got %d: %s", rec.Code, rec.Body.String())
 	}
-	fc, err := srv.store.GetFile(ctx, "draft", "styles/custom.css")
+	fc, err := srv.store.GetFile(ctx, "draft", "styles/themes/light.css")
 	if err != nil || !strings.Contains(string(fc.Content), "#111") || strings.Contains(string(fc.Content), "#222") {
-		t.Fatalf("expected Draft styles/custom.css to be restored to v1, got %q (err=%v)", string(fc.Content), err)
+		t.Fatalf("expected Draft styles/themes/light.css to be restored to v1, got %q (err=%v)", string(fc.Content), err)
 	}
 }
 
@@ -1408,7 +1408,7 @@ content_types:
 	wg.Wait()
 
 	// 4. handleAdminSaveCSS rejects backslash path and canonicalizes clean path
-	badCSS, _ := json.Marshal(map[string]string{"path": `site\styles\custom.css`, "content": "body { color: red; }"})
+	badCSS, _ := json.Marshal(map[string]string{"path": `site\styles\themes\light.css`, "content": "body { color: red; }"})
 	reqBad := httptest.NewRequest(http.MethodPost, "/api/admin/css/save", bytes.NewReader(badCSS))
 	reqBad.Header.Set("Content-Type", "application/json")
 	_ = authn.SetTestSessionCookie(reqBad, adminSess)
@@ -1418,16 +1418,16 @@ content_types:
 		t.Fatalf("expected 400 for backslash CSS path, got %d", recBad.Code)
 	}
 
-	uncleanCSS, _ := json.Marshal(map[string]string{"path": "site/styles/../styles/custom.css", "content": "body { color: #111; }"})
+	uncleanCSS, _ := json.Marshal(map[string]string{"path": "site/styles/themes/../themes/light.css", "content": "body { color: #111; }"})
 	reqClean := httptest.NewRequest(http.MethodPost, "/api/admin/css/save", bytes.NewReader(uncleanCSS))
 	reqClean.Header.Set("Content-Type", "application/json")
 	_ = authn.SetTestSessionCookie(reqClean, adminSess)
 	recClean := httptest.NewRecorder()
 	h.ServeHTTP(recClean, reqClean)
 	if recClean.Code != http.StatusOK {
-		t.Fatalf("expected 200 saving canonicalized custom.css, got %d: %s", recClean.Code, recClean.Body.String())
+		t.Fatalf("expected 200 saving canonicalized light.css, got %d: %s", recClean.Code, recClean.Body.String())
 	}
-	if !strings.Contains(recClean.Body.String(), `"path":"site/styles/custom.css"`) {
+	if !strings.Contains(recClean.Body.String(), `"path":"site/styles/themes/light.css"`) {
 		t.Fatalf("expected canonical path in response, got %s", recClean.Body.String())
 	}
 }

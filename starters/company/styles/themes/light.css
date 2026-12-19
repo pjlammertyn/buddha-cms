@@ -1,5 +1,5 @@
-/* Base Light Theme for Solstice Studio starter.
-   Tip: Leave this file untouched so upgrades stay easy; override brand tokens in styles/custom.css. */
+/* Light Theme & Shared Layout for Solstice Studio starter.
+   Editable in /admin/css/. dark.css layers on top automatically via browser/OS prefers-color-scheme: dark. */
 :root {
   --bg: #f6f7f5;
   --surface: #ffffff;

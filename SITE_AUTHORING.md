@@ -249,8 +249,8 @@ These reusable `cms-*` components ship with the Buddha-CMS engine and are ready 
 ### The 1-Rule CSS Guide
 
 Keep styling dead simple:
-1. **Change brand colors, fonts, and visual overrides in `styles/custom.css`.**
-2. Leave `styles/themes/*.css` untouched as clean, upgradeable base themes (selectable in `/admin/settings/`).
+1. **Edit `styles/themes/light.css`** for shared layout and the light palette, and **`styles/themes/dark.css`** for dark-mode overrides (selected automatically by browser/OS `prefers-color-scheme`).
+2. Both theme files are directly editable in `/admin/css/` and merged into a single hashed stylesheet on Live prerender.
 3. Only create a component `.css` file (`components/<name>/<name>.css`, `widgets/<tag>/<tag>.css`, or `styles/components/<tag>.css`) if you are building a brand-new component.
 4. `<style scoped>` beside templates (`templates/page.css`, `templates/blocks/hero.css`) is completely optional for advanced layouts — Go automatically scopes selectors with `data-s-<hash8>` and hoists them into `<head>`.
 

@@ -103,7 +103,6 @@ type Renderer struct {
 	adminPages               map[string]*template.Template
 	adminI18n                *AdminI18n
 	assets                   *AssetManifest
-	customCSSURL             string
 	mergedMainCSSURL         string
 	componentStyles          []string
 	componentStyleFiles      map[string]string
@@ -1203,7 +1202,7 @@ type layoutData struct {
 	LangScript          template.JS
 	LazySearchScript    template.JS
 	MainCSS             string
-	CustomCSS           string
+	DarkCSS             string
 	ScopedCSS           template.CSS
 	MainJS              string
 	ImportMapHTML       template.HTML
@@ -1441,12 +1440,10 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 	bodyStr, scopedCSS := collectScopedStyles(pageName, bodyBuf.String(), r.templateCSS[pageName])
 
 	mainCSS := r.mergedMainCSSURL
+	darkCSS := ""
 	if mainCSS == "" {
-		theme := strings.TrimSpace(settings.Theme)
-		if theme == "" {
-			theme = "light"
-		}
-		mainCSS = fmt.Sprintf("/styles/themes/%s.css", theme)
+		mainCSS = "/styles/themes/light.css"
+		darkCSS = "/styles/themes/dark.css"
 	}
 
 	// Detect whether this page requires any eager client-side islands on initial load.
@@ -1562,13 +1559,7 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 		chatbotCSS = r.componentCSSURL("site-chatbot")
 	}
 
-	customCSS := ""
-	if r.mergedMainCSSURL == "" {
-		customCSS = r.customCSSURL
-		if customCSS == "" {
-			customCSS = "/styles/custom.css"
-		}
-	}
+
 
 	var targetEntity *content.Entity
 	var targetSchema *content.Schema
@@ -1615,7 +1606,7 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 		LangScript:          buildLangScript(settings.Languages),
 		LazySearchScript:    lazySearchScript,
 		MainCSS:             mainCSS,
-		CustomCSS:           customCSS,
+		DarkCSS:             darkCSS,
 		MainJS:              mainJS,
 		ImportMapHTML:       importMapHTML,
 		PreloadJS:           preloadJS,
@@ -2213,7 +2204,7 @@ func (r *Renderer) RenderAdminEntityList(site *content.SiteData, schema *content
 	acc := resolveAdminAccess(access)
 	var rows []AdminEntityRow
 	if schema.IsSingleton() {
-		extraInfo := fmt.Sprintf("Theme: %s", site.Settings.Theme)
+		extraInfo := fmt.Sprintf("Layout: %s", site.Settings.EntityLayout)
 		if len(site.Settings.HomeBlocks) > 0 {
 			extraInfo = fmt.Sprintf("%d home blocks", len(site.Settings.HomeBlocks))
 		}

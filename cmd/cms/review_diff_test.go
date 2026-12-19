@@ -20,7 +20,7 @@ func TestReviewDiffFiltersOutNonCMSFiles(t *testing.T) {
 	// Commit both CMS-managed files and non-CMS code/infra files to Draft.
 	_ = srv.store.SaveFile(ctx, "draft", "content/doctors/dr-jan.md", []byte("---\ntitle: Dr. Jan Updated\n---\n\nBio.\n"), "content edit")
 	_ = srv.store.SaveFile(ctx, "draft", "templates/blocks/hero.html", []byte("<section>Hero</section>"), "template edit")
-	_ = srv.store.SaveFile(ctx, "draft", "styles/custom.css", []byte("body{}"), "css edit")
+	_ = srv.store.SaveFile(ctx, "draft", "styles/themes/light.css", []byte("body{}"), "css edit")
 	_ = srv.store.SaveFile(ctx, "draft", "internal/gitstore/gitlab.go", []byte("package gitstore\n"), "go code")
 	_ = srv.store.SaveFile(ctx, "draft", "frontend/src/styles/admin.css", []byte(".x{}"), "frontend code")
 	_ = srv.store.SaveFile(ctx, "draft", "templates_admin/index.html", []byte("<div>admin</div>"), "admin template")
@@ -43,7 +43,7 @@ func TestReviewDiffFiltersOutNonCMSFiles(t *testing.T) {
 	for _, f := range diff.Files {
 		got[f.Path] = true
 	}
-	for _, want := range []string{"content/doctors/dr-jan.md", "templates/blocks/hero.html", "styles/custom.css"} {
+	for _, want := range []string{"content/doctors/dr-jan.md", "templates/blocks/hero.html", "styles/themes/light.css"} {
 		if !got[want] {
 			t.Errorf("expected CMS-managed file %q in review diff, got %v", want, got)
 		}

@@ -78,24 +78,6 @@ fields:
       nl: /static/media_lib/logo/logo.svg
       fr: /static/media_lib/logo/logo.svg
       en: /static/media_lib/logo/logo.svg
-  - name: theme
-    labels:
-      nl: Stijlthema van de site
-      fr: Thème visuel du site
-      en: Site Style Theme
-    type: select
-    required: true
-    options:
-      - labels:
-          nl: Licht (Standaard)
-          fr: Clair (Par défaut)
-          en: Light (Default)
-        value: light
-      - labels:
-          nl: Donker
-          fr: Sombre
-          en: Dark
-        value: dark
   - name: accent_color
     labels:
       nl: Primaire accentkleur (Hex)

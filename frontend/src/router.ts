@@ -130,14 +130,10 @@ export function parseHTMLDocument(html: string): Document {
 }
 
 function mergeHead(nextDoc: Document): Promise<void> {
-  // Sync <html> lang and theme attributes
+  // Sync <html> lang attribute
   const nextLang = nextDoc.documentElement.getAttribute('lang');
   if (nextLang) {
     document.documentElement.setAttribute('lang', nextLang);
-  }
-  const nextTheme = nextDoc.documentElement.getAttribute('data-theme');
-  if (nextTheme) {
-    document.documentElement.setAttribute('data-theme', nextTheme);
   }
 
   // Replace SEO & structured data tags

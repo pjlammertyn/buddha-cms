@@ -566,44 +566,34 @@ func runPagefindScopes(scopes []SearchScope, site *content.SiteData, mediaItems 
 	return searchindex.RunPagefindWithMediaDir(scopes, site, mediaItems, searchBySchema, rend, outDir, mediaDir)
 }
 
-// writeMergedThemeCSS reads styles/themes/<theme>.css (falling back to styles/themes/light.css),
-// appends styles/custom.css if present and non-empty, hashes the merged CSS, and writes
-// dist/static/assets/theme-<theme>-<sha256_8>.css along with .gz and .br precompressed variants.
-func writeMergedThemeCSS(stylesDir, theme, staticOut string) (string, error) {
-	if strings.TrimSpace(theme) == "" {
-		theme = "light"
-	}
-	themePath := filepath.Join(stylesDir, "themes", theme+".css")
-	themeBytes, err := os.ReadFile(themePath)
-	if os.IsNotExist(err) && theme != "light" {
-		theme = "light"
-		themePath = filepath.Join(stylesDir, "themes", "light.css")
-		themeBytes, err = os.ReadFile(themePath)
-	}
+// writeMergedThemeCSS reads styles/themes/light.css and optionally styles/themes/dark.css,
+// wraps dark.css in `@media (prefers-color-scheme: dark)` (stripping any `@import "./light.css";`),
+// hashes the merged CSS, and writes dist/static/assets/theme-<sha256_8>.css along with .gz and .br.
+func writeMergedThemeCSS(stylesDir, staticOut string) (string, error) {
+	lightPath := filepath.Join(stylesDir, "themes", "light.css")
+	lightBytes, err := os.ReadFile(lightPath)
 	if err != nil {
-		return "", fmt.Errorf("read theme css %s: %w", themePath, err)
+		return "", fmt.Errorf("read theme css %s: %w", lightPath, err)
 	}
 
 	var merged bytes.Buffer
-	// Inline `@import "./light.css";` so non-light themes share base rules without an extra RTT in Live.
-	if bytes.Contains(themeBytes, []byte(`@import "./light.css";`)) {
-		if baseBytes, baseErr := os.ReadFile(filepath.Join(stylesDir, "themes", "light.css")); baseErr == nil {
-			merged.Write(baseBytes)
-			if !bytes.HasSuffix(baseBytes, []byte("\n")) {
+	merged.Write(lightBytes)
+
+	darkPath := filepath.Join(stylesDir, "themes", "dark.css")
+	if darkBytes, readErr := os.ReadFile(darkPath); readErr == nil {
+		darkBytes = bytes.ReplaceAll(darkBytes, []byte(`@import "./light.css";`), nil)
+		darkBytes = bytes.ReplaceAll(darkBytes, []byte(`@import './light.css';`), nil)
+		trimmed := bytes.TrimSpace(darkBytes)
+		if len(trimmed) > 0 {
+			if !bytes.HasSuffix(lightBytes, []byte("\n")) {
 				merged.WriteByte('\n')
 			}
-			themeBytes = bytes.ReplaceAll(themeBytes, []byte(`@import "./light.css";`), nil)
+			merged.WriteString("\n/* dark.css (browser/OS prefers-color-scheme: dark) */\n@media (prefers-color-scheme: dark) {\n")
+			merged.Write(trimmed)
+			merged.WriteString("\n}\n")
 		}
-	}
-	merged.Write(themeBytes)
-
-	customPath := filepath.Join(stylesDir, "custom.css")
-	if customBytes, readErr := os.ReadFile(customPath); readErr == nil && len(bytes.TrimSpace(customBytes)) > 0 {
-		if !bytes.HasSuffix(themeBytes, []byte("\n")) {
-			merged.WriteByte('\n')
-		}
-		merged.WriteString("/* custom.css overrides */\n")
-		merged.Write(customBytes)
+	} else if !os.IsNotExist(readErr) {
+		return "", fmt.Errorf("read theme css %s: %w", darkPath, readErr)
 	}
 
 	mergedBytes := merged.Bytes()
@@ -614,7 +604,7 @@ func writeMergedThemeCSS(stylesDir, theme, staticOut string) (string, error) {
 
 	sum := sha256.Sum256(mergedBytes)
 	hash8 := hex.EncodeToString(sum[:])[:8]
-	filename := fmt.Sprintf("theme-%s-%s.css", theme, hash8)
+	filename := fmt.Sprintf("theme-%s.css", hash8)
 	outPath := filepath.Join(assetsOut, filename)
 
 	if err := os.WriteFile(outPath, mergedBytes, 0o644); err != nil {
@@ -933,9 +923,9 @@ func runTask(task, contentDir, schemasDir, templatesDir, stylesDir, mediaDir, st
 	}
 
 	staticOut := filepath.Join(outDir, "static")
-	mergedCSSURL, err := writeMergedThemeCSS(stylesDir, site.Settings.Theme, staticOut)
+	mergedCSSURL, err := writeMergedThemeCSS(stylesDir, staticOut)
 	if err != nil {
-		return fmt.Errorf("merge theme + custom.css: %w", err)
+		return fmt.Errorf("merge light.css + dark.css: %w", err)
 	}
 	rend.SetMergedMainCSSURL(mergedCSSURL)
 

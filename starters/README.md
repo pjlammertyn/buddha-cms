@@ -1,6 +1,6 @@
 # Buddha-CMS Starter Kits
 
-Pick a starter site instead of building templates from scratch. All starters work out of the box with **zero custom Go code** and keep styling simple through the **1-Rule CSS Guide** (edit brand tokens in `styles/custom.css` and leave `styles/themes/*.css` untouched).
+Pick a starter site instead of building templates from scratch. All starters work out of the box with **zero custom Go code** and keep styling simple through the **1-Rule CSS Guide** (edit `styles/themes/light.css` and `styles/themes/dark.css` in `/admin/css/` — selected automatically by browser/OS `prefers-color-scheme`).
 
 | Starter | Best For | Schemas Included | Custom Lit Widgets | Languages |
 | :--- | :--- | :--- | :---: | :---: |
@@ -37,6 +37,6 @@ go run ./cmd/prerender -site ./starters/company -frontend ./frontend/dist -out .
 ## Turn a Starter into Your Own Site Repository
 
 1. Copy `starters/company/` or `starters/docs/` into a new Git repository (with `draft` and `live` branches).
-2. Update `content/settings.yaml` (site title, URL, theme, accent color) and override brand tokens in `styles/custom.css`.
+2. Update `content/settings.yaml` (site title, URL, accent color) and customize `styles/themes/light.css` / `dark.css`.
 3. Add or edit content types in `schemas/*.yaml` — CMS Studio generates the forms, overview directories, and scoped search indexes automatically.
 4. When you are ready for production deploys, copy `.github/workflows/prerender-deploy.yml` from [`buddha-cms-example`](https://github.com/pjlammertyn/buddha-cms-example) and scale up to Level 2 or Level 3 in [`../DEPLOY.md`](../DEPLOY.md).

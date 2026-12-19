@@ -38,7 +38,7 @@ Skip building templates from scratch — fork one of three starters (see [`start
 - **[`starters/docs/`](starters/docs/)** — *Atlas Docs*: documentation & changelog starter (`page`, `guide`, `changelog`, scoped Pagefind search, `feedback` form, zero custom Lit widgets).
 - **[`buddha-cms-example`](https://github.com/pjlammertyn/buddha-cms-example)** — *Zenith Medical Center*: full bilingual (`en`/`nl`) hospital reference site with custom Lit widgets (`doctor-schedule`, `cost-simulator`).
 
-> **The 1-Rule CSS Guide:** Put your brand colors, fonts, and visual overrides in **`styles/custom.css`**. Leave `styles/themes/*.css` untouched as upgradeable bases, and only add per-component CSS if you build a new component.
+> **The 1-Rule CSS Guide:** Edit **`styles/themes/light.css`** (shared layout + light palette) and **`styles/themes/dark.css`** (dark palette overrides, applied automatically via browser/OS `prefers-color-scheme: dark`) directly in `/admin/css/`. Only add per-component CSS if you build a new component.
 
 ## Documentation
 

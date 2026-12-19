@@ -234,7 +234,6 @@ type SiteSettings struct {
 	SEOMetaDescription string         `yaml:"seo_meta_description,omitempty" json:"seo_meta_description,omitempty"`
 	SEOKeywords        string         `yaml:"seo_keywords,omitempty" json:"seo_keywords,omitempty"`
 	SEOOGImage         string         `yaml:"seo_og_image,omitempty" json:"seo_og_image,omitempty"`
-	Theme              string         `yaml:"theme,omitempty" json:"theme,omitempty"` // light | dark
 	AccentColor        string         `yaml:"accent_color" json:"accent_color"`
 	EntityLayout       string         `yaml:"entity_layout" json:"entity_layout"` // sidebar | centered
 	DefaultLanguage    string         `yaml:"default_language" json:"default_language"`
@@ -258,7 +257,6 @@ func DefaultSettings() SiteSettings {
 		SEOMetaDescription: "Static site built with Buddha CMS.",
 		SEOKeywords:        "",
 		SEOOGImage:         "",
-		Theme:              "light",
 		AccentColor:        "#0f766e",
 		EntityLayout:       "sidebar",
 		DefaultLanguage:    "nl",
@@ -290,12 +288,6 @@ func normalizeSettings(s *SiteSettings) {
 	}
 	if strings.TrimSpace(s.SEOOGImage) == "" {
 		s.SEOOGImage = def.SEOOGImage
-	}
-	s.Theme = strings.ToLower(strings.TrimSpace(s.Theme))
-	s.Theme = nonURLSlugChars.ReplaceAllString(s.Theme, "-")
-	s.Theme = strings.Trim(s.Theme, "-")
-	if s.Theme == "" {
-		s.Theme = def.Theme
 	}
 	if !hexColorPattern.MatchString(strings.TrimSpace(s.AccentColor)) {
 		s.AccentColor = def.AccentColor

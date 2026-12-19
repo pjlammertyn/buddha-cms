@@ -62,7 +62,7 @@ The engine (`buddha-cms`) is cleanly separated from site content (e.g. `buddha-c
     ├── components/              # Site-specific HTML/YAML/CSS components
     ├── widgets/                 # Site-specific interactive Light DOM Lit islands (<tag>.ts, <tag>.yaml, <tag>.css)
     ├── forms/                   # Declarative YAML forms (<id>.yaml -> /api/forms/<id>)
-    ├── styles/                  # Selectable themes (themes/*.css) + custom.css
+    ├── styles/                  # Editable themes/light.css + themes/dark.css (OS prefers-color-scheme)
     ├── media_lib/               # Responsive WebP folders (<slug>-<hash>/) and documents
     ├── content/                 # Markdown + YAML frontmatter files, settings.yaml, permissions.yaml, rag.yaml, media.yaml
     └── static/                  # Static root assets copied verbatim into dist/static/

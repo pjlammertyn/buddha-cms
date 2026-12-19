@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="{{.CurrentLang}}" data-theme="{{.Settings.Theme}}"{{if .ClientRouterEnabled}} data-client-router="true"{{end}}>
+<html lang="{{.CurrentLang}}"{{if .Settings.AccentColor}} style="--primary-light: {{.Settings.AccentColor}};"{{end}}{{if .ClientRouterEnabled}} data-client-router="true"{{end}}>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
   {{- if .SEO.Canonical}}
   <link rel="canonical" href="{{.SEO.Canonical}}">
   {{- end}}
@@ -37,8 +38,8 @@
   {{- range .ExtraCSS}}
   <link rel="stylesheet" href="{{.}}">
   {{- end}}
-  {{- if .CustomCSS}}
-  <link rel="stylesheet" href="{{.CustomCSS}}">
+  {{- if .DarkCSS}}
+  <link rel="stylesheet" href="{{.DarkCSS}}" media="(prefers-color-scheme: dark)">
   {{- end}}
   {{- if .ScopedCSS}}
   <style data-scoped>{{.ScopedCSS}}</style>
@@ -54,7 +55,7 @@
   {{- end}}
   <script type="module">{{.LangScript}}</script>
 </head>
-<body style="--primary: {{.Settings.AccentColor}};">
+<body>
   <a class="skip-link visually-hidden" href="#main-content">Skip to main content</a>
   {{template "site_header" .}}
 

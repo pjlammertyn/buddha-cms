@@ -214,18 +214,14 @@ func (r *Renderer) SetAssetManifest(frontendDistDir string) error {
 	return nil
 }
 
-// SetCustomCSSURL overrides the custom.css link emitted in layout.html (e.g. "/static/custom-<hash>.css").
-func (r *Renderer) SetCustomCSSURL(u string) {
-	r.customCSSURL = u
-}
-
 // EntryMainCSS returns the resolved Vite main stylesheet URL (or fallback).
 func (r *Renderer) EntryMainCSS() string {
 	return r.assets.EntryCSS("src/main.ts", "/static/assets/main.css")
 }
 
 // SetMergedMainCSSURL overrides the main stylesheet URL with a prerendered stylesheet that already
-// merges main.css + static/custom.css into a single hashed file, suppressing the separate custom.css <link>.
+// merges light.css + @media (prefers-color-scheme: dark) dark.css into a single hashed file,
+// suppressing the separate dark.css <link>.
 func (r *Renderer) SetMergedMainCSSURL(u string) {
 	r.mergedMainCSSURL = u
 }

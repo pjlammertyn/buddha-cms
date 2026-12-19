@@ -3,7 +3,6 @@ site_url: https://www.solsticestudio.example
 seo_meta_title: Solstice Studio — Security-First Web Engineering
 seo_meta_description: Starter company website for Buddha-CMS featuring services, articles, contact form, scoped search, and zero custom JS widgets.
 seo_keywords: Solstice Studio, Web Engineering, Security, Buddha-CMS
-theme: light
 accent_color: "#0f766e"
 entity_layout: sidebar
 default_language: en

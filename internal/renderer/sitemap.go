@@ -99,9 +99,6 @@ func BuildWebManifest(settings content.SiteSettings) []byte {
 		themeColor = "#0f766e"
 	}
 	bgColor := "#ffffff"
-	if strings.EqualFold(strings.TrimSpace(settings.Theme), "dark") {
-		bgColor = "#0f172a"
-	}
 
 	type manifestIcon struct {
 		Src   string `json:"src"`

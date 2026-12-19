@@ -49,8 +49,8 @@ fields:
     type: markdown
     required: true
 `), "seed schema")
-	_ = mem.SaveFile(ctx, "live", "site/styles/custom.css", []byte("/* live css */\n"), "seed live css")
-	_ = mem.SaveFile(ctx, "draft", "site/styles/custom.css", []byte("/* draft css */\n"), "seed draft css")
+	_ = mem.SaveFile(ctx, "live", "site/styles/themes/light.css", []byte("/* live css */\n"), "seed live css")
+	_ = mem.SaveFile(ctx, "draft", "site/styles/themes/light.css", []byte("/* draft css */\n"), "seed draft css")
 	_ = mem.SaveFile(ctx, "draft", "content/permissions.yaml", []byte(`
 css:
   allow:
@@ -159,28 +159,29 @@ content_types:
 		t.Fatalf("MCP must never expose publish/merge tools, got: %s", string(listJSON))
 	}
 
-	// save_custom_css commits to Draft only (Live untouched)
+	// save_theme_css commits to Draft only (Live untouched)
 	cssResp := callMCP(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      3,
 		"method":  "tools/call",
 		"params": map[string]any{
-			"name": "save_custom_css",
+			"name": "save_theme_css",
 			"arguments": map[string]any{
+				"theme":   "light",
 				"content": "body { color: #04242c; }\n",
 			},
 		},
 	})
 	if cssResp.Error != nil {
-		t.Fatalf("save_custom_css error: %+v", cssResp.Error)
+		t.Fatalf("save_theme_css error: %+v", cssResp.Error)
 	}
-	draftCSS, err := mem.GetFile(ctx, "draft", "site/styles/custom.css")
+	draftCSS, err := mem.GetFile(ctx, "draft", "site/styles/themes/light.css")
 	if err != nil || !strings.Contains(string(draftCSS.Content), "#04242c") {
-		t.Fatalf("expected Draft custom.css updated, got %v / %q", err, string(draftCSS.Content))
+		t.Fatalf("expected Draft light.css updated, got %v / %q", err, string(draftCSS.Content))
 	}
-	liveCSS, err := mem.GetFile(ctx, "live", "site/styles/custom.css")
+	liveCSS, err := mem.GetFile(ctx, "live", "site/styles/themes/light.css")
 	if err != nil || strings.Contains(string(liveCSS.Content), "#04242c") {
-		t.Fatalf("expected Live custom.css untouched, got %v / %q", err, string(liveCSS.Content))
+		t.Fatalf("expected Live light.css untouched, got %v / %q", err, string(liveCSS.Content))
 	}
 
 	// save_content commits validated page to Draft

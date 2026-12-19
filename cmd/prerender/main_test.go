@@ -243,18 +243,18 @@ func TestWriteMergedThemeCSS(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stylesDir, "themes"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(stylesDir, "themes", "dark.css"), []byte(":root{--bg:#0b1120;}\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(stylesDir, "themes", "light.css"), []byte(":root{--bg:#fff;}\nbody{color:#111;}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(stylesDir, "custom.css"), []byte("body { background: #111; }\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(stylesDir, "themes", "dark.css"), []byte("@import \"./light.css\";\n:root{--bg:#0b1120;}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	u, err := writeMergedThemeCSS(stylesDir, "dark", outDir)
+	u, err := writeMergedThemeCSS(stylesDir, outDir)
 	if err != nil {
 		t.Fatalf("writeMergedThemeCSS failed: %v", err)
 	}
-	if !strings.HasPrefix(u, "/static/assets/theme-dark-") || !strings.HasSuffix(u, ".css") {
+	if !strings.HasPrefix(u, "/static/assets/theme-") || !strings.HasSuffix(u, ".css") {
 		t.Fatalf("unexpected merged CSS URL: %q", u)
 	}
 
@@ -263,8 +263,12 @@ func TestWriteMergedThemeCSS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected merged CSS at %s: %v", base, err)
 	}
-	if !strings.Contains(string(mergedRaw), ":root{--bg:#0b1120;}") || !strings.Contains(string(mergedRaw), "body { background: #111; }") {
-		t.Fatalf("expected merged CSS to contain both dark theme and custom.css, got:\n%s", string(mergedRaw))
+	mergedStr := string(mergedRaw)
+	if strings.Contains(mergedStr, `@import "./light.css";`) {
+		t.Fatalf("expected @import ./light.css; to be stripped from merged CSS, got:\n%s", mergedStr)
+	}
+	if !strings.Contains(mergedStr, ":root{--bg:#fff;}") || !strings.Contains(mergedStr, "@media (prefers-color-scheme: dark)") || !strings.Contains(mergedStr, ":root{--bg:#0b1120;}") {
+		t.Fatalf("expected merged CSS to contain light base and dark media query override, got:\n%s", mergedStr)
 	}
 	for _, ext := range []string{".gz", ".br"} {
 		if _, err := os.Stat(base + ext); err != nil {
@@ -272,11 +276,13 @@ func TestWriteMergedThemeCSS(t *testing.T) {
 		}
 	}
 
-	// Verify styles/custom.css triggers FullRebuild in computeDirtySet
+	// Verify styles/themes/light.css and dark.css trigger FullRebuild in computeDirtySet
 	site := &content.SiteData{Settings: content.DefaultSettings()}
-	ds := computeDirtySet(site, []string{"styles/custom.css"}, nil, outDir)
-	if !ds.FullRebuild {
-		t.Fatal("expected styles/custom.css change to trigger FullRebuild")
+	for _, p := range []string{"styles/themes/light.css", "styles/themes/dark.css"} {
+		ds := computeDirtySet(site, []string{p}, nil, outDir)
+		if !ds.FullRebuild {
+			t.Fatalf("expected %s change to trigger FullRebuild", p)
+		}
 	}
 }
 

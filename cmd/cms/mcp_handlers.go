@@ -168,18 +168,24 @@ func mcpTools() []mcpToolDef {
 			},
 		},
 		{
-			Name:        "get_custom_css",
-			Description: "Read styles/custom.css from the Draft branch.",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			Name:        "get_theme_css",
+			Description: "Read a theme stylesheet (light or dark) from site/styles/themes/<theme>.css on the Draft branch.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"theme": map[string]any{"type": "string", "description": "Theme name: light (default) or dark"},
+				},
+			},
 		},
 		{
-			Name:        "save_custom_css",
-			Description: "Save styles/custom.css on the Draft branch (never merges to Live).",
+			Name:        "save_theme_css",
+			Description: "Save a theme stylesheet (light or dark) to site/styles/themes/<theme>.css on the Draft branch (never merges to Live).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"content"},
 				"properties": map[string]any{
-					"content":        map[string]any{"type": "string", "description": "Full CSS contents for styles/custom.css"},
+					"theme":          map[string]any{"type": "string", "description": "Theme name: light (default) or dark"},
+					"content":        map[string]any{"type": "string", "description": "Full CSS contents for site/styles/themes/<theme>.css"},
 					"commit_message": map[string]any{"type": "string", "description": "Optional Git commit message"},
 				},
 			},
@@ -490,24 +496,39 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			"note":   "Template validated and committed to Draft. Human review required to merge to Live.",
 		})
 
-	case "get_custom_css":
+	case "get_theme_css":
 		if ok, err := s.checkSectionAccess(ctx, r, "css"); err != nil || !ok {
 			return mcpTextResult("forbidden: insufficient OIDC claims for css", true)
 		}
-		cssPath := "site/styles/custom.css"
+		theme := strings.ToLower(strings.TrimSpace(mcpStringArg(args, "theme")))
+		if theme == "" {
+			theme = "light"
+		}
+		cssPath, ok := cleanEditableCSSPath("site/styles/themes/" + theme + ".css")
+		if !ok {
+			return mcpTextResult("invalid theme name (expected e.g. light or dark)", true)
+		}
 		fc, err := s.store.GetFile(ctx, s.draftBranch, cssPath)
 		if err != nil && errors.Is(err, gitstore.ErrNotFound) {
-			cssPath = "styles/custom.css"
+			cssPath = "styles/themes/" + theme + ".css"
 			fc, err = s.store.GetFile(ctx, s.draftBranch, cssPath)
 		}
 		if err != nil {
-			return mcpTextResult("read site/styles/custom.css failed: "+err.Error(), true)
+			return mcpTextResult("read "+cssPath+" failed: "+err.Error(), true)
 		}
-		return mcpJSONResult(map[string]any{"path": cssPath, "content": string(fc.Content)})
+		return mcpJSONResult(map[string]any{"path": cssPath, "theme": theme, "content": string(fc.Content)})
 
-	case "save_custom_css":
+	case "save_theme_css":
 		if ok, err := s.checkSectionAccess(ctx, r, "css"); err != nil || !ok {
 			return mcpTextResult("forbidden: insufficient OIDC claims for css", true)
+		}
+		theme := strings.ToLower(strings.TrimSpace(mcpStringArg(args, "theme")))
+		if theme == "" {
+			theme = "light"
+		}
+		cssPath, ok := cleanEditableCSSPath("site/styles/themes/" + theme + ".css")
+		if !ok {
+			return mcpTextResult("invalid theme name (expected e.g. light or dark)", true)
 		}
 		cssContent, _ := args["content"].(string)
 		if ok, errMsg, line := renderer.ValidateCSS(cssContent); !ok {
@@ -515,17 +536,18 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		msg := mcpStringArg(args, "commit_message")
 		if msg == "" {
-			msg = fmt.Sprintf("mcp: update site/styles/custom.css (%s)", s.currentUserEmail(r))
+			msg = fmt.Sprintf("mcp: update %s (%s)", cssPath, s.currentUserEmail(r))
 		}
-		if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, "site/styles/custom.css", []byte(cssContent), msg); err != nil {
-			return mcpTextResult("save site/styles/custom.css failed: "+err.Error(), true)
+		if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cssPath, []byte(cssContent), msg); err != nil {
+			return mcpTextResult("save "+cssPath+" failed: "+err.Error(), true)
 		}
-		s.syncLocalAssetAndReload(ctx, "site/styles/custom.css", []byte(cssContent))
+		s.syncLocalAssetAndReload(ctx, cssPath, []byte(cssContent))
 		return mcpJSONResult(map[string]any{
 			"ok":     true,
 			"branch": s.draftBranch,
-			"path":   "site/styles/custom.css",
-			"note":   "CSS committed to Draft. Human review required to merge to Live.",
+			"path":   cssPath,
+			"theme":  theme,
+			"note":   "Theme CSS committed to Draft. Human review required to merge to Live.",
 		})
 
 	case "list_media":

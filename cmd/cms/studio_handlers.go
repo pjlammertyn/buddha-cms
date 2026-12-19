@@ -1335,13 +1335,14 @@ func (s *cmsServer) handleAdminDeleteComponent(w http.ResponseWriter, r *http.Re
 	})
 }
 
-// --- Site CSS Editor API (site/styles/custom.css + site/components/*/*.css editable; themes & built-in defaults read-only) ---
+// --- Site CSS Editor API (site/styles/themes/*.css + site/components/*/*.css editable) ---
 
 var editableCSSFiles = []struct {
 	Path  string
 	Label string
 }{
-	{Path: "site/styles/custom.css", Label: "Custom Site CSS (overrides active theme; merged on Live prerender)"},
+	{Path: "site/styles/themes/light.css", Label: "Light Theme CSS (shared layout + light palette)"},
+	{Path: "site/styles/themes/dark.css", Label: "Dark Theme CSS (applied via browser/OS prefers-color-scheme: dark)"},
 }
 
 func cleanEditableCSSPath(p string) (string, bool) {
@@ -1350,11 +1351,19 @@ func cleanEditableCSSPath(p string) (string, bool) {
 		return "", false
 	}
 	clean := strings.TrimPrefix(path.Clean("/"+raw), "/")
-	if clean == "site/styles/custom.css" || clean == "styles/custom.css" {
-		return clean, true
+	if strings.Contains(clean, "..") {
+		return "", false
+	}
+	for _, dirPrefix := range []string{"site/styles/themes/", "styles/themes/"} {
+		if strings.HasPrefix(clean, dirPrefix) && strings.HasSuffix(strings.ToLower(clean), ".css") {
+			rest := strings.TrimPrefix(clean, dirPrefix)
+			if rest != "" && rest != "." && !strings.Contains(rest, "/") {
+				return clean, true
+			}
+		}
 	}
 	for _, dirPrefix := range []string{"site/components/", "site/widgets/"} {
-		if strings.HasPrefix(clean, dirPrefix) && strings.HasSuffix(strings.ToLower(clean), ".css") && !strings.Contains(clean, "..") {
+		if strings.HasPrefix(clean, dirPrefix) && strings.HasSuffix(strings.ToLower(clean), ".css") {
 			rest := strings.TrimPrefix(clean, dirPrefix)
 			parts := strings.Split(rest, "/")
 			if len(parts) == 2 && parts[0] != "" && parts[0] != "." && parts[1] != "" && parts[1] != "." {
@@ -1372,20 +1381,23 @@ func isEditableCSSPath(p string) bool {
 
 func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 	siteRoot := siteRootFromTemplatesDir(s.templatesDir)
-	items := make([]adminFileItem, 0, 12)
+	items := make([]adminFileItem, 0, 8)
+	seenBase := make(map[string]bool)
 
-	// 1. Primary custom site CSS
+	// 1. Primary editable theme stylesheets (light.css, dark.css)
 	for _, f := range editableCSSFiles {
+		base := path.Base(f.Path)
+		seenBase[strings.ToLower(base)] = true
 		var contentStr string
 		if fc, err := s.store.GetFile(r.Context(), s.draftBranch, f.Path); err == nil {
 			contentStr = string(fc.Content)
-		} else if fc, err := s.store.GetFile(r.Context(), s.draftBranch, "styles/custom.css"); err == nil {
+		} else if fc, err := s.store.GetFile(r.Context(), s.draftBranch, "styles/themes/"+base); err == nil {
 			contentStr = string(fc.Content)
-		} else if data, err := os.ReadFile(filepath.Join(siteRoot, "styles", "custom.css")); err == nil {
+		} else if data, err := os.ReadFile(filepath.Join(siteRoot, "styles", "themes", base)); err == nil {
 			contentStr = string(data)
 		}
 		items = append(items, adminFileItem{
-			Name:     path.Base(f.Path),
+			Name:     "themes/" + base,
 			Path:     f.Path,
 			Label:    f.Label,
 			Content:  contentStr,
@@ -1393,16 +1405,21 @@ func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// 2. Site theme stylesheets (read-only reference)
-	themeFiles := make(map[string]string)
+	// 2. Any additional site theme stylesheets under styles/themes/ (also editable)
+	extraThemes := make(map[string]string)
 	for _, dir := range []string{"site/styles/themes", "styles/themes"} {
 		if paths, err := s.store.ListFiles(r.Context(), s.draftBranch, dir); err == nil {
 			for _, p := range paths {
 				if !strings.HasSuffix(strings.ToLower(p), ".css") {
 					continue
 				}
+				base := strings.ToLower(path.Base(p))
+				if seenBase[base] {
+					continue
+				}
 				if fc, err := s.store.GetFile(r.Context(), s.draftBranch, p); err == nil {
-					themeFiles[p] = string(fc.Content)
+					extraThemes[p] = string(fc.Content)
+					seenBase[base] = true
 				}
 			}
 		}
@@ -1412,28 +1429,29 @@ func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".css") {
 				continue
 			}
-			p := "site/styles/themes/" + e.Name()
-			if _, exists := themeFiles[p]; exists {
+			base := strings.ToLower(e.Name())
+			if seenBase[base] {
 				continue
 			}
+			p := "site/styles/themes/" + e.Name()
 			if data, err := os.ReadFile(filepath.Join(siteRoot, "styles", "themes", e.Name())); err == nil {
-				themeFiles[p] = string(data)
+				extraThemes[p] = string(data)
+				seenBase[base] = true
 			}
 		}
 	}
-	themePaths := make([]string, 0, len(themeFiles))
-	for p := range themeFiles {
-		themePaths = append(themePaths, p)
+	extraPaths := make([]string, 0, len(extraThemes))
+	for p := range extraThemes {
+		extraPaths = append(extraPaths, p)
 	}
-	sort.Strings(themePaths)
-	for _, p := range themePaths {
-		base := path.Base(p)
+	sort.Strings(extraPaths)
+	for _, p := range extraPaths {
 		items = append(items, adminFileItem{
-			Name:     "themes/" + base,
+			Name:     "themes/" + path.Base(p),
 			Path:     p,
-			Label:    "Theme stylesheet (read-only)",
-			Content:  themeFiles[p],
-			ReadOnly: true,
+			Label:    "Theme stylesheet",
+			Content:  extraThemes[p],
+			ReadOnly: false,
 		})
 	}
 

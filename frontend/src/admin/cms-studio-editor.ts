@@ -145,7 +145,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
 
   // CSS state
   private cssFiles = signal<AdminFileItem[]>([]);
-  private selectedCSSPath = signal('site/styles/custom.css');
+  private selectedCSSPath = signal('site/styles/themes/light.css');
   private cssContent = signal('');
 
   // Components & Widgets state
