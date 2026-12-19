@@ -806,3 +806,15 @@ func TestGeneratorMetaInjectedInLiveAndDraftWithoutDuplication(t *testing.T) {
 		t.Fatalf("expected 1 generator meta tag in admin layout, got %d", count)
 	}
 }
+
+func TestSanitizerPreservesImgAltPunctuation(t *testing.T) {
+	r, err := New(filepath.Join("..", "..", "testdata", "site", "templates"))
+	if err != nil {
+		t.Fatalf("New renderer failed: %v", err)
+	}
+	in := `<img src="/static/hero.webp" alt="Zenith Medical Center — Care &amp; Safety: 24/7" width="1000" height="750">`
+	out := r.sanitizer.Sanitize(in)
+	if !strings.Contains(out, `alt="Zenith Medical Center — Care &amp; Safety: 24/7"`) {
+		t.Fatalf("expected img alt punctuation to be preserved, got: %s", out)
+	}
+}

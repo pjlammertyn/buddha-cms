@@ -457,7 +457,7 @@ func New(templatesDir string, adminTemplatesDir ...string) (*Renderer, error) {
 	sanitizer.AllowElements("figure", "figcaption", "time", "nav", "search", "form", "fieldset", "legend", "label", "input", "textarea", "cms-search", "cms-search-results", "cms-pagination", "cms-map", "cms-video", "cms-podcast", "cms-public-form", "cms-accordion", "cms-share-bar", "cms-lightbox", "cms-font-size-toggle", "cms-content-list", "select", "option", "button")
 	sanitizer.AllowAttrs("class", "aria-label", "aria-current").Globally()
 	sanitizer.AllowAttrs("datetime").OnElements("time")
-	sanitizer.AllowAttrs("loading", "fetchpriority", "decoding", "srcset", "sizes").OnElements("img")
+	sanitizer.AllowAttrs("alt", "loading", "fetchpriority", "decoding", "srcset", "sizes").OnElements("img")
 	sanitizer.AllowAttrs("method").Matching(regexp.MustCompile("(?i)^(get|post)$")).OnElements("form")
 	sanitizer.AllowAttrs("action").Matching(regexp.MustCompile("^/[a-zA-Z0-9/_-]*$")).OnElements("form")
 	sanitizer.AllowAttrs("aria-labelledby").Matching(regexp.MustCompile("^[a-zA-Z0-9_-]+$")).OnElements("form")
