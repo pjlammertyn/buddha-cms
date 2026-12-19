@@ -1,0 +1,2902 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="generator" content="Buddha CMS" />
+  <meta name="theme-color" content="#0f1720" />
+  <title>Buddha-CMS — Be zen with your website security.</title>
+  <meta name="description" content="Git-backed, 100% schema-driven Jamstack CMS in Go + Light DOM Lit. Almost completely static in production while running CMS authoring strictly on-premise behind your corporate firewall." />
+  <link rel="icon" href="assets/buddha-cms-logo.png" type="image/png" />
+  <style>
+    :root {
+      --bg: #0f1720;
+      --bg-elev: #15202b;
+      --bg-card: #16212d;
+      --bg-card-strong: #1b2836;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.34);
+      --text: #edf2f7;
+      --text-muted: #98a8b8;
+      --teal: #2a7b72;
+      --teal-bright: #6bb5ab;
+      --gold: #c7ab6c;
+      --gold-dim: rgba(199, 171, 108, 0.10);
+      --teal-dim: rgba(107, 181, 171, 0.11);
+      --danger: #b8893a;
+      --radius: 18px;
+      --radius-sm: 11px;
+      --max-w: 1200px;
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-display: "Iowan Old Style", "Palatino Linotype", Georgia, Cambria, serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --shadow-glow: 0 8px 24px rgba(0, 0, 0, 0.24);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      overflow-x: clip;
+      background:
+        radial-gradient(900px 480px at 50% -10%, rgba(42, 123, 114, 0.09), transparent 65%),
+        var(--bg);
+    }
+
+    /* Subtle architectural blueprint grid backdrop */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+      background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.025) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.025) 1px, transparent 1px);
+      background-size: 44px 44px;
+      mask-image: radial-gradient(ellipse 85% 75% at 50% 20%, #000 35%, transparent 100%);
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--gold);
+      outline-offset: 3px;
+      border-radius: 6px;
+    }
+
+    .skip-link {
+      position: fixed;
+      inset-block-start: -120px;
+      inset-inline-start: 16px;
+      z-index: 999;
+      background: var(--gold);
+      color: #08111b;
+      font-weight: 700;
+      padding: 0.65rem 1.1rem;
+      border-radius: 999px;
+    }
+
+    .skip-link:focus {
+      inset-block-start: 16px;
+    }
+
+    .container {
+      width: min(100% - 2rem, var(--max-w));
+      margin-inline: auto;
+    }
+
+    /* Scroll progress indicator using native CSS Scroll Timeline when supported */
+    .scroll-progress {
+      position: fixed;
+      inset-block-start: 0;
+      inset-inline: 0;
+      height: 2px;
+      z-index: 100;
+      background: var(--teal-bright);
+      transform-origin: 0 50%;
+      transform: scaleX(0);
+      pointer-events: none;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      @supports (animation-timeline: scroll()) {
+        @keyframes progress-grow {
+          from { transform: scaleX(0); }
+          to { transform: scaleX(1); }
+        }
+        .scroll-progress {
+          animation: progress-grow linear both;
+          animation-timeline: scroll(root block);
+        }
+      }
+    }
+
+    /* Sticky frosted navigation (size-aware: collapsed popover by default, inline when wide) */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      background: rgba(15, 23, 32, 0.88);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .site-header.is-measuring * {
+      transition: none !important;
+    }
+
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.85rem;
+      min-height: 68px;
+    }
+
+    .nav-inner > * {
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      font-size: 1.12rem;
+      white-space: nowrap;
+    }
+
+    .brand img {
+      width: 36px;
+      height: 36px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .brand-tag {
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--gold);
+      background: var(--gold-dim);
+      border: 1px solid rgba(199, 171, 108, 0.26);
+      padding: 0.14rem 0.46rem;
+      border-radius: 999px;
+    }
+
+    .site-nav {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-inline-start: auto;
+    }
+
+    .site-header.is-wide .site-nav {
+      margin-inline-start: 0;
+    }
+
+    .menu-button {
+      anchor-name: --menu-button;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.46rem 0.85rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    .menu-button:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: var(--border-strong);
+    }
+
+    @supports not selector(:popover-open) {
+      [popover]:not(.\:popover-open) {
+        display: none;
+      }
+    }
+
+    .site-menu {
+      position: fixed;
+      inset: auto;
+      inset-block-start: 4.6rem;
+      inset-block-start: anchor(--menu-button bottom);
+      inset-inline-end: 1rem;
+      inline-size: min(82dvw, 18rem);
+      max-inline-size: calc(100dvw - 2rem);
+      block-size: fit-content;
+      max-block-size: calc(100dvh - 6rem);
+      margin: 0.5rem 0 0;
+      padding: 0.45rem;
+      list-style: none;
+      border-radius: 14px;
+      background: rgba(18, 28, 39, 0.96);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      overflow: auto;
+      scroll-target-group: auto;
+    }
+
+    .site-menu:is(:popover-open, .\:popover-open) {
+      display: grid;
+      gap: 0.18rem;
+    }
+
+    .site-menu::backdrop {
+      background: rgba(8, 13, 19, 0.42);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .site-menu[popover] {
+        opacity: 0;
+        translate: 0 -6px;
+        transition: opacity 0.18s ease, translate 0.18s ease, display 0.18s, overlay 0.18s;
+        transition-behavior: allow-discrete;
+      }
+
+      .site-menu[popover]:is(:popover-open, .\:popover-open) {
+        opacity: 1;
+        translate: 0 0;
+      }
+
+      @starting-style {
+        .site-menu[popover]:is(:popover-open, .\:popover-open) {
+          opacity: 0;
+          translate: 0 -6px;
+        }
+      }
+    }
+
+    .site-menu a {
+      position: relative;
+      display: flex;
+      align-items: center;
+      padding: 0.52rem 0.85rem;
+      border-radius: 10px;
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      white-space: nowrap;
+      transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .site-menu a:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .site-menu a:is(:target-current, .target-current, [aria-current="true"]) {
+      color: var(--text);
+      font-weight: 650;
+      background: rgba(107, 181, 171, 0.14);
+      box-shadow: inset 0 0 0 1px rgba(107, 181, 171, 0.34);
+    }
+
+    .site-menu a:is(:target-current, .target-current, [aria-current="true"])::after {
+      content: "";
+      position: absolute;
+      inset-inline-start: 0.38rem;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--teal-bright);
+    }
+
+    @media (forced-colors: active) {
+      .site-menu a:is(:target-current, .target-current, [aria-current="true"]) {
+        outline: 2px solid Highlight;
+      }
+    }
+
+    .site-header.is-wide .menu-button {
+      display: none;
+    }
+
+    .site-header.is-wide .site-menu {
+      position: static;
+      display: flex;
+      align-items: center;
+      gap: 0.12rem;
+      inline-size: auto;
+      max-inline-size: none;
+      block-size: auto;
+      max-block-size: none;
+      overflow: visible;
+      margin: 0;
+      padding: 0.25rem;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      opacity: 1;
+      translate: 0 0;
+    }
+
+    .site-header.is-wide .site-menu::backdrop {
+      display: none;
+    }
+
+    .site-header.is-wide .site-menu a {
+      padding: 0.4rem 0.78rem;
+      border-radius: 999px;
+      font-size: 0.87rem;
+    }
+
+    .site-header.is-wide .site-menu a:is(:target-current, .target-current, [aria-current="true"])::after {
+      inset-inline-start: 50%;
+      inset-block-end: 0.2rem;
+      width: 14px;
+      height: 2px;
+      border-radius: 999px;
+      transform: translateX(-50%);
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      flex-shrink: 0;
+    }
+
+    .nav-actions .btn {
+      padding: 0.48rem 0.92rem;
+      font-size: 0.86rem;
+    }
+
+    @media (max-width: 520px) {
+      .nav-actions .btn-ghost {
+        display: none;
+      }
+      .brand-tag {
+        display: none;
+      }
+    }
+
+    section[id] {
+      scroll-margin-top: 86px;
+    }
+
+    section[tabindex="-1"]:focus {
+      outline: none;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      font-weight: 650;
+      font-size: 0.92rem;
+      padding: 0.68rem 1.18rem;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.18s ease, box-shadow 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .btn-primary {
+      background: var(--teal);
+      color: #f8fafc;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    }
+
+    .btn-primary:hover {
+      background: #338c82;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+    }
+
+    .btn-gold {
+      background: rgba(199, 171, 108, 0.11);
+      color: #dfd0a8;
+      border-color: rgba(199, 171, 108, 0.3);
+      box-shadow: none;
+    }
+
+    .btn-gold:hover {
+      background: rgba(199, 171, 108, 0.18);
+    }
+
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .btn-ghost:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: var(--border-strong);
+    }
+
+    /* Fixed subtle Zen architectural watermark SVG drifting with scroll */
+    .zen-watermark {
+      position: fixed;
+      inset-inline-end: -140px;
+      inset-block-start: 16vh;
+      width: min(46vw, 520px);
+      height: auto;
+      opacity: 0.04;
+      pointer-events: none;
+      z-index: -1;
+      color: var(--teal-bright);
+      will-change: transform;
+    }
+
+    /* Hero section */
+    .hero {
+      padding: clamp(3.2rem, 7vw, 6.2rem) 0 clamp(2.8rem, 5vw, 4.5rem);
+      position: relative;
+      overflow-x: clip;
+    }
+
+    .hero-backdrop-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.72;
+    }
+
+    .hero > .container {
+      position: relative;
+      z-index: 1;
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.95fr;
+      gap: clamp(2rem, 5vw, 4rem);
+      align-items: center;
+    }
+
+    @media (max-width: 920px) {
+      .hero-grid {
+        grid-template-columns: 1fr;
+        text-align: center;
+      }
+      .hero-actions, .hero-badges {
+        justify-content: center;
+      }
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--teal-bright);
+      background: var(--teal-dim);
+      border: 1px solid rgba(107, 181, 171, 0.25);
+      padding: 0.32rem 0.85rem;
+      border-radius: 999px;
+      margin-bottom: 1.15rem;
+    }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--gold);
+    }
+
+    .hero h1 {
+      margin: 0 0 0.85rem;
+      font-family: var(--font-display);
+      font-size: clamp(2.55rem, 5.4vw, 4.2rem);
+      line-height: 1.07;
+      letter-spacing: -0.025em;
+    }
+
+    .gradient-text {
+      color: #f8fafc;
+    }
+
+    .catchphrase {
+      margin: 0 0 1.25rem;
+      font-size: clamp(1.15rem, 2.2vw, 1.48rem);
+      font-weight: 650;
+      color: var(--gold);
+      letter-spacing: -0.01em;
+    }
+
+    .hero-copy {
+      margin: 0 0 1.9rem;
+      font-size: 1.07rem;
+      color: var(--text-muted);
+      max-width: 58ch;
+    }
+
+    @media (max-width: 920px) {
+      .hero-copy {
+        margin-inline: auto;
+      }
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+      margin-bottom: 2rem;
+    }
+
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+    }
+
+    .pill {
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      background: rgba(15, 31, 48, 0.85);
+      border: 1px solid var(--border);
+      padding: 0.36rem 0.78rem;
+      border-radius: 999px;
+    }
+
+    /* Hero Crest Emblem Stage with circular 120° orbiting badges & faster scroll-driven parallax */
+    .crest-stage {
+      position: relative;
+      display: grid;
+      place-items: center;
+      padding: 3.4rem 1.25rem;
+    }
+
+    .crest-aura {
+      position: relative;
+      width: min(74vw, 320px);
+      aspect-ratio: 1;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(107, 181, 171, 0.11) 0%, rgba(199, 171, 108, 0.04) 42%, transparent 70%);
+      --orbit-r: clamp(138px, 16vw, 170px);
+    }
+
+    .crest-mandala {
+      position: absolute;
+      inset: -16%;
+      width: 132%;
+      height: 132%;
+      pointer-events: none;
+      z-index: 0;
+      will-change: transform;
+    }
+
+    .crest-ring {
+      position: absolute;
+      inset: 7%;
+      border-radius: 50%;
+      border: 1px solid rgba(199, 171, 108, 0.24);
+      pointer-events: none;
+      will-change: transform;
+    }
+
+    .crest-ring-outer {
+      position: absolute;
+      inset: -3%;
+      border-radius: 50%;
+      border: 1px dashed rgba(107, 181, 171, 0.26);
+      pointer-events: none;
+      will-change: transform;
+    }
+
+    .crest-img {
+      width: 72%;
+      height: auto;
+      position: relative;
+      z-index: 2;
+      filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.44));
+      will-change: transform;
+    }
+
+    .crest-orbit {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 3;
+      will-change: transform;
+    }
+
+    .crest-orbit-arm {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) rotate(var(--angle)) translateY(calc(-1 * var(--orbit-r))) rotate(calc(-1 * var(--angle)));
+    }
+
+    .crest-orbit-arm[data-slot="0"] { --angle: 0deg; }
+    .crest-orbit-arm[data-slot="1"] { --angle: 120deg; }
+    .crest-orbit-arm[data-slot="2"] { --angle: 240deg; }
+
+    .crest-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      padding: 0.46rem 0.88rem;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      line-height: 1.25;
+      letter-spacing: 0.005em;
+      color: #f8fafc;
+      background: #142230;
+      border: 1px solid rgba(107, 181, 171, 0.48);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36);
+      white-space: nowrap;
+      text-align: center;
+    }
+
+    .crest-chip svg {
+      color: var(--teal-bright);
+      flex-shrink: 0;
+    }
+
+    .crest-chip.chip-gold {
+      border-color: rgba(199, 171, 108, 0.52);
+    }
+
+    .crest-chip.chip-gold svg {
+      color: var(--gold);
+    }
+
+    @media (max-width: 580px) {
+      .crest-stage {
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
+        padding: 1.5rem 0.5rem;
+      }
+
+      .crest-orbit {
+        position: static;
+        inset: auto;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 0.5rem;
+        animation: none !important;
+        transform: none !important;
+      }
+
+      .crest-orbit-arm {
+        position: static;
+        transform: none !important;
+      }
+
+      .crest-chip {
+        animation: none !important;
+        transform: none !important;
+        white-space: normal;
+      }
+    }
+
+    /* Decorative hairline divider between bands */
+    .zen-divider {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      width: min(100%, 260px);
+      margin: 0 auto 1.35rem;
+      opacity: 0.72;
+      color: var(--gold);
+    }
+
+    .zen-divider::before,
+    .zen-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(199, 171, 108, 0.45), transparent);
+    }
+
+    /* Scroll-driven parallax depth animations (compositor-only, progressive enhancement) */
+    @media (prefers-reduced-motion: no-preference) {
+      @supports ((animation-timeline: scroll()) and (animation-range: entry)) {
+        @keyframes crest-parallax {
+          from {
+            transform: translate3d(0, var(--py-from, 0px), 0) rotate(var(--rot-from, 0deg)) scale(var(--scale-from, 1));
+          }
+          to {
+            transform: translate3d(0, var(--py-to, 0px), 0) rotate(var(--rot-to, 0deg)) scale(var(--scale-to, 1));
+          }
+        }
+
+        @keyframes orbit-spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(120deg); }
+        }
+
+        @keyframes orbit-counter {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(-120deg); }
+        }
+
+        .crest-mandala {
+          --py-from: 0px;
+          --py-to: 26px;
+          --rot-from: 0deg;
+          --rot-to: 180deg;
+          --scale-from: 1;
+          --scale-to: 1.05;
+          animation: crest-parallax linear both;
+          animation-timeline: scroll(root block);
+          animation-range: 0px 900px;
+        }
+
+        .crest-ring-outer {
+          --py-from: 0px;
+          --py-to: 18px;
+          --rot-from: 0deg;
+          --rot-to: -180deg;
+          animation: crest-parallax linear both;
+          animation-timeline: scroll(root block);
+          animation-range: 0px 900px;
+        }
+
+        .crest-ring {
+          --py-from: 0px;
+          --py-to: -14px;
+          --rot-from: 0deg;
+          --rot-to: 120deg;
+          animation: crest-parallax linear both;
+          animation-timeline: scroll(root block);
+          animation-range: 0px 900px;
+        }
+
+        .crest-img {
+          --py-from: 0px;
+          --py-to: -28px;
+          --scale-from: 1;
+          --scale-to: 1.04;
+          animation: crest-parallax linear both;
+          animation-timeline: scroll(root block);
+          animation-range: 0px 900px;
+        }
+
+        .crest-orbit {
+          animation: orbit-spin linear both;
+          animation-timeline: scroll(root block);
+          animation-range: 0px 900px;
+        }
+
+        .crest-orbit .crest-chip {
+          animation: orbit-counter linear both;
+          animation-timeline: scroll(root block);
+          animation-range: 0px 900px;
+        }
+      }
+
+      @supports (animation-timeline: scroll()) {
+        @keyframes watermark-drift {
+          from {
+            transform: translate3d(0, 10vh, 0) rotate(-15deg);
+          }
+          to {
+            transform: translate3d(0, -18vh, 0) rotate(95deg);
+          }
+        }
+
+        .zen-watermark {
+          animation: watermark-drift linear both;
+          animation-timeline: scroll(root block);
+        }
+      }
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1rem;
+      margin-top: 2.5rem;
+    }
+
+    @media (max-width: 860px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 480px) {
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1.1rem 1.25rem;
+      box-shadow: var(--shadow-glow);
+    }
+
+    .kpi-val {
+      font-size: 1.45rem;
+      font-weight: 800;
+      color: var(--teal-bright);
+      letter-spacing: -0.02em;
+    }
+
+    .kpi-lbl {
+      font-size: 0.86rem;
+      color: var(--text-muted);
+      margin-top: 0.2rem;
+    }
+
+    /* Section chrome */
+    section.band {
+      padding: clamp(3.2rem, 6vw, 5.2rem) 0;
+      border-top: 1px solid rgba(148, 163, 184, 0.08);
+    }
+
+    .section-head {
+      max-width: 68ch;
+      margin-bottom: 2.2rem;
+    }
+
+    .section-kicker {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--gold);
+      margin-bottom: 0.55rem;
+    }
+
+    .section-head h2 {
+      margin: 0 0 0.7rem;
+      font-family: var(--font-display);
+      font-size: clamp(1.9rem, 3.6vw, 2.75rem);
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 1.03rem;
+    }
+
+    /* Compositor-only scroll-driven reveal animations (progressive enhancement) */
+    @media (prefers-reduced-motion: no-preference) {
+      @supports ((animation-timeline: view()) and (animation-range: entry)) {
+        @keyframes card-reveal {
+          entry 0% {
+            opacity: 0.2;
+            translate: 0 22px;
+            scale: 0.985;
+          }
+          entry 85% {
+            opacity: 1;
+            translate: 0 0;
+            scale: 1;
+          }
+        }
+        .reveal {
+          animation: card-reveal linear both;
+          animation-timeline: view();
+          animation-range: entry 0% entry 85%;
+        }
+      }
+    }
+
+    /* Security Bento Grid */
+    .bento-grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 1.15rem;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.55rem;
+      box-shadow: var(--shadow-glow);
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+    }
+
+    .span-7 { grid-column: span 7; }
+    .span-5 { grid-column: span 5; }
+    .span-6 { grid-column: span 6; }
+    .span-4 { grid-column: span 4; }
+    .span-12 { grid-column: span 12; }
+
+    @media (max-width: 900px) {
+      .span-7, .span-5, .span-6, .span-4 {
+        grid-column: span 12;
+      }
+    }
+
+    .card-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 1rem;
+      background: var(--teal-dim);
+      border: 1px solid rgba(107, 181, 171, 0.22);
+      color: var(--teal-bright);
+    }
+
+    .card-icon.gold {
+      background: var(--gold-dim);
+      border-color: rgba(199, 171, 108, 0.22);
+      color: var(--gold);
+    }
+
+    .card h3 {
+      margin: 0 0 0.55rem;
+      font-size: 1.22rem;
+      letter-spacing: -0.01em;
+    }
+
+    .card p {
+      margin: 0 0 0.9rem;
+      color: var(--text-muted);
+      font-size: 0.96rem;
+    }
+
+    .check-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 0.45rem;
+    }
+
+    .check-list li {
+      position: relative;
+      padding-left: 1.35rem;
+      font-size: 0.91rem;
+      color: #d6e2ee;
+    }
+
+    .check-list li::before {
+      content: "✓";
+      position: absolute;
+      left: 0;
+      color: var(--teal-bright);
+      font-weight: 800;
+    }
+
+    code.inline {
+      font-family: var(--font-mono);
+      font-size: 0.85em;
+      background: rgba(148, 163, 184, 0.12);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      padding: 0.12rem 0.4rem;
+      border-radius: 6px;
+      color: #d2e0ec;
+    }
+
+    /* Architectural Schema Section */
+    .arch-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .zone-chip {
+      background: rgba(15, 31, 48, 0.85);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.44rem 0.95rem;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .zone-chip:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .zone-chip[aria-pressed="true"] {
+      background: var(--teal-dim);
+      color: var(--teal-bright);
+      border-color: var(--teal-bright);
+    }
+
+    .arch-board {
+      background: #111a24;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.15rem;
+      box-shadow: var(--shadow-glow);
+      overflow-x: auto;
+    }
+
+    .arch-svg {
+      display: block;
+      width: 100%;
+      min-width: 820px;
+      height: auto;
+      font-family: var(--font-sans);
+    }
+
+    .arch-svg .zone-group {
+      transition: opacity 0.25s ease;
+    }
+
+    .arch-board[data-zone="draft"] .zone-live,
+    .arch-board[data-zone="draft"] .zone-ai,
+    .arch-board[data-zone="live"] .zone-draft,
+    .arch-board[data-zone="live"] .zone-ai,
+    .arch-board[data-zone="ai"] .zone-draft,
+    .arch-board[data-zone="ai"] .zone-live {
+      opacity: 0.28;
+    }
+
+    .arch-legend {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+      margin-top: 1.25rem;
+    }
+
+    @media (max-width: 860px) {
+      .arch-legend {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .legend-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1.1rem 1.2rem;
+    }
+
+    .legend-card h3 {
+      margin: 0 0 0.4rem;
+      font-size: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .dot-gold { background: var(--gold); }
+    .dot-teal { background: var(--teal-bright); }
+    .dot-purple { background: #9a93b8; }
+
+    .legend-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    /* Visual Editing Showcase */
+    .editing-split {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.75rem;
+      align-items: center;
+    }
+
+    @media (max-width: 920px) {
+      .editing-split {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .browser-frame {
+      background: #111b25;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+    }
+
+    .browser-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.72rem 1rem;
+      background: #0d151e;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    .win-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: rgba(148, 163, 184, 0.35);
+    }
+
+    .win-url {
+      margin-left: 0.45rem;
+      padding: 0.2rem 0.65rem;
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 999px;
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .browser-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .browser-caption {
+      padding: 0.75rem 1rem;
+      background: #14202c;
+      border-top: 1px solid var(--border);
+      font-size: 0.86rem;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .feature-stack {
+      display: grid;
+      gap: 0.9rem;
+    }
+
+    .mini-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1.05rem 1.2rem;
+    }
+
+    .mini-card h3 {
+      margin: 0 0 0.3rem;
+      font-size: 1.03rem;
+      color: var(--text);
+    }
+
+    .mini-card p {
+      margin: 0;
+      font-size: 0.91rem;
+      color: var(--text-muted);
+    }
+
+    /* Accessible Interactive Tabs (per Modern Web Guidance) */
+    .tabs-shell {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-glow);
+      overflow: hidden;
+    }
+
+    .tablist {
+      display: flex;
+      overflow-x: auto;
+      gap: 0.25rem;
+      padding: 0 1rem;
+      background: #121b25;
+      border-bottom: 1px solid var(--border);
+      scrollbar-width: none;
+    }
+
+    .tablist::-webkit-scrollbar {
+      display: none;
+    }
+
+    [role="tab"] {
+      position: relative;
+      flex: none;
+      appearance: none;
+      background: transparent;
+      border: 0;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 0.94rem;
+      font-weight: 650;
+      padding: 1rem 1.15rem;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 0.16s ease;
+    }
+
+    [role="tab"]:hover {
+      color: var(--text);
+    }
+
+    [role="tab"][aria-selected="true"] {
+      color: var(--teal-bright);
+    }
+
+    /* Active indicator drawn via ::after border so forced-colors & layout dimensions stay intact */
+    [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--teal-bright);
+    }
+
+    /* Keep padding/borders on inner wrapper so hidden="until-found" leaves zero empty strips */
+    .tab-panel-inner {
+      padding: 1.6rem;
+      display: grid;
+      grid-template-columns: 0.95fr 1.05fr;
+      gap: 1.5rem;
+      align-items: start;
+    }
+
+    @media (max-width: 860px) {
+      .tab-panel-inner {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .tab-copy h3 {
+      margin: 0 0 0.6rem;
+      font-size: 1.28rem;
+    }
+
+    .tab-copy p {
+      margin: 0 0 0.95rem;
+      color: var(--text-muted);
+      font-size: 0.96rem;
+    }
+
+    .code-block {
+      margin: 0;
+      background: #0c131b;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: var(--radius-sm);
+      padding: 1.1rem 1.2rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.55;
+      color: #d8e4f0;
+      overflow-x: auto;
+    }
+
+    .code-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.55rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--gold);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Responsive CMS Comparison Table (Modern Web Guidance responsive-table pattern) */
+    .compare-table-wrap {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(760px, 85vh);
+      container-type: inline-size;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-glow);
+    }
+
+    @media (max-width: 760px) {
+      .compare-table-wrap {
+        max-block-size: none;
+      }
+    }
+
+    .compare-table {
+      --label-2: "Buddha-CMS";
+      --label-3: "Astro";
+      --label-4: "WordPress / Drupal";
+      --label-5: "Strapi / Directus / Sanity";
+      --label-6: "Hugo / 11ty + Git CMS";
+      width: 100%;
+      min-width: 960px;
+      border-collapse: separate;
+      border-spacing: 0;
+      text-align: left;
+      font-size: 0.9rem;
+      line-height: 1.5;
+    }
+
+    .compare-table thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+      background: #121b25;
+    }
+
+    .compare-table th,
+    .compare-table td {
+      padding: 0.95rem 1.05rem;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      vertical-align: top;
+    }
+
+    .compare-table thead th {
+      font-size: 0.88rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text);
+      border-bottom: 1px solid var(--border-strong);
+      background: #121b25;
+      white-space: nowrap;
+    }
+
+    .compare-table thead th:first-child {
+      position: sticky;
+      inset-inline-start: 0;
+      z-index: 3;
+      background: #121b25;
+      border-inline-end: 1px solid var(--border);
+    }
+
+    .compare-table tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      z-index: 1;
+      background: #141e29;
+      font-weight: 700;
+      color: var(--text);
+      border-inline-end: 1px solid var(--border);
+      min-width: 175px;
+      vertical-align: top;
+    }
+
+    .compare-table tbody td {
+      color: var(--text-muted);
+    }
+
+    .compare-table tbody tr:last-child th,
+    .compare-table tbody tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .compare-table thead th.col-buddha {
+      background: #162a2f;
+      color: var(--teal-bright);
+      border-inline: 1px solid rgba(107, 181, 171, 0.26);
+    }
+
+    .compare-table tbody td.col-buddha {
+      background: rgba(42, 123, 114, 0.10);
+      color: var(--text);
+      border-inline: 1px solid rgba(107, 181, 171, 0.26);
+    }
+
+    .col-sub {
+      display: block;
+      margin-top: 0.2rem;
+      font-size: 0.74rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      white-space: normal;
+    }
+
+    .col-badge {
+      display: inline-block;
+      margin-bottom: 0.25rem;
+      padding: 0.12rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      background: var(--teal-dim);
+      color: var(--teal-bright);
+      border: 1px solid rgba(107, 181, 171, 0.28);
+    }
+
+    @container (width < 720px) {
+      .compare-table,
+      .compare-table thead,
+      .compare-table tbody,
+      .compare-table tr,
+      .compare-table th,
+      .compare-table td {
+        display: block;
+      }
+
+      .compare-table {
+        min-width: 0;
+      }
+
+      .compare-table thead {
+        display: none;
+      }
+
+      .compare-table tr {
+        margin: 0.9rem;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        overflow: hidden;
+        background: var(--bg-elev);
+      }
+
+      .compare-table tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: #121b25;
+        border-inline-end: 0;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .compare-table tbody td {
+        border-inline: 0;
+      }
+
+      .compare-table tbody td.col-buddha {
+        border-inline: 0;
+        border-block: 1px solid rgba(107, 181, 171, 0.22);
+      }
+
+      .compare-table td:nth-child(2)::before {
+        content: var(--label-2);
+        display: block;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        margin-bottom: 0.22rem;
+        color: var(--teal-bright);
+      }
+
+      .compare-table td:nth-child(3)::before {
+        content: var(--label-3);
+        display: block;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        margin-bottom: 0.22rem;
+        color: var(--gold);
+      }
+
+      .compare-table td:nth-child(4)::before {
+        content: var(--label-4);
+        display: block;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        margin-bottom: 0.22rem;
+        color: var(--gold);
+      }
+
+      .compare-table td:nth-child(5)::before {
+        content: var(--label-5);
+        display: block;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        margin-bottom: 0.22rem;
+        color: var(--gold);
+      }
+
+      .compare-table td:nth-child(6)::before {
+        content: var(--label-6);
+        display: block;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        margin-bottom: 0.22rem;
+        color: var(--gold);
+      }
+    }
+
+    .compare-takeaways {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+      margin-top: 1.25rem;
+    }
+
+    @media (max-width: 860px) {
+      .compare-takeaways {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Documentation Grid */
+    .docs-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+    }
+
+    @media (max-width: 900px) {
+      .docs-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 580px) {
+      .docs-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .doc-link-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.75rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1.25rem;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .doc-link-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+    }
+
+    .doc-file {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--gold);
+      margin-bottom: 0.25rem;
+    }
+
+    .doc-link-card h3 {
+      margin: 0 0 0.35rem;
+      font-size: 1.07rem;
+    }
+
+    .doc-link-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    .doc-arrow {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--teal-bright);
+    }
+
+    /* CTA + Footer */
+    .cta-banner {
+      background: var(--bg-card-strong);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: clamp(1.75rem, 4vw, 2.75rem);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.5rem;
+      flex-wrap: wrap;
+      box-shadow: var(--shadow-glow);
+    }
+
+    .cta-banner h2 {
+      margin: 0 0 0.4rem;
+      font-family: var(--font-display);
+      font-size: clamp(1.5rem, 3vw, 2.15rem);
+    }
+
+    .cta-banner p {
+      margin: 0;
+      color: var(--text-muted);
+      max-width: 56ch;
+    }
+
+    footer.site-footer {
+      border-top: 1px solid var(--border);
+      padding: 2rem 0 2.5rem;
+      margin-top: 2rem;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .footer-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+      color: var(--text);
+    }
+
+    .footer-brand img {
+      width: 26px;
+      height: 26px;
+      object-fit: contain;
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-progress" aria-hidden="true"></div>
+  <!-- Subtle ambient geometric lotus watermark drifting on scroll -->
+  <svg class="zen-watermark" viewBox="0 0 400 400" fill="none" aria-hidden="true">
+    <circle cx="200" cy="200" r="184" stroke="currentColor" stroke-width="1" stroke-dasharray="5 9"/>
+    <circle cx="200" cy="200" r="142" stroke="#c7ab6c" stroke-width="1"/>
+    <circle cx="200" cy="200" r="96" stroke="currentColor" stroke-width="1"/>
+    <path d="M200 22C236 96 236 154 200 200C164 154 164 96 200 22Z" stroke="currentColor" stroke-width="1"/>
+    <path d="M200 378C236 304 236 246 200 200C164 246 164 304 200 378Z" stroke="currentColor" stroke-width="1"/>
+    <path d="M22 200C96 164 154 164 200 200C154 236 96 236 22 200Z" stroke="currentColor" stroke-width="1"/>
+    <path d="M378 200C304 164 246 164 200 200C246 236 304 236 378 200Z" stroke="currentColor" stroke-width="1"/>
+    <path d="M74 74C144 96 184 136 200 200C136 184 96 144 74 74Z" stroke="#c7ab6c" stroke-width="1"/>
+    <path d="M326 74C256 96 216 136 200 200C264 184 304 144 326 74Z" stroke="#c7ab6c" stroke-width="1"/>
+    <path d="M74 326C144 304 184 264 200 200C136 216 96 256 74 326Z" stroke="#c7ab6c" stroke-width="1"/>
+    <path d="M326 326C256 304 216 264 200 200C264 216 304 256 326 326Z" stroke="#c7ab6c" stroke-width="1"/>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header" id="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="assets/buddha-cms-logo.png" alt="" width="36" height="36" />
+        <span>Buddha-CMS</span>
+        <span class="brand-tag">MIT</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+          <span>Menu</span>
+        </button>
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="#security">Security</a></li>
+          <li><a href="#architecture">Architecture</a></li>
+          <li><a href="#editing">Editor</a></li>
+          <li><a href="#extensibility">Extend</a></li>
+          <li><a href="#compare">Compare</a></li>
+          <li><a href="#starters">Starters</a></li>
+          <li><a href="#docs">Docs</a></li>
+        </ul>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-ghost" href="https://github.com/pjlammertyn/buddha-cms/blob/main/DEPLOY.md" target="_blank" rel="noopener noreferrer">Deploy</a>
+        <a class="btn btn-primary" href="https://github.com/pjlammertyn/buddha-cms" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.13-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.35.78 1.05.78 2.12 0 1.53-.01 2.77-.01 3.15 0 .31.21.67.8.55C20.21 21.39 23.5 17.08 23.5 12 23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- HERO -->
+    <section id="top" class="hero">
+      <svg class="hero-backdrop-svg" viewBox="0 0 1440 720" preserveAspectRatio="xMidYMid slice" fill="none" aria-hidden="true">
+        <defs>
+          <radialGradient id="hero-orb-teal" cx="76%" cy="38%" r="42%">
+            <stop offset="0%" stop-color="#6bb5ab" stop-opacity="0.14"/>
+            <stop offset="100%" stop-color="#6bb5ab" stop-opacity="0"/>
+          </radialGradient>
+          <radialGradient id="hero-orb-gold" cx="20%" cy="22%" r="36%">
+            <stop offset="0%" stop-color="#c7ab6c" stop-opacity="0.09"/>
+            <stop offset="100%" stop-color="#c7ab6c" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="1440" height="720" fill="url(#hero-orb-teal)"/>
+        <rect width="1440" height="720" fill="url(#hero-orb-gold)"/>
+        <g stroke="rgba(148,163,184,0.09)" stroke-width="1">
+          <circle cx="1060" cy="290" r="210"/>
+          <circle cx="1060" cy="290" r="320" stroke-dasharray="4 10"/>
+          <circle cx="1060" cy="290" r="450" stroke-opacity="0.5"/>
+          <path d="M0 540 Q 420 420, 860 520 T 1440 430" stroke="rgba(107,181,171,0.12)" stroke-width="1.2"/>
+          <path d="M0 590 Q 460 490, 920 570 T 1440 490" stroke="rgba(199,171,108,0.08)" stroke-width="1"/>
+        </g>
+        <g fill="rgba(107,181,171,0.38)">
+          <circle cx="850" cy="290" r="2.5"/>
+          <circle cx="1270" cy="290" r="2.5"/>
+          <circle cx="1060" cy="80" r="2.5" fill="rgba(199,171,108,0.45)"/>
+          <circle cx="942" cy="500" r="2" fill="rgba(199,171,108,0.35)"/>
+        </g>
+      </svg>
+      <div class="container">
+        <div class="hero-grid">
+          <div>
+            <span class="eyebrow"><span class="eyebrow-dot"></span> Go + Light DOM Lit + Git-Backed Jamstack</span>
+            <h1><span class="gradient-text">Buddha-CMS</span></h1>
+            <p class="catchphrase">Be zen with your website security.</p>
+            <p class="hero-copy">
+              A schema-driven CMS and static site generator built for organizations that refuse to expose an admin backend to the public internet. Run <strong>CMS Studio strictly on-premise behind your corporate firewall</strong>, commit changes to <strong>Git</strong>, and ship an <strong>almost completely static production website</strong> via <strong>incremental prerendering</strong> so only changed pages and linked entities rebuild.
+            </p>
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="#starters">Try in 30 Seconds</a>
+              <a class="btn btn-gold" href="#architecture">Explore Architecture</a>
+              <a class="btn btn-ghost" href="https://github.com/pjlammertyn/buddha-cms-example" target="_blank" rel="noopener noreferrer">Example Site Repo &#8599;</a>
+            </div>
+            <div style="margin:0 0 1.45rem;max-width:600px;">
+              <pre class="code-block" style="padding:0.75rem 1rem;font-size:0.84rem;" aria-label="30-second Docker demo command"><code>docker run --rm -p 8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest</code></pre>
+              <p style="margin:0.4rem 0 0;font-size:0.82rem;color:var(--text-muted);">Zero Git tokens, zero OIDC, zero <code class="inline">.env</code> — open <code class="inline">localhost:8080</code> and click <strong>Edit content</strong>.</p>
+            </div>
+            <div class="hero-badges">
+              <span class="pill">Incremental Prerendering · .br / .gz / .dcz</span>
+              <span class="pill">GitLab · Forgejo · GitHub</span>
+              <span class="pill">OIDC PKCE + Fail-Closed RBAC</span>
+              <span class="pill">JS-on-Demand Lit Islands</span>
+            </div>
+          </div>
+
+          <div class="crest-stage" id="crest-stage">
+            <div class="crest-aura">
+              <svg class="crest-mandala" data-parallax-layer data-py-from="0" data-py-to="26" data-rot-from="0" data-rot-to="180" data-scale-from="1" data-scale-to="1.05" viewBox="0 0 420 420" fill="none" aria-hidden="true">
+                <circle cx="210" cy="210" r="196" stroke="rgba(107,181,171,0.16)" stroke-width="1"/>
+                <circle cx="210" cy="210" r="176" stroke="rgba(199,171,108,0.14)" stroke-width="1" stroke-dasharray="2 8"/>
+                <g stroke="rgba(199,171,108,0.22)" stroke-width="1">
+                  <path d="M210 18C236 74 236 122 210 162C184 122 184 74 210 18Z"/>
+                  <path d="M210 402C236 346 236 298 210 258C184 298 184 346 210 402Z"/>
+                  <path d="M18 210C74 184 122 184 162 210C122 236 74 236 18 210Z"/>
+                  <path d="M402 210C346 184 298 184 258 210C298 236 346 236 402 210Z"/>
+                </g>
+                <g stroke="rgba(107,181,171,0.2)" stroke-width="1">
+                  <path d="M74 74C130 92 162 124 178 178C124 162 92 130 74 74Z"/>
+                  <path d="M346 74C290 92 258 124 242 178C296 162 328 130 346 74Z"/>
+                  <path d="M74 346C130 328 162 296 178 242C124 258 92 290 74 346Z"/>
+                  <path d="M346 346C290 328 258 296 242 242C296 258 328 290 346 346Z"/>
+                </g>
+                <g fill="rgba(199,171,108,0.5)">
+                  <circle cx="210" cy="14" r="3"/>
+                  <circle cx="210" cy="406" r="3"/>
+                  <circle cx="14" cy="210" r="3" fill="rgba(107,181,171,0.55)"/>
+                  <circle cx="406" cy="210" r="3" fill="rgba(107,181,171,0.55)"/>
+                </g>
+              </svg>
+              <div class="crest-ring-outer" data-parallax-layer data-py-from="0" data-py-to="18" data-rot-from="0" data-rot-to="-180" aria-hidden="true"></div>
+              <div class="crest-ring" data-parallax-layer data-py-from="0" data-py-to="-14" data-rot-from="0" data-rot-to="120" aria-hidden="true"></div>
+              <img class="crest-img" data-parallax-layer data-py-from="0" data-py-to="-28" data-scale-from="1" data-scale-to="1.04" src="assets/buddha-cms-logo.png" alt="Buddha-CMS Shield Logo" width="256" height="256" />
+              <div class="crest-orbit" data-orbit aria-hidden="true">
+                <div class="crest-orbit-arm" data-slot="0">
+                  <div class="crest-chip chip-gold">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    Limited attack vector
+                  </div>
+                </div>
+                <div class="crest-orbit-arm" data-slot="1">
+                  <div class="crest-chip">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+                    Git backed
+                  </div>
+                </div>
+                <div class="crest-orbit-arm" data-slot="2">
+                  <div class="crest-chip">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    Instant Static Site Generation
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card reveal">
+            <div class="kpi-val">0 CMS in Live</div>
+            <div class="kpi-lbl">No admin routes, no Git tokens, no login surface on public production servers.</div>
+          </div>
+          <div class="kpi-card reveal">
+            <div class="kpi-val">Islands Only</div>
+            <div class="kpi-lbl">Pages without interactive Lit components ship zero external JS; Lit islands load code-split JS only where used.</div>
+          </div>
+          <div class="kpi-card reveal">
+            <div class="kpi-val">Site Draft &rarr; Live</div>
+            <div class="kpi-lbl">Content, schemas, templates &amp; WebP assets use <code class="inline">Draft</code>/<code class="inline">Live</code> in your site repo; engine images ship from GHCR.</div>
+          </div>
+          <div class="kpi-card reveal">
+            <div class="kpi-val">0 Go Edits</div>
+            <div class="kpi-lbl">100% site-agnostic engine: add schemas, templates, components &amp; Lit widgets in <code class="inline">site/</code>.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- OPINIONATED SECURITY CHOICES -->
+    <section id="security" class="band" tabindex="-1">
+      <div class="container">
+        <div class="zen-divider" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L16 12L12 22L8 12Z"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></div>
+        <div class="section-head">
+          <span class="section-kicker">Opinionated Security Architecture</span>
+          <h2>Security by omission, not just patches.</h2>
+          <p>Traditional CMS platforms put editors, database drivers, plugins, and public visitors in the same runtime. Buddha-CMS physically separates them.</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="card span-7 reveal">
+            <div class="card-icon">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </div>
+            <h3>Production is Almost Completely Static</h3>
+            <p>
+              In production, there is <strong>no CMS runtime, no templating admin, and no writable content store</strong>. A reverse proxy serves immutable hashed assets, precompressed <code class="inline">.html.br</code>/<code class="inline">.gz</code>, Pagefind indexes, and RFC 9842 <code class="inline">.dcz</code> byte-deltas straight from disk, S3, or SFTP.
+            </p>
+            <ul class="check-list">
+              <li><strong>Incremental prerendering (no slow full rebuilds):</strong> <code class="inline">cmd/prerender</code> diffs changed files, expands related entity links, and rebuilds only affected HTML, Pagefind scopes, media, and RAG chunks.</li>
+              <li>Only minimal <code class="inline">CGO_ENABLED=0</code> distroless <code class="inline">cmd/api</code> handles public <code class="inline">/api/forms/{id}</code> + ALTCHA PoW into SQLite.</li>
+              <li>Form results API (<code class="inline">/api/form-results*</code>) fails closed behind both IP allowlists and shared secrets.</li>
+              <li>Optional custom endpoints (e.g. cost calculators) run in an isolated companion microservice.</li>
+            </ul>
+          </article>
+
+          <article class="card span-5 reveal">
+            <div class="card-icon gold">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h3>CMS Runs On-Premise Behind Your Firewall</h3>
+            <p>
+              <code class="inline">cmd/cms</code> hosts Admin Studio and <code class="inline">Draft</code> Preview exclusively inside your corporate VPN/network — never on public production hosts.
+            </p>
+            <ul class="check-list">
+              <li>OIDC PKCE + JWKS authentication with fail-closed <code class="inline">permissions.yaml</code> RBAC.</li>
+              <li>Optional dual-origin separation (<code class="inline">CMS_ADMIN_HOST</code> vs. <code class="inline">CMS_PREVIEW_HOST</code>).</li>
+              <li>Sec-Fetch-Site / Origin CSRF checks &amp; <code class="inline">Disallow: /</code> on Draft <code class="inline">robots.txt</code>.</li>
+            </ul>
+          </article>
+
+          <article class="card span-6 reveal">
+            <div class="card-icon gold">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+            </div>
+            <h3>Site Content in On-Prem or Hosted Git</h3>
+            <p>
+              The two-branch <code class="inline">Draft</code> &rarr; <code class="inline">Live</code> workflow governs your <strong>site content repository</strong> (drafts on <code class="inline">draft</code>, approved static deploys on <code class="inline">live</code>), while the <code class="inline">buddha-cms</code> engine releases versioned containers from <code class="inline">main</code> &amp; tags.
+            </p>
+            <ul class="check-list">
+              <li>Native adapters for <strong>GitLab (Self-Managed / SaaS)</strong>, <strong>Forgejo / Gitea</strong>, and <strong>GitHub</strong>.</li>
+              <li>Full line-by-line review diff, one-click revert, and file commit history inside CMS Studio.</li>
+              <li>Stateless CMS containers: zero persistent DB needed to run <code class="inline">cmd/cms</code>.</li>
+            </ul>
+          </article>
+
+          <article class="card span-6 reveal">
+            <div class="card-icon">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            </div>
+            <h3>Sanitized Rendering, Safe Media &amp; Air-Gapped AI</h3>
+            <p>
+              Every layer assumes untrusted input and validates deterministically before anything reaches a browser.
+            </p>
+            <ul class="check-list">
+              <li>Goldmark + <code class="inline">bluemonday</code> strips <code class="inline">on*</code>, <code class="inline">style</code>, <code class="inline">srcdoc</code> &amp; forged <code class="inline">data-cms-*</code> attributes.</li>
+              <li>Sandboxed media headers (<code class="inline">default-src 'none'; sandbox</code>) + 100 MP decode bounds.</li>
+              <li>Optional AI RAG bot (<code class="inline">cmd/bot</code>) talks to internal Ollama/vLLM on an air-gapped network.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARCHITECTURAL SCHEMA -->
+    <section id="architecture" class="band" tabindex="-1">
+      <div class="container">
+        <div class="zen-divider" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L16 12L12 22L8 12Z"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></div>
+        <div class="section-head">
+          <span class="section-kicker">System Topology</span>
+          <h2>Where every component runs.</h2>
+          <p>Highlight a security zone below to inspect how authoring, Git governance, CI/CD prerendering, and static public delivery stay strictly isolated.</p>
+        </div>
+
+        <div class="arch-controls" role="group" aria-label="Filter architecture zone">
+          <button type="button" class="zone-chip" data-zone-btn="all" aria-pressed="true">All Zones</button>
+          <button type="button" class="zone-chip" data-zone-btn="draft" aria-pressed="false">Corporate Network (On-Prem Draft)</button>
+          <button type="button" class="zone-chip" data-zone-btn="live" aria-pressed="false">Public DMZ (Static Live + Forms API)</button>
+          <button type="button" class="zone-chip" data-zone-btn="ai" aria-pressed="false">Air-Gapped AI Network</button>
+        </div>
+
+        <div class="arch-board" id="arch-board" data-zone="all">
+          <svg class="arch-svg" viewBox="0 0 1120 530" fill="none" role="img" aria-label="Buddha-CMS On-Premise Staging and Static Production Security Architecture">
+            <defs>
+              <marker id="arrow-teal" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
+                <polygon points="0 0, 8 3.5, 0 7" fill="#6bb5ab" />
+              </marker>
+              <marker id="arrow-gold" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
+                <polygon points="0 0, 8 3.5, 0 7" fill="#c7ab6c" />
+              </marker>
+              <marker id="arrow-purple" markerWidth="9" markerHeight="9" refX="7" refY="3.5" orient="auto">
+                <polygon points="0 0, 8 3.5, 0 7" fill="#9a93b8" />
+              </marker>
+            </defs>
+
+            <!-- ZONE 1: ON-PREM CORPORATE NETWORK -->
+            <g class="zone-group zone-draft">
+              <rect x="18" y="20" width="490" height="490" rx="18" fill="#121c26" stroke="#c7ab6c" stroke-opacity="0.35" stroke-width="1.4" />
+              <text x="38" y="48" fill="#c7ab6c" font-size="13" font-weight="700" letter-spacing="0.8">ON-PREMISE CORPORATE NETWORK (BEHIND FIREWALL)</text>
+
+              <!-- Editors -->
+              <rect x="42" y="76" width="195" height="90" rx="12" fill="#172432" stroke="#6bb5ab" stroke-opacity="0.35" />
+              <text x="60" y="106" fill="#edf2f7" font-size="14" font-weight="700">CMS Editors &amp; Reviewers</text>
+              <text x="60" y="128" fill="#98a8b8" font-size="11.5">OIDC PKCE Login + RBAC</text>
+              <text x="60" y="148" fill="#98a8b8" font-size="11.5">Live Visual Edit &amp; Review Diff</text>
+
+              <!-- cmd/cms -->
+              <rect x="278" y="72" width="208" height="102" rx="12" fill="#182635" stroke="#c7ab6c" stroke-opacity="0.45" stroke-width="1.4" />
+              <text x="294" y="100" fill="#c7ab6c" font-size="14" font-weight="700">cmd/cms (Draft Only)</text>
+              <text x="294" y="122" fill="#dbe6f2" font-size="11.5">Admin Studio + Draft Preview</text>
+              <text x="294" y="140" fill="#98a8b8" font-size="11">Stateless · No Public Access</text>
+              <text x="294" y="158" fill="#98a8b8" font-size="11">Port :8080 (or split Admin/Preview)</text>
+
+              <!-- Git -->
+              <rect x="42" y="218" width="444" height="106" rx="12" fill="#15212e" stroke="#c7ab6c" stroke-opacity="0.45" />
+              <text x="62" y="246" fill="#edf2f7" font-size="14.5" font-weight="700">Site Content Git Repo (On-Prem or Hosted)</text>
+              <text x="62" y="268" fill="#98a8b8" font-size="12">GitLab · Forgejo · GitHub (Two-Branch Site Repo Only)</text>
+              <rect x="62" y="282" width="160" height="28" rx="7" fill="#192b36" stroke="#6bb5ab" stroke-opacity="0.38" />
+              <text x="80" y="300" fill="#6bb5ab" font-size="11.5" font-weight="700">Draft Branch</text>
+              <rect x="250" y="282" width="214" height="28" rx="7" fill="#212219" stroke="#c7ab6c" stroke-opacity="0.42" />
+              <text x="268" y="300" fill="#c7ab6c" font-size="11.5" font-weight="700">Live Branch (Protected Approved)</text>
+
+              <!-- CI/CD Prerender -->
+              <rect x="42" y="368" width="444" height="118" rx="12" fill="#152330" stroke="#6bb5ab" stroke-opacity="0.42" />
+              <text x="62" y="396" fill="#6bb5ab" font-size="14" font-weight="700">Incremental CI/CD (cmd/prerender — Only Changes Rebuild)</text>
+              <text x="62" y="418" fill="#cbd5e1" font-size="11.5">Site Repo Draft &rarr; Live Merge · Engine ghcr.io/.../prerender:latest</text>
+              <text x="62" y="440" fill="#98a8b8" font-size="11">1. Vite Build (+ site/widgets/*.ts)   2. Incremental HTML + .dcz Deltas</text>
+              <text x="62" y="460" fill="#98a8b8" font-size="11">3. Media Sync   4. Pagefind Rust Index   5. RAG Index + int8 Embeddings</text>
+
+              <!-- Internal Arrows -->
+              <line x1="237" y1="120" x2="271" y2="120" stroke="#c7ab6c" stroke-width="1.8" marker-end="url(#arrow-gold)" />
+              <line x1="382" y1="174" x2="382" y2="211" stroke="#c7ab6c" stroke-width="1.8" marker-end="url(#arrow-gold)" />
+              <text x="392" y="198" fill="#c7ab6c" font-size="11">Git REST API</text>
+              <line x1="356" y1="324" x2="356" y2="361" stroke="#6bb5ab" stroke-width="1.8" marker-end="url(#arrow-teal)" />
+              <text x="366" y="348" fill="#6bb5ab" font-size="11">PR / Merge &rarr; Build</text>
+            </g>
+
+            <!-- FIREWALL BOUNDARY -->
+            <line x1="538" y1="22" x2="538" y2="508" stroke="#b8893a" stroke-width="2" stroke-dasharray="8 6" />
+
+            <!-- ZONE 2: PUBLIC PRODUCTION DMZ -->
+            <g class="zone-group zone-live">
+              <rect x="568" y="20" width="534" height="335" rx="18" fill="#111b25" stroke="#6bb5ab" stroke-opacity="0.38" stroke-width="1.4" />
+              <text x="588" y="48" fill="#6bb5ab" font-size="13" font-weight="700" letter-spacing="0.8">PUBLIC PRODUCTION (ZERO CMS CODE · STATIC-FIRST)</text>
+
+              <!-- Visitors -->
+              <rect x="592" y="72" width="144" height="74" rx="12" fill="#172432" stroke="#94a3b8" stroke-opacity="0.35" />
+              <text x="664" y="103" text-anchor="middle" fill="#edf2f7" font-size="13.5" font-weight="700">Public Visitors</text>
+              <text x="664" y="124" text-anchor="middle" fill="#98a8b8" font-size="11">HTTPS · TLS / HSTS</text>
+
+              <!-- Reverse Proxy -->
+              <rect x="774" y="72" width="304" height="74" rx="12" fill="#172834" stroke="#6bb5ab" stroke-opacity="0.5" />
+              <text x="794" y="100" fill="#edf2f7" font-size="14" font-weight="700">Reverse Proxy (Nginx / Caddy / HAProxy)</text>
+              <text x="794" y="122" fill="#98a8b8" font-size="11.5">Static-first routing · CSP/Security headers · .dcz/.br</text>
+
+              <!-- Static Origin -->
+              <rect x="592" y="190" width="246" height="142" rx="12" fill="#152630" stroke="#6bb5ab" stroke-opacity="0.45" stroke-width="1.4" />
+              <text x="610" y="218" fill="#6bb5ab" font-size="14" font-weight="700">Static Origin (dist/)</text>
+              <text x="610" y="240" fill="#dbe4ee" font-size="11.5">SFTP Webroot · S3 / R2 / MinIO</text>
+              <text x="610" y="262" fill="#98a8b8" font-size="11">Precompressed HTML (.br / .gz)</text>
+              <text x="610" y="280" fill="#98a8b8" font-size="11">Hashed JS/CSS + RFC 9842 .dcz</text>
+              <text x="610" y="298" fill="#98a8b8" font-size="11">WebP Media + Pagefind Search</text>
+              <text x="610" y="316" fill="#6bb5ab" font-size="11" font-weight="700">JS loaded only for Lit islands</text>
+
+              <!-- cmd/api -->
+              <rect x="858" y="190" width="220" height="142" rx="12" fill="#162332" stroke="#7aa2c4" stroke-opacity="0.45" />
+              <text x="876" y="218" fill="#9ab9d4" font-size="14" font-weight="700">cmd/api (Distroless)</text>
+              <text x="876" y="239" fill="#dbe4ee" font-size="11.5">/api/forms/{id} + SQLite DB</text>
+              <text x="876" y="259" fill="#98a8b8" font-size="11">ALTCHA Proof-of-Work</text>
+              <text x="876" y="278" fill="#98a8b8" font-size="11">/api/form-results* fail-closed</text>
+              <text x="876" y="296" fill="#98a8b8" font-size="11">(IP allowlist + Bearer secret)</text>
+              <text x="876" y="316" fill="#9ab9d4" font-size="10.5">+ Optional custom site API repo</text>
+
+              <!-- Live Arrows -->
+              <line x1="736" y1="109" x2="767" y2="109" stroke="#6bb5ab" stroke-width="1.8" marker-end="url(#arrow-teal)" />
+              <line x1="815" y1="146" x2="725" y2="184" stroke="#6bb5ab" stroke-width="1.8" marker-end="url(#arrow-teal)" />
+              <text x="782" y="175" fill="#6bb5ab" font-size="11">/*</text>
+              <line x1="948" y1="146" x2="948" y2="183" stroke="#7aa2c4" stroke-width="1.8" marker-end="url(#arrow-teal)" />
+              <text x="958" y="170" fill="#9ab9d4" font-size="11">/api/forms/*</text>
+            </g>
+
+            <!-- ZONE 3: AIR-GAPPED AI NETWORK -->
+            <g class="zone-group zone-ai">
+              <rect x="568" y="376" width="534" height="134" rx="18" fill="#151824" stroke="#9a93b8" stroke-opacity="0.38" stroke-width="1.4" />
+              <text x="588" y="403" fill="#bdb7d6" font-size="13" font-weight="700" letter-spacing="0.8">ISOLATED AI RAG NETWORK (OPTIONAL · NO HOST PORTS)</text>
+
+              <rect x="592" y="418" width="228" height="74" rx="11" fill="#1b2131" stroke="#9a93b8" stroke-opacity="0.45" />
+              <text x="610" y="445" fill="#e6e4f0" font-size="13.5" font-weight="700">cmd/bot (Distroless :8082)</text>
+              <text x="610" y="466" fill="#bdb7d6" font-size="11">Hybrid BM25 + int8 RRF + Verifier</text>
+              <text x="610" y="482" fill="#98a8b8" font-size="10.5">Reads dist/rag/index.json read-only</text>
+
+              <rect x="858" y="418" width="220" height="74" rx="11" fill="#1a1f2e" stroke="#9a93b8" stroke-opacity="0.38" />
+              <text x="876" y="445" fill="#e6e4f0" font-size="13.5" font-weight="700">LLM Runtime (Air-Gapped)</text>
+              <text x="876" y="466" fill="#bdb7d6" font-size="11">Ollama · llama.cpp · vLLM · OpenAI</text>
+              <text x="876" y="482" fill="#98a8b8" font-size="10.5">Internal container network only</text>
+
+              <line x1="820" y1="455" x2="851" y2="455" stroke="#9a93b8" stroke-width="1.8" marker-end="url(#arrow-purple)" />
+            </g>
+
+            <!-- CROSS-FIREWALL FLOWS -->
+            <!-- Firewall badge rendered on top of zone panels -->
+            <rect x="488" y="222" width="100" height="44" rx="8" fill="#1b1812" stroke="#b8893a" stroke-width="1.2" />
+            <text x="538" y="241" text-anchor="middle" fill="#d6b26d" font-size="11" font-weight="800">CORPORATE</text>
+            <text x="538" y="256" text-anchor="middle" fill="#d6b26d" font-size="11" font-weight="800">FIREWALL</text>
+
+            <!-- CI Deploy -> Static Origin -->
+            <path d="M 486 410 C 535 410, 540 278, 585 278" stroke="#6bb5ab" stroke-width="2" marker-end="url(#arrow-teal)" />
+            <rect x="490" y="340" width="96" height="32" rx="6" fill="#101821" stroke="#6bb5ab" stroke-opacity="0.4" />
+            <text x="538" y="354" text-anchor="middle" fill="#6bb5ab" font-size="10" font-weight="700">5-Step CI Push</text>
+            <text x="538" y="366" text-anchor="middle" fill="#98a8b8" font-size="9.5">(SFTP / S3)</text>
+
+            <!-- Draft CMS -> Live API form-results bridge -->
+            <path d="M 486 112 C 535 112, 545 174, 854 218" stroke="#c7ab6c" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow-gold)" />
+            <text x="572" y="176" fill="#c7ab6c" font-size="10.5" font-weight="600">IP + Secret Form Results Bridge</text>
+          </svg>
+        </div>
+
+        <div class="arch-legend">
+          <div class="legend-card reveal">
+            <h3><span class="dot dot-gold"></span> 1. On-Premise Authoring (Site Draft)</h3>
+            <p><code class="inline">cmd/cms</code> stays safely behind your firewall. Editors log in via OIDC and commit drafts cleanly to the <code class="inline">draft</code> branch of your <strong>site content repo</strong> (GitLab, Forgejo, or GitHub).</p>
+          </div>
+          <div class="legend-card reveal">
+            <h3><span class="dot dot-teal"></span> 2. Static Production (Site Live)</h3>
+            <p>Approving in Review UI merges <code class="inline">draft &rarr; live</code> in your site repo, triggering <strong>incremental</strong> <code class="inline">cmd/prerender</code> (from <code class="inline">ghcr.io</code>) so only changed pages, linked entities, WebP media, Pagefind scopes, and RAG chunks rebuild — no slow full-site rebuilds.</p>
+          </div>
+          <div class="legend-card reveal">
+            <h3><span class="dot dot-purple"></span> 3. Air-Gapped RAG Chat Bot</h3>
+            <p>Optional <code class="inline">cmd/bot</code> answers visitor questions using pre-indexed JSON passages (<code class="inline">dist/rag/index.json</code>) over an isolated network with zero host ports exposed to the LLM.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONTENT EDITING -->
+    <section id="editing" class="band" tabindex="-1">
+      <div class="container">
+        <div class="zen-divider" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L16 12L12 22L8 12Z"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></div>
+        <div class="section-head">
+          <span class="section-kicker">Author Experience</span>
+          <h2>Static security without sacrificing effortless editing.</h2>
+          <p>Editors never need to write Markdown syntax or Git commands to update content. Browse the <code class="inline">Draft</code> preview and click straight into any block.</p>
+        </div>
+
+        <div class="editing-split">
+          <figure class="browser-frame reveal" style="margin:0;">
+            <div class="browser-bar">
+              <span class="win-dot"></span>
+              <span class="win-dot"></span>
+              <span class="win-dot"></span>
+              <span class="win-url">https://cms.internal/doctors/dr-elena-vance/</span>
+            </div>
+            <img src="assets/visual-editing.png" alt="Live CMS preview with hover-to-edit content frame and Edit content action button" width="900" height="200" loading="lazy" decoding="async" />
+            <figcaption class="browser-caption">
+              <span><strong>CMS Live Preview:</strong> Hover any entity, home block, or component to edit content, metadata, SEO, or templates.</span>
+              <span>Stripped automatically in Live</span>
+            </figcaption>
+          </figure>
+
+          <div class="feature-stack">
+            <div class="mini-card reveal">
+              <h3>1. Visual Block &amp; Component Editor</h3>
+              <p>Insert galleries, accordions, maps, videos, forms, or custom site widgets visually. Declarative <code class="inline">list_editor</code> &amp; <code class="inline">page_link</code> fields give clean row/page pickers instead of raw YAML.</p>
+            </div>
+            <div class="mini-card reveal">
+              <h3>2. Browser Wasm WebP Media Pipeline</h3>
+              <p>Uploads convert client-side via WebAssembly into 5 responsive WebP widths (<code class="inline">64w</code> to <code class="inline">2560w</code>), stored to Git, S3, or SFTP with safe reference checks before deletion.</p>
+            </div>
+            <div class="mini-card reveal">
+              <h3>3. Built-In Git Diff, History &amp; Revert</h3>
+              <p>Inspect line-by-line diffs between <code class="inline">Live</code> and <code class="inline">Draft</code>, restore any file revision in one click, and publish to production via pull/merge request when ready.</p>
+            </div>
+            <div class="mini-card reveal">
+              <h3>4. Live Template &amp; AST Schema Validation</h3>
+              <p>Edit templates and CSS directly inside CMS Studio with exact line-number errors and typo suggestions validated against active content type schemas.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CUSTOMIZATION & EXTENSIBILITY TABS -->
+    <section id="extensibility" class="band" tabindex="-1">
+      <div class="container">
+        <div class="zen-divider" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L16 12L12 22L8 12Z"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></div>
+        <div class="section-head">
+          <span class="section-kicker">Start Simple, Scale Only When Needed</span>
+          <h2>Most sites only edit YAML schemas and one CSS file.</h2>
+          <p>Start with a ready-made starter kit and climb this ladder only if your site needs it — custom Go templates and Lit widgets are <strong>optional escape hatches</strong>, never prerequisites.</p>
+        </div>
+
+        <div class="legend-card reveal" style="margin-bottom:1.25rem;border-color:rgba(107,181,171,0.32);">
+          <h3><span class="dot dot-teal"></span> The 1-Rule CSS Guide</h3>
+          <p>Put brand colors, fonts, and overrides in <code class="inline">styles/custom.css</code>. Leave <code class="inline">styles/themes/*.css</code> untouched as upgradeable bases, and only add per-component CSS if you build a brand-new component.</p>
+        </div>
+
+        <div class="tabs-shell reveal">
+          <div class="tablist" role="tablist" aria-label="Buddha-CMS extension layers">
+            <button type="button" role="tab" id="tab-schemas" aria-selected="true" tabindex="0">1. Schemas (Everyday)</button>
+            <button type="button" role="tab" id="tab-templates" aria-selected="false" tabindex="-1">2. Simple CSS &amp; Templates</button>
+            <button type="button" role="tab" id="tab-components" aria-selected="false" tabindex="-1">3. Site Components (Optional)</button>
+            <button type="button" role="tab" id="tab-widgets" aria-selected="false" tabindex="-1">4. LitJS Widgets (Escape Hatch)</button>
+          </div>
+
+          <div role="tabpanel" id="panel-schemas" aria-labelledby="tab-schemas" tabindex="0">
+            <div class="tab-panel-inner">
+              <div class="tab-copy">
+                <h3>Define Any Domain Model in YAML</h3>
+                <p>Drop a <code class="inline">.yaml</code> file in <code class="inline">site/schemas/</code> to generate Admin forms, overview directory pages, localized Pagefind scoped indexes, bidirectional <code class="inline">relation</code> backlinks, and per-role RBAC rules.</p>
+                <ul class="check-list">
+                  <li>13 declarative field types including <code class="inline">relation</code>, <code class="inline">page_link</code>, <code class="inline">list_editor</code>, <code class="inline">blocks</code> &amp; <code class="inline">seo</code>.</li>
+                  <li>Build-time link integrity checks fail fast on dangling IDs.</li>
+                  <li>Saving a new schema in Admin auto-scaffolds starter HTML templates.</li>
+                </ul>
+              </div>
+              <div>
+                <div class="code-head"><span>site/schemas/specialist.yaml</span><span>YAML Schema</span></div>
+                <pre class="code-block"><code>name: specialist
+labels: { en: "Specialists", nl: "Specialisten" }
+folder: content/specialists
+template: specialist.html
+overview:
+  enabled: true
+  routes: { en: /specialists/, nl: /nl/specialisten/ }
+search:
+  scoped_index: true
+fields:
+  - name: title
+    type: text
+    required: true
+  - name: departments
+    type: multiselect
+    relation: department
+  - name: photo
+    type: image
+  - name: body
+    type: markdown</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-templates" aria-labelledby="tab-templates" hidden="until-found">
+            <div class="tab-panel-inner">
+              <div class="tab-copy">
+                <h3>Go HTML Templates + Auto-Scoped CSS</h3>
+                <p>Author semantic Go templates under <code class="inline">site/templates/</code> (<code class="inline">layout.html</code>, <code class="inline">&lt;type&gt;.html</code>, <code class="inline">blocks/*.html</code>, <code class="inline">search/*.html</code>) paired with optional sibling <code class="inline">.css</code> files.</p>
+                <ul class="check-list">
+                  <li>Automatic deterministic <code class="inline">data-s-&lt;hash8&gt;</code> CSS scoping hoisted into <code class="inline">&lt;head&gt;</code>.</li>
+                  <li>Dynamic nav links, breadcrumbs, <code class="inline">hreflang</code> alternates, and <code class="inline">&lt;meta name="generator"&gt;</code>.</li>
+                  <li>Live AST validation catches invalid field or relation references while editing.</li>
+                </ul>
+              </div>
+              <div>
+                <div class="code-head"><span>site/templates/specialist.html + .css</span><span>Go Template</span></div>
+                <pre class="code-block"><code>&lt;article class="entity-detail"&gt;
+  {{template "breadcrumbs" .Breadcrumbs}}
+  &lt;h1&gt;{{.Current.Title}}&lt;/h1&gt;
+  {{$depts := .Current.Related "departments"}}
+  {{if $depts}}
+  &lt;ul class="tag-row"&gt;
+    {{range $depts}}
+    &lt;li&gt;&lt;a href="{{.Route}}"&gt;{{.Title}}&lt;/a&gt;&lt;/li&gt;
+    {{end}}
+  &lt;/ul&gt;
+  {{end}}
+  &lt;div class="markdown-body"&gt;{{.Current.ContentHTML}}&lt;/div&gt;
+&lt;/article&gt;</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-components" aria-labelledby="tab-components" hidden="until-found">
+            <div class="tab-panel-inner">
+              <div class="tab-copy">
+                <h3>Reusable Co-Located HTML Site Components</h3>
+                <p>Create <code class="inline">site/components/&lt;name&gt;/</code> with <code class="inline">.html</code>, <code class="inline">.yaml</code>, and <code class="inline">.css</code> to build editorial callouts, feature banners, card directories, or latest-feed sections.</p>
+                <ul class="check-list">
+                  <li>Components with a <code class="inline">body</code> Markdown prop auto-receive rendered <code class="inline">{{.BodyHTML}}</code>.</li>
+                  <li><code class="inline">&lt;schema&gt;_list</code> and <code class="inline">latest_&lt;schema&gt;</code> automatically inject schema items and URLs.</li>
+                  <li>Per-component <code class="inline">.css</code> loads <strong>only on pages</strong> that embed that component.</li>
+                </ul>
+              </div>
+              <div>
+                <div class="code-head"><span>site/components/feature-banner/feature-banner.html</span><span>HTML + CSS</span></div>
+                <pre class="code-block"><code>&lt;section class="cms-component cms-component-feature-banner"&gt;
+  {{if .image}}
+  &lt;img src="{{.image}}" alt="{{.alt}}" loading="lazy" /&gt;
+  {{end}}
+  &lt;div class="feature-card"&gt;
+    {{if .heading}}&lt;h2&gt;{{.heading}}&lt;/h2&gt;{{end}}
+    {{if .BodyHTML}}&lt;div&gt;{{.BodyHTML}}&lt;/div&gt;{{end}}
+  &lt;/div&gt;
+&lt;/section&gt;</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-widgets" aria-labelledby="tab-widgets" hidden="until-found">
+            <div class="tab-panel-inner">
+              <div class="tab-copy">
+                <h3>Interactive Light DOM LitJS Site Widgets</h3>
+                <p>Need custom client-side interactivity? Place a Lit + <code class="inline">@lit-labs/signals</code> TypeScript component under <code class="inline">site/widgets/&lt;tag&gt;/</code>. The engine compiles, sanitizes, and hydrates it with zero Go modifications.</p>
+                <ul class="check-list">
+                  <li><code class="inline">renderer.New()</code> scans <code class="inline">@customElement</code> &amp; <code class="inline">@property</code> + YAML to allowlist safe attrs.</li>
+                  <li>Unsafe attributes (<code class="inline">on*</code>, <code class="inline">style</code>, <code class="inline">srcdoc</code>) remain strictly stripped by <code class="inline">bluemonday</code>.</li>
+                  <li>Vite automatically bundles islands only on pages that contain <code class="inline">&lt;booking-widget&gt;</code>.</li>
+                </ul>
+              </div>
+              <div>
+                <div class="code-head"><span>site/widgets/booking-widget/booking-widget.ts</span><span>Light DOM Lit</span></div>
+                <pre class="code-block"><code>import { LitElement, html } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+import { SignalWatcher, signal } from '@lit-labs/signals';
+
+@customElement('booking-widget')
+export class BookingWidget extends SignalWatcher(LitElement) {
+  protected createRenderRoot() { return this; }
+
+  @property({ type: String }) heading = '';
+  @property({ type: String, attribute: 'service-id' }) serviceId = '';
+  private selected = signal('');
+
+  render() {
+    return html`&lt;section class="booking-widget"&gt;...&lt;/section&gt;`;
+  }
+}</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COMPARISON TABLE -->
+    <section id="compare" class="band" tabindex="-1">
+      <div class="container">
+        <div class="zen-divider" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L16 12L12 22L8 12Z"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></div>
+        <div class="section-head">
+          <span class="section-kicker">How It Compares</span>
+          <h2>Buddha-CMS vs. Astro &amp; other CMS architectures.</h2>
+          <p>Every architecture optimizes for different trade-offs. Here is how Buddha-CMS compares side-by-side with popular static frameworks, traditional monoliths, headless API CMSs, and Git-backed static site generators.</p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="compare-table-caption" class="compare-table-wrap reveal">
+          <table class="compare-table">
+            <caption id="compare-table-caption" class="sr-only">Side-by-side comparison of Buddha-CMS against Astro, WordPress and Drupal, Headless API CMS platforms (Strapi, Directus, Sanity), and Hugo or Eleventy paired with a Git CMS.</caption>
+            <thead>
+              <tr>
+                <th scope="col">Dimension</th>
+                <th scope="col" class="col-buddha">
+                  Buddha-CMS
+                  <span class="col-sub">All-in-one Go + Lit</span>
+                </th>
+                <th scope="col">
+                  Astro
+                  <span class="col-sub">Web framework / SSG</span>
+                </th>
+                <th scope="col">
+                  WordPress / Drupal
+                  <span class="col-sub">Monolithic CMS</span>
+                </th>
+                <th scope="col">
+                  Strapi / Directus / Sanity
+                  <span class="col-sub">Headless API CMS</span>
+                </th>
+                <th scope="col">
+                  Hugo / 11ty + Git CMS
+                  <span class="col-sub">SSG + separate UI</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Architecture &amp; Runtime</th>
+                <td class="col-buddha"><span class="col-badge">Split by design</span><br />Go engine + Light DOM Lit islands. Authoring runs behind your firewall; production ships static files + optional distroless Forms API &amp; RAG bot.</td>
+                <td>Node.js / JS meta-framework for static or SSR output. Bring your own CMS, auth, forms, and hosting pipeline.</td>
+                <td>Single PHP + SQL monolith serving public pages, plugins, themes, and admin login from the same stack.</td>
+                <td>CMS server + database (or managed cloud API) paired with a separate frontend build/runtime you maintain.</td>
+                <td>Static site generator (Go / Node) paired with a separate Git-based admin UI (Decap, Tina, Sveltia, CloudCannon).</td>
+              </tr>
+              <tr>
+                <th scope="row">Production Attack Surface</th>
+                <td class="col-buddha"><strong>Minimal.</strong> Zero CMS code, zero Git tokens, and no <code class="inline">/admin</code> routes in production. Static proxy + isolated SQLite Forms API.</td>
+                <td>Low for pure static output; grows if you enable SSR adapters, API routes, or runtime CMS preview endpoints.</td>
+                <td>High unless heavily hardened: public PHP runtime, plugin ecosystem, login endpoints, and live database exposed together.</td>
+                <td>Low if statically generated; medium if frontend fetches live APIs or exposes hosted/self-hosted CMS endpoints.</td>
+                <td>Very low for static output; admin stays off production if hosted separately or behind OAuth/VPN.</td>
+              </tr>
+              <tr>
+                <th scope="row">Built-In Editor &amp; Visual Editing</th>
+                <td class="col-buddha"><strong>Included.</strong> On-page hover-to-edit preview, block/component editor, template/CSS studio with AST validation &amp; diff review.</td>
+                <td>None built in. Requires pairing a headless or Git CMS (e.g. Sanity, Storyblok, Keystatic, TinaCMS).</td>
+                <td>Mature built-in editor (Gutenberg / Layout Builder) with thousands of page-builder plugins.</td>
+                <td>Strong structured-content studio; visual click-to-edit usually requires custom preview wiring or paid tiers.</td>
+                <td>Varies by companion CMS. Visual live-preview fidelity depends on how tightly the editor integrates with templates.</td>
+              </tr>
+              <tr>
+                <th scope="row">Data Store &amp; Governance</th>
+                <td class="col-buddha"><strong>Git-native</strong> (GitLab, Forgejo, GitHub). Built-in <code class="inline">draft</code> &rarr; <code class="inline">live</code> branch workflow, review diffs, revert &amp; file history.</td>
+                <td>Content Collections (local Markdown/MDX/YAML/JSON) or external APIs. Approval workflow depends on your Git host or CMS.</td>
+                <td>SQL database (MySQL / MariaDB / PostgreSQL). Drafts &amp; revisions live in DB; Git-based review requires extra tooling.</td>
+                <td>SQL database or proprietary cloud store. Great structured drafts/workflows, typically separate from code Git history.</td>
+                <td>Git-backed Markdown/YAML/JSON files. Pull-request workflow comes from GitHub/GitLab or the companion CMS UI.</td>
+              </tr>
+              <tr>
+                <th scope="row">Incremental Builds</th>
+                <td class="col-buddha"><strong>Built in.</strong> <code class="inline">cmd/prerender</code> diffs changed files, expands related entity links, and rebuilds only affected HTML, Pagefind, media &amp; RAG chunks.</td>
+                <td>Full builds by default (fast for small/medium sites), or SSR/on-demand rendering for very large sites.</td>
+                <td>Immediate per-page updates (server-rendered dynamically with page caching plugins/CDNs).</td>
+                <td>Fast with SSR/ISR/webhooks; full rebuilds if paired with a static-only frontend without incremental caching.</td>
+                <td>Hugo builds fast full sites in Go; true cross-entity incremental prerender + scoped search/RAG requires custom CI logic.</td>
+              </tr>
+              <tr>
+                <th scope="row">Client JavaScript Footprint</th>
+                <td class="col-buddha">0 KB JS on static pages; code-split Lit islands load JS only where interactive widgets are used.</td>
+                <td>0 KB JS by default; opt-in islands hydrate React, Vue, Svelte, Solid, Preact, or Lit only where marked.</td>
+                <td>Theme/plugin dependent; often ships substantial jQuery/CSS/plugin JS bundles unless carefully trimmed.</td>
+                <td>Depends entirely on your chosen frontend framework (Next.js, Nuxt, Astro, SvelteKit, etc.).</td>
+                <td>0 KB JS by default unless your theme or custom frontend scripts add client-side bundles.</td>
+              </tr>
+              <tr>
+                <th scope="row">Built-In Search, Forms &amp; Media</th>
+                <td class="col-buddha"><strong>Batteries included:</strong> scoped Pagefind Wasm search, YAML forms + ALTCHA PoW &rarr; SQLite, browser Wasm WebP pipeline &amp; optional RAG bot.</td>
+                <td>Unopinionated framework. Integrate Pagefind, form handlers, image CDNs, and AI search yourself.</td>
+                <td>Available via plugins (with ongoing maintenance, licensing, and security patching overhead).</td>
+                <td>Strong media library; search, public form spam protection, and RAG typically need extra services/plugins.</td>
+                <td>Usually assembled separately (Pagefind/Algolia, Formspree/custom API, external media optimizer).</td>
+              </tr>
+              <tr>
+                <th scope="row">Auth, RBAC &amp; Firewall Fit</th>
+                <td class="col-buddha"><strong>On-prem first.</strong> OIDC PKCE + fail-closed <code class="inline">permissions.yaml</code> RBAC, dual-origin isolation, air-gapped LLM support.</td>
+                <td>Not applicable to static output; auth/RBAC lives in whichever external CMS or SSR layer you adopt.</td>
+                <td>Built-in users/roles; SSO/OIDC and strict internal/public separation require plugins and extra infra.</td>
+                <td>Good RBAC; enterprise SSO/OIDC and audit logs often require Enterprise plans or custom setup.</td>
+                <td>Depends on the Git host and companion CMS; self-hosted OIDC + dual-origin isolation takes custom wiring.</td>
+              </tr>
+              <tr>
+                <th scope="row">Best Fit</th>
+                <td class="col-buddha">Hospitals, governments, universities &amp; regulated orgs wanting a turnkey on-prem CMS + static-first security.</td>
+                <td>Engineering teams wanting maximum UI framework freedom, SSR/edge flexibility &amp; npm ecosystem breadth.</td>
+                <td>Teams needing rich plugin ecosystems, e-commerce, memberships, or dynamic logged-in portals.</td>
+                <td>Multi-channel teams feeding web, mobile apps &amp; portals from one shared JSON/GraphQL content hub.</td>
+                <td>Developer-led docs, blogs, and lean marketing sites comfortable composing separate tools in CI.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="compare-takeaways">
+          <article class="legend-card reveal">
+            <h3><span class="dot dot-teal"></span> Choose Buddha-CMS</h3>
+            <p>When you want one opinionated, self-hosted package behind your firewall with Git governance, incremental static deploys, built-in search, forms, Wasm WebP media, and optional air-gapped AI.</p>
+          </article>
+          <article class="legend-card reveal">
+            <h3><span class="dot dot-gold"></span> Choose Astro (+ CMS)</h3>
+            <p>When your frontend team wants React, Vue, Svelte, or Solid islands, SSR/edge API routes, and the full npm ecosystem — and prefers picking or building its own CMS layer.</p>
+          </article>
+          <article class="legend-card reveal">
+            <h3><span class="dot dot-purple"></span> Choose Monolith or Headless API</h3>
+            <p>Pick WordPress/Drupal for plugin-heavy portals or e-commerce, or Strapi/Directus/Sanity when a single structured content API must feed web, mobile apps, and external services.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- STARTER KITS & 3-TIER ADOPTION -->
+    <section id="starters" class="band" tabindex="-1">
+      <div class="container">
+        <div class="zen-divider" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L16 12L12 22L8 12Z"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></div>
+        <div class="section-head">
+          <span class="section-kicker">Start Tiny, Scale to Enterprise</span>
+          <h2>Pick a starter kit and adopt security layers progressively.</h2>
+          <p>You do not need CrowdSec, an LLM, or five containers on day one. Fork a starter, try it locally in one command, and add enterprise features only when your team is ready.</p>
+        </div>
+
+        <div class="arch-legend" style="margin-top:0;margin-bottom:1.5rem;">
+          <article class="legend-card reveal">
+            <h3><span class="dot dot-teal"></span> Level 1 — Minimal (~5 min)</h3>
+            <p>Single <code class="inline">cmd/cms</code> container (<code class="inline">demo:latest</code> or <code class="inline">docker-compose.minimal.yml</code>) + static build. No Forms API, no AI bot, no CrowdSec, no <code class="inline">.dcz</code>.</p>
+          </article>
+          <article class="legend-card reveal">
+            <h3><span class="dot dot-gold"></span> Level 2 — Standard (~30 min)</h3>
+            <p>Add <code class="inline">cmd/api</code> (YAML forms + SQLite), scoped Pagefind search, and Git <code class="inline">draft &rarr; live</code> CI/CD publishing with review approvals.</p>
+          </article>
+          <article class="legend-card reveal">
+            <h3><span class="dot dot-purple"></span> Level 3 — Hardened Enterprise</h3>
+            <p><strong>Rootless Podman only</strong> (no Docker Compose). Separate on-prem Draft server (Nginx/HAProxy TLS) + public Live VPS (Nginx static + TLS + routing), systemd Quadlets, OIDC PKCE/RBAC, air-gapped RAG bot (<code class="inline">cmd/bot</code>), CrowdSec IPS &amp; RFC 9842 <code class="inline">.dcz</code>.</p>
+          </article>
+        </div>
+
+        <div class="docs-grid">
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/tree/main/starters/company" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">starters/company/</div>
+              <h3>Company / Organization Starter</h3>
+              <p><em>Solstice Studio</em>: services, articles, contact form, scoped search &amp; light/dark themes — zero custom Lit widgets.</p>
+            </div>
+            <span class="doc-arrow">Browse Starter &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/tree/main/starters/docs" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">starters/docs/</div>
+              <h3>Docs &amp; Knowledge Base Starter</h3>
+              <p><em>Atlas Docs</em>: ordered guides, changelog, feedback form &amp; Pagefind search — zero custom Lit widgets.</p>
+            </div>
+            <span class="doc-arrow">Browse Starter &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms-example" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">buddha-cms-example</div>
+              <h3>Public Org / Hospital Starter</h3>
+              <p><em>Zenith Medical Center</em>: full bilingual (<code class="inline">en</code>/<code class="inline">nl</code>) demo with WebP media, custom Lit widgets &amp; CI pipeline.</p>
+            </div>
+            <span class="doc-arrow">Explore Example &#8599;</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOCUMENTATION HUB -->
+    <section id="docs" class="band" tabindex="-1">
+      <div class="container">
+        <div class="zen-divider" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L16 12L12 22L8 12Z"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></div>
+        <div class="section-head">
+          <span class="section-kicker">Repository Documentation</span>
+          <h2>Everything documented in the repo.</h2>
+          <p>Jump straight to the guides, Podman manuals, and example repositories powering Buddha-CMS.</p>
+        </div>
+
+        <div class="docs-grid">
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/README.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">README.md</div>
+              <h3>Project Overview &amp; Env Reference</h3>
+              <p>Quickstart, multi-repo architecture, environment variables, and Git/OIDC setup.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/SITE_AUTHORING.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">SITE_AUTHORING.md</div>
+              <h3>Schemas, Components &amp; Lit Widgets</h3>
+              <p>Build content types, <code class="inline">list_editor</code> fields, YAML forms, themes, and custom <code class="inline">site/widgets/</code>.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/DEPLOY.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">DEPLOY.md</div>
+              <h3>Draft, Live Production &amp; CI/CD</h3>
+              <p>GHCR containers, Docker Compose (Levels 1–2), Rootless Podman (Level 3), 5-step deploys &amp; form bridges.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">ARCHITECTURE.md</div>
+              <h3>System Architecture &amp; Deltas</h3>
+              <p>Deep dive into Light DOM Islands, RFC 9842 <code class="inline">.dcz</code> deltas, Pagefind, and RAG enrichment.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/DEVELOPMENT.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">DEVELOPMENT.md</div>
+              <h3>Local Development &amp; Debugging</h3>
+              <p>Varlock encrypted secrets, Vite watch mode, VS Code/Zed Delve debugging, and Lighthouse audits.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">SECURITY.md</div>
+              <h3>Security Hardening &amp; Policy</h3>
+              <p>Defense-in-depth controls, fail-closed RBAC, sanitization guarantees, and disclosure process.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/deploy/PODMAN.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">deploy/PODMAN.md · DRAFT · LIVE</div>
+              <h3>Level 3 Rootless Podman Manuals</h3>
+              <p>Rootless Podman only (no Docker Compose): separate on-prem Draft (Nginx/HAProxy) &amp; Live VPS (Nginx TLS + static + routing) + 3-tier LLM sizing.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">CONTRIBUTING.md</div>
+              <h3>Contributing &amp; Invariants</h3>
+              <p>Engine decoupling rules, Go/Rust tooling policy, and pre-PR test &amp; build checks.</p>
+            </div>
+            <span class="doc-arrow">Read on GitHub &#8599;</span>
+          </a>
+
+          <a class="doc-link-card reveal" href="https://github.com/pjlammertyn/buddha-cms-example" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-file">buddha-cms-example</div>
+              <h3>Complete Reference Site Repo</h3>
+              <p>Full bilingual demo site with schemas, templates, forms, WebP media, widgets &amp; CI pipeline.</p>
+            </div>
+            <span class="doc-arrow">Explore Example &#8599;</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- FINAL CTA -->
+    <section class="band">
+      <div class="container">
+        <div class="cta-banner reveal">
+          <div>
+            <h2>Keep your CMS behind the firewall. Ship static speed to the world.</h2>
+            <p>Start with the engine containers on GHCR and pair them with your own Git-backed site repository in minutes.</p>
+          </div>
+          <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
+            <a class="btn btn-primary" href="https://github.com/pjlammertyn/buddha-cms" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
+            <a class="btn btn-gold" href="https://github.com/pjlammertyn/buddha-cms/blob/main/SITE_AUTHORING.md" target="_blank" rel="noopener noreferrer">Build Your Site &#8599;</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="footer-brand">
+        <img src="assets/buddha-cms-logo.png" alt="" width="26" height="26" />
+        <strong>Buddha-CMS</strong> &mdash; <span>Be zen with your website security.</span>
+      </span>
+      <div style="display:flex;gap:1.25rem;flex-wrap:wrap;">
+        <a href="https://github.com/pjlammertyn/buddha-cms" target="_blank" rel="noopener noreferrer">Engine Repo</a>
+        <a href="https://github.com/pjlammertyn/buddha-cms-example" target="_blank" rel="noopener noreferrer">Example Site</a>
+        <a href="https://github.com/pjlammertyn/buddha-cms/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      // 1. Architecture zone highlight toggles
+      const board = document.getElementById('arch-board');
+      const zoneBtns = Array.from(document.querySelectorAll('[data-zone-btn]'));
+      if (board && zoneBtns.length) {
+        zoneBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const zone = btn.getAttribute('data-zone-btn') || 'all';
+            board.setAttribute('data-zone', zone);
+            zoneBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+          });
+        });
+      }
+
+      // 2. Accessible Extensibility Tabs with keyboard navigation + hidden="until-found" find-in-page support
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+      function selectTab(targetTab, moveFocus = false) {
+        tabs.forEach((tab) => {
+          const active = tab === targetTab;
+          tab.setAttribute('aria-selected', active ? 'true' : 'false');
+          tab.tabIndex = active ? 0 : -1;
+        });
+        panels.forEach((panel) => {
+          const owns = panel.getAttribute('aria-labelledby') === targetTab.id;
+          if (owns) {
+            panel.removeAttribute('hidden');
+            panel.tabIndex = 0;
+          } else {
+            panel.setAttribute('hidden', 'until-found');
+            panel.removeAttribute('tabindex');
+          }
+        });
+        if (moveFocus) {
+          targetTab.focus();
+          targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      }
+
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener('click', () => selectTab(tab, false));
+        tab.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = tabs.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            selectTab(tabs[nextIdx], true);
+          }
+        });
+      });
+
+      panels.forEach((panel) => {
+        panel.addEventListener('beforematch', () => {
+          const ownerId = panel.getAttribute('aria-labelledby');
+          const ownerTab = ownerId ? document.getElementById(ownerId) : null;
+          if (ownerTab) selectTab(ownerTab, false);
+        });
+      });
+
+      // 3. Size-aware responsive navbar (inline when all items fit, native popover when narrow)
+      const header = document.getElementById('site-header');
+      const navInner = header ? header.querySelector('.nav-inner') : null;
+      const menu = document.getElementById('site-menu');
+      const menuBtn = header ? header.querySelector('.menu-button') : null;
+      const hasNativePopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+
+      if (header && navInner && menu && menuBtn) {
+        let lastHeaderWidth = 0;
+        let rafPending = false;
+
+        function setFallbackOpen(open) {
+          menu.classList.toggle(':popover-open', open);
+          menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+
+        function updateNavLayout() {
+          const wasWide = header.classList.contains('is-wide');
+          const wasOpen = hasNativePopover ? menu.matches(':popover-open') : menu.classList.contains(':popover-open');
+
+          header.classList.add('is-measuring', 'is-wide');
+          menu.removeAttribute('popover');
+          const fits = navInner.scrollWidth <= navInner.clientWidth + 1;
+
+          if (fits) {
+            header.classList.add('is-wide');
+            menu.classList.remove(':popover-open');
+          } else {
+            header.classList.remove('is-wide');
+            menu.setAttribute('popover', 'auto');
+            if (wasOpen) {
+              if (hasNativePopover) {
+                try { menu.showPopover(); } catch { /* ignore */ }
+              } else {
+                setFallbackOpen(true);
+              }
+            }
+          }
+
+          if (!rafPending) {
+            rafPending = true;
+            requestAnimationFrame(() => {
+              header.classList.remove('is-measuring');
+              rafPending = false;
+            });
+          }
+
+          lastHeaderWidth = header.clientWidth;
+          return wasWide !== fits;
+        }
+
+        updateNavLayout();
+
+        if (typeof ResizeObserver !== 'undefined') {
+          const ro = new ResizeObserver(() => {
+            const width = header.clientWidth;
+            const isWide = header.classList.contains('is-wide');
+            if (isWide || width > lastHeaderWidth) {
+              updateNavLayout();
+            }
+          });
+          ro.observe(header);
+          ro.observe(menu);
+        }
+
+        menu.querySelectorAll('a[href^="#"]').forEach((link) => {
+          link.addEventListener('click', () => {
+            if (!header.classList.contains('is-wide')) {
+              if (hasNativePopover && menu.matches(':popover-open')) {
+                try { menu.hidePopover(); } catch { /* ignore */ }
+              } else if (!hasNativePopover) {
+                setFallbackOpen(false);
+              }
+            }
+          });
+        });
+
+        // Tiny fallback only for browsers without native Popover API
+        if (!hasNativePopover) {
+          menuBtn.setAttribute('aria-expanded', 'false');
+          menuBtn.addEventListener('click', () => {
+            if (header.classList.contains('is-wide')) return;
+            setFallbackOpen(!menu.classList.contains(':popover-open'));
+          });
+          document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && menu.classList.contains(':popover-open')) {
+              setFallbackOpen(false);
+              menuBtn.focus();
+            }
+          });
+          document.addEventListener('click', (e) => {
+            if (!header.classList.contains('is-wide') &&
+                menu.classList.contains(':popover-open') &&
+                !menu.contains(e.target) &&
+                !menuBtn.contains(e.target)) {
+              setFallbackOpen(false);
+            }
+          });
+        }
+
+        // 4. Scrollspy active-section tracking
+        const navLinks = Array.from(menu.querySelectorAll('a[href^="#"]'));
+        const navTargets = navLinks
+          .map((link) => document.querySelector(link.getAttribute('href')))
+          .filter(Boolean);
+
+        if (CSS.supports('scroll-target-group: auto')) {
+          const syncAriaCurrent = () => {
+            const currentLink = menu.querySelector('a:target-current');
+            navLinks.forEach((link) => {
+              link.setAttribute('aria-current', link === currentLink ? 'true' : 'false');
+            });
+          };
+          syncAriaCurrent();
+          document.addEventListener('scrollend', syncAriaCurrent, { passive: true });
+        } else if (navTargets.length && typeof IntersectionObserver !== 'undefined') {
+          const spy = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+              if (!entry.isIntersecting) return;
+              const id = entry.target.getAttribute('id');
+              navLinks.forEach((link) => {
+                const active = link.getAttribute('href') === `#${id}`;
+                link.classList.toggle('target-current', active);
+                link.setAttribute('aria-current', active ? 'true' : 'false');
+              });
+            });
+          }, { rootMargin: '-45% 0px -45% 0px', threshold: 0 });
+          navTargets.forEach((el) => spy.observe(el));
+        }
+      }
+
+      // 5. Parallax logo, circular 120° badge orbit & ambient watermark fallback for browsers without CSS Scroll-Driven Animations
+      const prefersReducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const supportsScrollTimeline = CSS.supports('(animation-timeline: scroll()) and (animation-range: entry)');
+      if (!supportsScrollTimeline && !prefersReducedMotion) {
+        const stage = document.getElementById('crest-stage');
+        const layers = stage ? Array.from(stage.querySelectorAll('[data-parallax-layer]')) : [];
+        const orbit = stage ? stage.querySelector('[data-orbit]') : null;
+        const orbitChips = orbit ? Array.from(orbit.querySelectorAll('.crest-chip')) : [];
+        const watermark = document.querySelector('.zen-watermark');
+        let tickPending = false;
+        let stageVisible = true;
+
+        function applyParallax() {
+          tickPending = false;
+          const vh = window.innerHeight || 1;
+          const p = Math.max(0, Math.min(1, window.scrollY / 900));
+          if (stage && stageVisible && layers.length) {
+            layers.forEach((el) => {
+              const pyFrom = Number(el.dataset.pyFrom || 0);
+              const pyTo = Number(el.dataset.pyTo || 0);
+              const rotFrom = Number(el.dataset.rotFrom || 0);
+              const rotTo = Number(el.dataset.rotTo || 0);
+              const scaleFrom = Number(el.dataset.scaleFrom || 1);
+              const scaleTo = Number(el.dataset.scaleTo || 1);
+              const py = pyFrom + (pyTo - pyFrom) * p;
+              const rot = rotFrom + (rotTo - rotFrom) * p;
+              const sc = scaleFrom + (scaleTo - scaleFrom) * p;
+              el.style.transform = `translate3d(0, ${py.toFixed(1)}px, 0) rotate(${rot.toFixed(1)}deg) scale(${sc.toFixed(3)})`;
+            });
+          }
+          if (orbit) {
+            if (window.innerWidth > 580) {
+              const orbitDeg = (120 * p).toFixed(2);
+              const counterDeg = (-120 * p).toFixed(2);
+              orbit.style.transform = `rotate(${orbitDeg}deg)`;
+              orbitChips.forEach((chip) => {
+                chip.style.transform = `rotate(${counterDeg}deg)`;
+              });
+            } else {
+              orbit.style.transform = '';
+              orbitChips.forEach((chip) => { chip.style.transform = ''; });
+            }
+          }
+          if (watermark) {
+            const maxScroll = Math.max(1, document.documentElement.scrollHeight - vh);
+            const sp = Math.max(0, Math.min(1, window.scrollY / maxScroll));
+            const wy = (10 - 28 * sp).toFixed(2);
+            const wr = (-15 + 110 * sp).toFixed(2);
+            watermark.style.transform = `translate3d(0, ${wy}vh, 0) rotate(${wr}deg)`;
+          }
+        }
+
+        function onScroll() {
+          if (!tickPending) {
+            tickPending = true;
+            requestAnimationFrame(applyParallax);
+          }
+        }
+
+        if (stage && typeof IntersectionObserver !== 'undefined') {
+          const stageObserver = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => { stageVisible = entry.isIntersecting; });
+          }, { threshold: 0 });
+          stageObserver.observe(stage);
+        }
+
+        window.addEventListener('scroll', onScroll, { passive: true });
+        applyParallax();
+      }
+    })();
+  </script>
+</body>
+</html>
