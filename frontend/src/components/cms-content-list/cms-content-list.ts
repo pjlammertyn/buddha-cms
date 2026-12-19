@@ -63,8 +63,10 @@ function messagesForLang(lang: string): UIMessages {
   };
 }
 
+class LightReactiveElement extends ReactiveElement {}
+
 @customElement('cms-content-list')
-export class CmsContentList extends SignalWatcher(ReactiveElement) {
+export class CmsContentList extends SignalWatcher(LightReactiveElement) {
   protected override createRenderRoot() {
     return this;
   }

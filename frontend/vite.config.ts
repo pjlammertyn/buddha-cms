@@ -5,7 +5,7 @@ import path from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 const COMPRESSIBLE_EXTS = new Set(['.js', '.css', '.wasm', '.svg', '.html', '.json']);
-const IMPORT_SPECIFIER_RE = /(from\s*['"]|import\s*\(\s*['"]|import\s*['"])\.\/([^'"/]+\.js)(['"])/g;
+const IMPORT_SPECIFIER_RE = /(from\s*|import\s*\(\s*|import\s*)(['"`])\.\/([^'"`/]+\.js)\2/g;
 
 async function applyStableImportMap(outDir: string, base: string): Promise<void> {
   const targetDir = path.resolve(outDir);
@@ -26,6 +26,7 @@ async function applyStableImportMap(outDir: string, base: string): Promise<void>
   // such as altcha's sha-*.js untouched at the URL referenced by new Worker(...)).
   const jsNameSet = new Set<string>();
   for (const entry of Object.values(manifest)) {
+    if (entry.isWorker || entry.isWorkerEntry) continue;
     if (entry.file && entry.file.startsWith('assets/') && entry.file.endsWith('.js')) {
       jsNameSet.add(path.posix.basename(entry.file));
     }
@@ -64,9 +65,9 @@ async function applyStableImportMap(outDir: string, base: string): Promise<void>
     const source = await fs.readFile(oldPath, 'utf8');
     const rewritten = source.replace(
       IMPORT_SPECIFIER_RE,
-      (full, prefix: string, depBase: string, suffix: string) => {
+      (full, prefix: string, _quote: string, depBase: string) => {
         const spec = oldBaseToSpec.get(depBase);
-        return spec ? `${prefix}${spec}${suffix}` : full;
+        return spec ? `${prefix}"${spec}"` : full;
       },
     );
     const logical = oldBaseToLogical.get(oldBase)!;
@@ -206,13 +207,16 @@ export default defineConfig({
     },
   },
   plugins: [resolveSiteComponentDeps(), stableImportMapAndPrecompress()],
-  esbuild: {
-    tsconfigRaw: {
-      compilerOptions: {
-        target: 'ES2022',
-        experimentalDecorators: true,
-        useDefineForClassFields: false,
-      },
+  oxc: {
+    target: 'es2022',
+    decorator: {
+      legacy: true,
+    },
+    assumptions: {
+      setPublicClassFields: true,
+    },
+    typescript: {
+      removeClassFieldsWithoutInitializer: true,
     },
   },
   build: {
