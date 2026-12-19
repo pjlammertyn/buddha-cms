@@ -110,7 +110,7 @@ docker run --rm \
   -v "$PWD/dist:/app/dist" \
   ghcr.io/pjlammertyn/buddha-cms/prerender:latest \
   -task=all -site /app/site -frontend /app/frontend/dist -out /app/dist \
-  -site-url "https://www.example.com" \
+  -base-url "https://www.example.com" \
   -pagefind -rag
 ```
 
