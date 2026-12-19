@@ -848,14 +848,13 @@ func New(templatesDir string, adminTemplatesDir ...string) (*Renderer, error) {
 // templates_admin/, src/components/, and dist/) even when templatesDir points to a
 // standalone site repository mounted outside the engine repo root.
 func resolveFrontendRoot(repoRoot string) string {
-	hasFrontendAssets := func(dir string) bool {
+	hasEngineFrontend := func(dir string) bool {
 		if strings.TrimSpace(dir) == "" {
 			return false
 		}
 		for _, marker := range []string{
-			filepath.Join(dir, "templates_admin", "layout.html"),
 			filepath.Join(dir, "src", "components"),
-			filepath.Join(dir, "dist", ".vite", "manifest.json"),
+			filepath.Join(dir, "templates_admin", "layout.html"),
 		} {
 			if _, err := os.Stat(marker); err == nil {
 				return true
@@ -863,10 +862,15 @@ func resolveFrontendRoot(repoRoot string) string {
 		}
 		return false
 	}
-
-	candidates := []string{
-		filepath.Join(repoRoot, "frontend"),
+	hasDistManifest := func(dir string) bool {
+		if strings.TrimSpace(dir) == "" {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(dir, "dist", ".vite", "manifest.json"))
+		return err == nil
 	}
+
+	var candidates []string
 	if envDir := strings.TrimSpace(os.Getenv("FRONTEND_DIR")); envDir != "" {
 		cleanEnv := filepath.Clean(envDir)
 		candidates = append(candidates, cleanEnv)
@@ -874,6 +878,7 @@ func resolveFrontendRoot(repoRoot string) string {
 			candidates = append(candidates, filepath.Dir(cleanEnv))
 		}
 	}
+	candidates = append(candidates, filepath.Join(repoRoot, "frontend"))
 	if cwd, err := os.Getwd(); err == nil {
 		cur := cwd
 		for i := 0; i < 4; i++ {
@@ -889,7 +894,12 @@ func resolveFrontendRoot(repoRoot string) string {
 		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "frontend"))
 	}
 	for _, cand := range candidates {
-		if hasFrontendAssets(cand) {
+		if hasEngineFrontend(cand) {
+			return cand
+		}
+	}
+	for _, cand := range candidates {
+		if hasDistManifest(cand) {
 			return cand
 		}
 	}

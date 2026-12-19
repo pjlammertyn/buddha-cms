@@ -179,18 +179,103 @@ function stableImportMapAndPrecompress(): Plugin {
   };
 }
 
+const repoRoot = path.resolve(process.cwd(), '..');
+const rawSiteDir = (process.env.SITE_DIR || '').trim() || './site';
+const resolvedSiteDir = path.isAbsolute(rawSiteDir)
+  ? path.resolve(rawSiteDir)
+  : path.resolve(repoRoot, rawSiteDir);
+const normSiteDir = resolvedSiteDir.replace(/\\/g, '/').replace(/\/+$/, '');
+const normSiteDirLower = normSiteDir.toLowerCase();
+
+async function discoverSiteTSModules(
+  baseDir: string,
+  subDir: 'components' | 'widgets',
+): Promise<Array<{ key: string; absPath: string }>> {
+  const targetDir = path.join(baseDir, subDir);
+  let entries;
+  try {
+    entries = await fs.readdir(targetDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const results: Array<{ key: string; absPath: string }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const compDir = path.join(targetDir, entry.name);
+    let files;
+    try {
+      files = await fs.readdir(compDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      if (!file.isFile()) continue;
+      if (!file.name.endsWith('.ts') || file.name.endsWith('.d.ts') || file.name.endsWith('.test.ts')) {
+        continue;
+      }
+      results.push({
+        key: `/${subDir}/${entry.name}/${file.name}`,
+        absPath: path.join(compDir, file.name).replace(/\\/g, '/'),
+      });
+    }
+  }
+  results.sort((a, b) => a.key.localeCompare(b.key));
+  return results;
+}
+
+function siteWidgetsVirtualModule(): Plugin {
+  const VIRTUAL_ID = 'virtual:site-widgets';
+  const RESOLVED_VIRTUAL_ID = '\0virtual:site-widgets';
+  return {
+    name: 'site-widgets-virtual-module',
+    resolveId(id) {
+      if (id === VIRTUAL_ID) return RESOLVED_VIRTUAL_ID;
+      return null;
+    },
+    async load(id) {
+      if (id !== RESOLVED_VIRTUAL_ID) return null;
+      for (const subDir of ['components', 'widgets'] as const) {
+        const dirPath = path.join(resolvedSiteDir, subDir);
+        try {
+          await fs.stat(dirPath);
+          this.addWatchFile(dirPath);
+        } catch {
+          // Optional directory may not exist
+        }
+      }
+      const components = await discoverSiteTSModules(resolvedSiteDir, 'components');
+      const widgets = await discoverSiteTSModules(resolvedSiteDir, 'widgets');
+      for (const mod of [...components, ...widgets]) {
+        this.addWatchFile(mod.absPath);
+      }
+      const toMapLiteral = (items: Array<{ key: string; absPath: string }>) =>
+        items
+          .map((item) => `  ${JSON.stringify(item.key)}: () => import(${JSON.stringify(item.absPath)}),`)
+          .join('\n');
+      return [
+        `export const siteComponentModules = {\n${toMapLiteral(components)}\n};`,
+        `export const siteWidgetModules = {\n${toMapLiteral(widgets)}\n};`,
+      ].join('\n\n');
+    },
+  };
+}
+
 function resolveSiteComponentDeps(): Plugin {
   const frontendEntry = path.resolve(process.cwd(), 'src', 'main.ts');
   return {
     name: 'resolve-site-component-deps',
     async resolveId(source, importer, options) {
       const normImporter = importer ? importer.replace(/\\/g, '/') : '';
+      const normImporterLower = normImporter.toLowerCase();
       if (
         normImporter &&
         !source.startsWith('.') &&
         !source.startsWith('/') &&
         !path.isAbsolute(source) &&
-        (normImporter.includes('/site/components/') || normImporter.includes('/site/widgets/'))
+        (normImporterLower.startsWith(`${normSiteDirLower}/components/`) ||
+          normImporterLower.startsWith(`${normSiteDirLower}/widgets/`) ||
+          normImporterLower.includes('/site/components/') ||
+          normImporterLower.includes('/site/widgets/'))
       ) {
         return this.resolve(source, frontendEntry, { ...options, skipSelf: true });
       }
@@ -203,10 +288,10 @@ export default defineConfig({
   base: '/static/',
   server: {
     fs: {
-      allow: ['..'],
+      allow: ['..', resolvedSiteDir],
     },
   },
-  plugins: [resolveSiteComponentDeps(), stableImportMapAndPrecompress()],
+  plugins: [siteWidgetsVirtualModule(), resolveSiteComponentDeps(), stableImportMapAndPrecompress()],
   oxc: {
     target: 'es2022',
     decorator: {

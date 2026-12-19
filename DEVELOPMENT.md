@@ -98,6 +98,29 @@ Splitting `MEDIA_STORAGE` per environment gives a clean, stateless workflow on y
 
 > **Performance note for large `media_lib/` libraries:** Using `MEDIA_STORAGE=git` on `draft` works very well for small-to-medium media libraries, but **Git is not optimized for very large binary stores**. If `media_lib/` grows to hundreds of megabytes or gigabytes (e.g. many high-res images, large PDFs, or videos), Git repository size, clone/fetch times, CI checkout duration, and Git API latency will increase over time because Git retains historical binary blobs in `.git/objects`. Once media volume becomes large, switch `draft` directly to `MEDIA_STORAGE=s3` or `MEDIA_STORAGE=sftp` (writing to a draft prefix/bucket or directly to CDN storage) so Git tracks only the lightweight `content/media.yaml` manifest.
 
+### Testing an External Site Locally (`.env.dev` + VS Code)
+
+To run and debug a separate site repository outside `./site` (for example `../my-other-site`):
+
+1. Ensure `APP_ENV=dev` in `.env` (or run **`Tasks: Run Task` -> `Varlock: Switch APP_ENV`**).
+2. Set the site paths and local form-results allowlist in `.env.dev`:
+   ```dotenv
+   SITE_DIR=../my-other-site
+   FORMS_DIR=../my-other-site/forms
+   FORM_DB_PATH=../my-other-site/data/forms.db
+   GIT_PROVIDER=
+   FORM_RESULTS_ALLOWED_IPS=127.0.0.1/32,::1/128
+   ```
+   - **`SITE_DIR`** is read automatically by `cmd/cms`, `cmd/prerender`, and Vite (**`Build Frontend (Vite)`** / **`Watch Frontend (Vite)`** run via `varlock run`), so custom Light DOM Lit `.ts` widgets in `<SITE_DIR>/widgets/*/*.ts` and `<SITE_DIR>/components/*/*.ts` are bundled automatically.
+   - **`GIT_PROVIDER=`** (empty) keeps `cmd/cms` in local filesystem dev mode reading and writing `<SITE_DIR>` directly on disk.
+   - **`FORM_RESULTS_ALLOWED_IPS=127.0.0.1/32,::1/128`** (along with `FORM_RESULTS_SECRET` and `SITE_API_URL=http://127.0.0.1:8081`) lets local Draft `cmd/cms` query `/api/form-results*` on local `cmd/api` (that endpoint fails closed when either the IP allowlist or secret is empty).
+   - `MEDIA_LOCAL_DIR` defaults automatically to `<SITE_DIR>/media_lib` when left empty.
+3. For a quick one-off CLI override without editing `.env.dev`:
+   ```sh
+   SITE_DIR=../my-other-site npm --prefix frontend run build
+   SITE_DIR=../my-other-site varlock run -- go run ./cmd/cms -dev
+   ```
+
 ---
 
 ## 2. Build or Watch the Frontend (`frontend/`)

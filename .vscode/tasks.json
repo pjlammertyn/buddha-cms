@@ -151,9 +151,12 @@
     {
       "label": "Build Frontend (Vite)",
       "type": "shell",
-      "command": "npm run build",
+      "command": "varlock run -- npm --prefix frontend run build",
+      "windows": {
+        "command": "varlock run '--' npm --prefix frontend run build"
+      },
       "options": {
-        "cwd": "${workspaceFolder}/frontend"
+        "cwd": "${workspaceFolder}"
       },
       "group": {
         "kind": "build",
@@ -164,12 +167,12 @@
     {
       "label": "Watch Frontend (Vite)",
       "type": "shell",
-      "command": "while true; do ./node_modules/.bin/vite build --watch; echo '[vite-watch] exited — restarting in 2s...'; sleep 2; done",
+      "command": "while true; do varlock run -- npm --prefix frontend run watch; echo '[vite-watch] exited — restarting in 2s...'; sleep 2; done",
       "windows": {
-        "command": "powershell -NoProfile -Command \"for (;1;) { Write-Host '[vite-watch] starting vite build --watch...' -ForegroundColor Cyan; .\\node_modules\\.bin\\vite.cmd build --watch; Write-Host '[vite-watch] exited - restarting in 2s...' -ForegroundColor Yellow; Start-Sleep -Seconds 2 }\""
+        "command": "powershell -NoProfile -Command \"for (;1;) { Write-Host '[vite-watch] starting vite build --watch...' -ForegroundColor Cyan; varlock run '--' npm --prefix frontend run watch; Write-Host '[vite-watch] exited - restarting in 2s...' -ForegroundColor Yellow; Start-Sleep -Seconds 2 }\""
       },
       "options": {
-        "cwd": "${workspaceFolder}/frontend"
+        "cwd": "${workspaceFolder}"
       },
       "presentation": {
         "reveal": "always",

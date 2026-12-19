@@ -103,7 +103,6 @@
       "preLaunchTask": "Prepare Prerender Debug (Varlock + Vite)",
       "args": [
         "-task", "html",
-        "-site", "./site",
         "-frontend", "./frontend/dist",
         "-out", "./dist"
       ]
@@ -121,7 +120,6 @@
       "preLaunchTask": "Varlock: Delve DAP (Prerender :2348)",
       "args": [
         "-task", "pagefind",
-        "-site", "./site",
         "-out", "./dist"
       ]
     },
@@ -138,7 +136,6 @@
       "preLaunchTask": "Varlock: Delve DAP (Prerender :2348)",
       "args": [
         "-task", "rag",
-        "-site", "./site",
         "-out", "./dist"
       ]
     },
