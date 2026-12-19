@@ -439,8 +439,8 @@ func TestFormChangesTriggerFullRebuildAndPrerenderContactPage(t *testing.T) {
 		t.Fatal("expected FullRebuild=true when site/forms/contact.yaml changes")
 	}
 
-	siteRoot := filepath.Join("..", "..", "site")
-	frontendDist := filepath.Join("..", "..", "frontend", "dist")
+	siteRoot := filepath.Join("..", "..", "starters", "company")
+	frontendDist := t.TempDir()
 	if err := runTask(
 		"html",
 		filepath.Join(siteRoot, "content"),

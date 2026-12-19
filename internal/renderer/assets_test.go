@@ -65,7 +65,7 @@ func TestAssetManifestAndIslandPreloads(t *testing.T) {
 		t.Fatalf("SetAssetManifest failed: %v", err)
 	}
 
-	schemas, err := content.LoadSchemas(filepath.Join("..", "..", "site", "schemas"))
+	schemas, err := content.LoadSchemas(filepath.Join("..", "..", "testdata", "site", "schemas"))
 	if err != nil {
 		t.Fatalf("LoadSchemas failed: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestAssetManifestImportMapScoping(t *testing.T) {
 	if err := r.SetAssetManifest(tmpDir); err != nil {
 		t.Fatalf("SetAssetManifest failed: %v", err)
 	}
-	schemas, err := content.LoadSchemas(filepath.Join("..", "..", "site", "schemas"))
+	schemas, err := content.LoadSchemas(filepath.Join("..", "..", "testdata", "site", "schemas"))
 	if err != nil {
 		t.Fatalf("LoadSchemas failed: %v", err)
 	}

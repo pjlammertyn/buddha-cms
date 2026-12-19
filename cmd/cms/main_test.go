@@ -23,16 +23,7 @@ import (
 
 func newTestCMSServer(t *testing.T) *cmsServer {
 	t.Helper()
-	store, err := gitstore.NewMemoryProvider(
-		filepath.Join("..", "..", "site", "content"),
-		filepath.Join("..", "..", "site", "schemas"),
-	)
-	if err != nil {
-		t.Fatalf("NewMemoryProvider failed: %v", err)
-	}
-	// Note: NewMemoryProvider keys are relative to cwd; normalize by seeding from repo root if run from cmd/cms.
-	// Let's seed explicitly in-memory so test is independent of working directory.
-	_ = store
+	// Seed explicitly in-memory so the test is independent of working directory and ./site.
 	mem, _ := gitstore.NewMemoryProvider()
 	ctx := t.Context()
 	_ = mem.SaveFile(ctx, "live", "schemas/specialism.yaml", []byte("name: specialism\nlabel: Specialism\nfolder: content/specialisms\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed")

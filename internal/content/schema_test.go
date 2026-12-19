@@ -8,8 +8,8 @@ import (
 func TestLoadComponents(t *testing.T) {
 	comps, err := LoadComponentsFromDirs(
 		filepath.Join("..", "..", "frontend", "src", "components"),
-		filepath.Join("..", "..", "site", "components"),
-		filepath.Join("..", "..", "site", "widgets"),
+		filepath.Join("..", "..", "testdata", "site", "components"),
+		filepath.Join("..", "..", "testdata", "site", "widgets"),
 	)
 	if err != nil {
 		t.Fatalf("LoadComponentsFromDirs failed: %v", err)
@@ -77,7 +77,7 @@ func TestLoadComponents(t *testing.T) {
 }
 
 func TestSchemaAllowedComponents(t *testing.T) {
-	schemas, err := LoadSchemas(filepath.Join("..", "..", "site", "schemas"))
+	schemas, err := LoadSchemas(filepath.Join("..", "..", "testdata", "site", "schemas"))
 	if err != nil {
 		t.Fatalf("LoadSchemas failed: %v", err)
 	}
@@ -114,8 +114,8 @@ func TestSiteSchemasAndComponentsHaveAllThreeLanguages(t *testing.T) {
 
 	comps, err := LoadComponentsFromDirs(
 		filepath.Join("..", "..", "frontend", "src", "components"),
-		filepath.Join("..", "..", "site", "components"),
-		filepath.Join("..", "..", "site", "widgets"),
+		filepath.Join("..", "..", "testdata", "site", "components"),
+		filepath.Join("..", "..", "testdata", "site", "widgets"),
 	)
 	if err != nil {
 		t.Fatalf("LoadComponentsFromDirs failed: %v", err)
@@ -208,7 +208,7 @@ func TestSiteSchemasAndComponentsHaveAllThreeLanguages(t *testing.T) {
 		}
 	}
 
-	schemas, err := LoadSchemas(filepath.Join("..", "..", "site", "schemas"))
+	schemas, err := LoadSchemas(filepath.Join("..", "..", "testdata", "site", "schemas"))
 	if err != nil {
 		t.Fatalf("LoadSchemas failed: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestBuiltInSettingsSchemaEmbedded(t *testing.T) {
 		t.Fatalf("unexpected built-in settings schema: name=%q singleton=%v file=%q", sc.Name, sc.IsSingleton(), sc.SingletonFile())
 	}
 
-	schemas, err := LoadSchemas(filepath.Join("..", "..", "site", "schemas"))
+	schemas, err := LoadSchemas(filepath.Join("..", "..", "testdata", "site", "schemas"))
 	if err != nil {
 		t.Fatalf("LoadSchemas failed: %v", err)
 	}

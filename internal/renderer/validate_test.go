@@ -55,7 +55,7 @@ func TestValidateCSS(t *testing.T) {
 
 func TestValidateTemplateSchemaFields(t *testing.T) {
 	tmplDir := filepath.Join("..", "..", "testdata", "site", "templates")
-	schemasDir := filepath.Join("..", "..", "site", "schemas")
+	schemasDir := filepath.Join("..", "..", "testdata", "site", "schemas")
 
 	r, err := New(tmplDir)
 	if err != nil {
