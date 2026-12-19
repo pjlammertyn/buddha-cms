@@ -108,6 +108,7 @@ type Renderer struct {
 	componentStyles          []string
 	componentStyleFiles      map[string]string
 	componentCSSURLs         map[string]string
+	componentInlineCSS       map[string]string
 	aiBotDisabled            bool
 	clientRouterEnabled      bool
 
@@ -1538,11 +1539,20 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 	// Dynamically include per-component stylesheets from styles/components/<name>.css
 	// ONLY when that component tag or class appears in the rendered page body.
 	// On pure static pages, cms-lightbox CSS is lazy-loaded on image click alongside cms-lightbox.js.
+	// Small component stylesheets registered via SetComponentInlineCSS are inlined into <style data-scoped>
+	// on Live renders to eliminate extra render-blocking requests while keeping router.ts swaps working.
+	var inlineCompCSS []string
 	for _, compName := range r.componentStyles {
 		if compName == "cms-lightbox" && lazySearchScript != "" {
 			continue
 		}
 		if bodyUsesComponentStyle(bodyStr, compName) {
+			if !isDraft && r.componentInlineCSS != nil {
+				if cssText := strings.TrimSpace(r.componentInlineCSS[compName]); cssText != "" {
+					inlineCompCSS = append(inlineCompCSS, sanitizeScopedCSS(cssText))
+					continue
+				}
+			}
 			extraCSS = append(extraCSS, r.componentCSSURL(compName))
 		}
 	}
@@ -1645,6 +1655,9 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 	}
 	if strings.TrimSpace(scopedCSS) != "" {
 		allScoped = append(allScoped, scopedCSS)
+	}
+	if len(inlineCompCSS) > 0 {
+		allScoped = append(allScoped, inlineCompCSS...)
 	}
 	ld.ScopedCSS = template.CSS(sanitizeScopedCSS(strings.Join(allScoped, "\n")))
 

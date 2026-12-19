@@ -311,12 +311,43 @@ func (r *Renderer) SetComponentCSSURLs(urls map[string]string) {
 	}
 }
 
+// SetComponentInlineCSS registers small per-component stylesheets to inline into
+// <style data-scoped> during Live renders instead of emitting render-blocking <link> tags.
+func (r *Renderer) SetComponentInlineCSS(inline map[string]string) {
+	if r == nil {
+		return
+	}
+	r.componentInlineCSS = inline
+	if len(inline) > 0 {
+		seen := make(map[string]bool, len(r.componentStyles))
+		for _, s := range r.componentStyles {
+			seen[s] = true
+		}
+		added := false
+		for k := range inline {
+			if !seen[k] {
+				r.componentStyles = append(r.componentStyles, k)
+				seen[k] = true
+				added = true
+			}
+		}
+		if added {
+			sort.Strings(r.componentStyles)
+		}
+	}
+}
+
 func (r *Renderer) hasComponentStyle(name string) bool {
 	if r == nil {
 		return false
 	}
 	if r.componentCSSURLs != nil {
 		if _, ok := r.componentCSSURLs[name]; ok {
+			return true
+		}
+	}
+	if r.componentInlineCSS != nil {
+		if strings.TrimSpace(r.componentInlineCSS[name]) != "" {
 			return true
 		}
 	}

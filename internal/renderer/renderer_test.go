@@ -818,3 +818,59 @@ func TestSanitizerPreservesImgAltPunctuation(t *testing.T) {
 		t.Fatalf("expected img alt punctuation to be preserved, got: %s", out)
 	}
 }
+
+func TestInlineSmallComponentCSSInLiveAndExternalInDraft(t *testing.T) {
+	r, err := New(filepath.Join("..", "..", "testdata", "site", "templates"))
+	if err != nil {
+		t.Fatalf("New renderer failed: %v", err)
+	}
+	schemas, err := content.LoadSchemas(filepath.Join("..", "..", "testdata", "site", "schemas"))
+	if err != nil {
+		t.Fatalf("LoadSchemas failed: %v", err)
+	}
+	r.SetSchemas(schemas)
+	r.SetComponentCSSURLs(map[string]string{
+		"cms-public-form": "/static/assets/comp-cms-public-form-deadbeef.css",
+	})
+	r.SetComponentInlineCSS(map[string]string{
+		"cms-image": ".cms-image img{border-radius:12px;}",
+	})
+
+	files := map[string][]byte{
+		"content/settings.yaml":    []byte("site_title: Test\nlanguages: [en]\ndefault_language: en\n"),
+		"content/pages/test-en.md": []byte("---\nlang: en\nurl: /test/\ntitle: Test\n---\n\n:::component:image\nurl: \"/static/a.webp\"\nalt: \"A\"\n:::\n\n<cms-public-form form-id=\"contact\"></cms-public-form>\n"),
+	}
+	site, err := content.LoadFromFilesWithSchemas(files, schemas)
+	if err != nil {
+		t.Fatalf("LoadFromFilesWithSchemas failed: %v", err)
+	}
+	page := site.Entities["page"]["test-en"]
+	sc := site.SchemasByName["page"]
+
+	liveOut, err := r.RenderEntity(site, page, sc, false)
+	if err != nil {
+		t.Fatalf("RenderEntity live failed: %v", err)
+	}
+	liveHTML := string(liveOut)
+	if !strings.Contains(liveHTML, `.cms-image img{border-radius:12px;}`) {
+		t.Fatalf("expected small component CSS to be inlined into <style data-scoped> in Live, got:\n%s", liveHTML)
+	}
+	if strings.Contains(liveHTML, `href="/styles/components/cms-image.css"`) || strings.Contains(liveHTML, `comp-cms-image-`) {
+		t.Fatalf("did not expect external link for inlined cms-image CSS in Live, got:\n%s", liveHTML)
+	}
+	if !strings.Contains(liveHTML, `href="/static/assets/comp-cms-public-form-deadbeef.css"`) {
+		t.Fatalf("expected external link for non-inlined cms-public-form CSS in Live, got:\n%s", liveHTML)
+	}
+
+	draftOut, err := r.RenderEntity(site, page, sc, true)
+	if err != nil {
+		t.Fatalf("RenderEntity draft failed: %v", err)
+	}
+	draftHTML := string(draftOut)
+	if !strings.Contains(draftHTML, `href="/styles/components/cms-image.css"`) {
+		t.Fatalf("expected external /styles/components/cms-image.css link in Draft, got:\n%s", draftHTML)
+	}
+	if strings.Contains(draftHTML, `.cms-image img{border-radius:12px;}`) {
+		t.Fatalf("did not expect Live inline CSS in Draft render, got:\n%s", draftHTML)
+	}
+}

@@ -629,10 +629,20 @@ func writeMergedThemeCSS(stylesDir, theme, staticOut string) (string, error) {
 	return "/static/assets/" + filename, nil
 }
 
+// inlineComponentCSSMaxBytes is the maximum raw size of a per-component stylesheet
+// that gets inlined into <style data-scoped> during Live prerender (click-lazy styles
+// such as site-chatbot and cms-lightbox always remain external hashed files).
+const inlineComponentCSSMaxBytes = 4096
+
 // writeComponentCSS discovers component stylesheets in priority order (built-in engine defaults
 // in extraDirs < legacy styles/components/*.css < site/components/*/*.css), content-hashes each,
 // and writes dist/static/assets/comp-<name>-<sha256_8>.css (+ .gz and .br).
 func writeComponentCSS(stylesDir, staticOut string, extraDirs ...string) (map[string]string, error) {
+	urls, _, err := writeComponentCSSWithInline(stylesDir, staticOut, 0, extraDirs...)
+	return urls, err
+}
+
+func writeComponentCSSWithInline(stylesDir, staticOut string, inlineMaxBytes int, extraDirs ...string) (map[string]string, map[string]string, error) {
 	scanDirs := make([]string, 0, len(extraDirs)+2)
 	scanDirs = append(scanDirs, extraDirs...)
 	if strings.TrimSpace(stylesDir) != "" {
@@ -665,16 +675,22 @@ func writeComponentCSS(stylesDir, staticOut string, extraDirs ...string) (map[st
 		}
 	}
 	if len(byName) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	assetsOut := filepath.Join(staticOut, "assets")
 	if err := os.MkdirAll(assetsOut, 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	urls := make(map[string]string, len(byName))
+	inline := make(map[string]string)
 	for name, p := range byName {
 		data, readErr := os.ReadFile(p)
 		if readErr != nil || len(bytes.TrimSpace(data)) == 0 {
+			continue
+		}
+		keepExternal := name == "site-chatbot" || name == "cms-lightbox"
+		if inlineMaxBytes > 0 && !keepExternal && len(data) <= inlineMaxBytes {
+			inline[name] = string(bytes.TrimSpace(data))
 			continue
 		}
 		sum := sha256.Sum256(data)
@@ -682,7 +698,7 @@ func writeComponentCSS(stylesDir, staticOut string, extraDirs ...string) (map[st
 		filename := fmt.Sprintf("comp-%s-%s.css", name, hash8)
 		outPath := filepath.Join(assetsOut, filename)
 		if err := os.WriteFile(outPath, data, 0o644); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if gz, err := compressGzip(data); err == nil {
 			_ = os.WriteFile(outPath+".gz", gz, 0o644)
@@ -692,7 +708,7 @@ func writeComponentCSS(stylesDir, staticOut string, extraDirs ...string) (map[st
 		}
 		urls[name] = "/static/assets/" + filename
 	}
-	return urls, nil
+	return urls, inline, nil
 }
 
 type manifestFileEntry struct {
@@ -941,7 +957,7 @@ func runTask(task, contentDir, schemasDir, templatesDir, stylesDir, mediaDir, st
 			}
 		}
 	}
-	compCSSURLs, err := writeComponentCSS(stylesDir, staticOut, builtinCompDir)
+	compCSSURLs, inlineCompCSS, err := writeComponentCSSWithInline(stylesDir, staticOut, inlineComponentCSSMaxBytes, builtinCompDir)
 	if err != nil {
 		return fmt.Errorf("write component css: %w", err)
 	}
@@ -953,6 +969,9 @@ func runTask(task, contentDir, schemasDir, templatesDir, stylesDir, mediaDir, st
 	)
 	if len(compCSSURLs) > 0 {
 		rend.SetComponentCSSURLs(compCSSURLs)
+	}
+	if len(inlineCompCSS) > 0 {
+		rend.SetComponentInlineCSS(inlineCompCSS)
 	}
 
 	if err := removeDeletedRoutes(outDir, schemas, deleted); err != nil {

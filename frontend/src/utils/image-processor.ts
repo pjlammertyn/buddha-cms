@@ -19,7 +19,7 @@ export interface ProcessedImageResult {
   variants: ProcessedVariant[];
 }
 
-export const RESPONSIVE_WIDTHS = [64, 200, 768, 1000, 1920, 2560];
+export const RESPONSIVE_WIDTHS = [64, 200, 400, 768, 1000, 1920, 2560];
 
 export function slugify(input: string): string {
   const s = input

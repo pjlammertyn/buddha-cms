@@ -30,14 +30,14 @@ func TestProcessImageNoUpscaleAndWebP(t *testing.T) {
 		t.Fatalf("ProcessImage failed: %v", err)
 	}
 
-	if len(res.Asset.Widths) != 4 || res.Asset.Widths[0] != 64 || res.Asset.Widths[1] != 200 || res.Asset.Widths[2] != 768 || res.Asset.Widths[3] != 1000 {
-		t.Fatalf("expected widths [64 200 768 1000] without upscaling, got %v", res.Asset.Widths)
+	if len(res.Asset.Widths) != 5 || res.Asset.Widths[0] != 64 || res.Asset.Widths[1] != 200 || res.Asset.Widths[2] != 400 || res.Asset.Widths[3] != 768 || res.Asset.Widths[4] != 1000 {
+		t.Fatalf("expected widths [64 200 400 768 1000] without upscaling, got %v", res.Asset.Widths)
 	}
 	if !strings.HasPrefix(res.Asset.Base, "/static/media_lib/dr-jan-peeters-") {
 		t.Fatalf("unexpected base path: %s", res.Asset.Base)
 	}
-	if len(res.Files) != 4 {
-		t.Fatalf("expected 4 batch files, got %d", len(res.Files))
+	if len(res.Files) != 5 {
+		t.Fatalf("expected 5 batch files, got %d", len(res.Files))
 	}
 	for _, f := range res.Files {
 		if len(f.Content) < 12 || string(f.Content[:4]) != "RIFF" || string(f.Content[8:12]) != "WEBP" {

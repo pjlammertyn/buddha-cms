@@ -26,8 +26,8 @@ import (
 	"buddha-cms/internal/gitstore"
 )
 
-// ResponsiveWidths defines the target WebP widths (including 200w for avatars/thumbnails and 768w–2560w for responsive hero/content preloads).
-var ResponsiveWidths = []int{64, 200, 768, 1000, 1920, 2560}
+// ResponsiveWidths defines the target WebP widths (including 200w/400w for avatars/cards/mobile and 768w–2560w for responsive hero/content preloads).
+var ResponsiveWidths = []int{64, 200, 400, 768, 1000, 1920, 2560}
 
 const defaultWebPQuality = 82
 
