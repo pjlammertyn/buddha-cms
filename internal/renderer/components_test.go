@@ -460,3 +460,24 @@ body: "Markdown **bold** body."
 		t.Fatalf("expected unsafe onclick attribute to be stripped, got:\n%s", htmlOut)
 	}
 }
+
+func TestResolveFrontendRootSkipsDistOnlySiteFrontend(t *testing.T) {
+	siteRoot := t.TempDir()
+	distManifestDir := filepath.Join(siteRoot, "frontend", "dist", ".vite")
+	if err := os.MkdirAll(distManifestDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distManifestDir, "manifest.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := resolveFrontendRoot(siteRoot)
+	wrong := filepath.Join(siteRoot, "frontend")
+	if filepath.Clean(got) == filepath.Clean(wrong) {
+		t.Fatalf("expected resolveFrontendRoot to skip dist-only %s, got %s", wrong, got)
+	}
+	qaPath := filepath.Join(got, "src", "components", "cms-quick-actions", "cms-quick-actions.html")
+	if _, err := os.Stat(qaPath); err != nil {
+		t.Fatalf("expected resolved frontend root %s to contain %s: %v", got, qaPath, err)
+	}
+}
