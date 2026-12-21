@@ -31,8 +31,9 @@ LABEL org.opencontainers.image.title="Buddha-CMS Prerender & Frontend Builder" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates poppler-utils \
+ && apt-get install -y --no-install-recommends ca-certificates git poppler-utils \
  && rm -rf /var/lib/apt/lists/* \
+ && git config --system --add safe.directory '*' \
  && groupadd --system nonroot && useradd --system --gid nonroot nonroot \
  && mkdir -p /app/dist /app/site \
  && chown -R nonroot:nonroot /app/dist /app/site
