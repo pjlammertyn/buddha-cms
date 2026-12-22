@@ -73,7 +73,9 @@ a:hover {
   text-underline-offset: 3px;
 }
 
-.markdown-body a.btn {
+.markdown-body a.btn,
+.markdown-body a.cms-quick-action-link,
+.markdown-body a.cms-quick-action-link:hover {
   text-decoration: none;
 }
 
@@ -114,13 +116,14 @@ textarea:focus-visible {
 }
 
 .container {
-  width: min(100% - 2rem, 1120px);
+  width: 100%;
+  max-width: 1120px;
   margin-inline: auto;
+  padding-inline: 1.5rem;
 }
 
 .site-main {
   flex: 1 0 auto;
-  width: 100%;
   padding-block: 2rem 3.5rem;
 }
 
@@ -456,6 +459,28 @@ cms-search {
 
 .markdown-body h3 {
   color: var(--primary);
+}
+
+.markdown-body .cms-quick-actions-heading {
+  margin: 0 0 1.25rem;
+  padding-bottom: 0;
+  border-bottom: none;
+  font-size: clamp(1.4rem, 2.2vw, 1.8rem);
+}
+
+.markdown-body .cms-quick-action-link {
+  border-radius: var(--radius-lg);
+}
+
+.markdown-body .cms-accordion-header h2 {
+  margin: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.markdown-body .cms-accordion-title {
+  margin: 0;
+  color: var(--text);
 }
 
 .markdown-body blockquote {
