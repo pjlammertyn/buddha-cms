@@ -371,7 +371,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		for k, v := range rawFiles {
 			candidate[k] = v
 		}
-		candidate[repoPath] = outBytes
+		putSiteFile(candidate, repoPath, outBytes)
 		if _, err := content.LoadFromFilesWithSchemas(candidate, schemas); err != nil {
 			return mcpTextResult("validation failed: "+err.Error(), true)
 		}

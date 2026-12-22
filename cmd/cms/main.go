@@ -1641,7 +1641,7 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	files[filePath] = rawBytes
+	putSiteFile(files, filePath, rawBytes)
 	if _, err := content.LoadFromFilesWithSchemas(files, schemas); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
@@ -1713,7 +1713,7 @@ func (s *cmsServer) handlePreviewEntity(w http.ResponseWriter, r *http.Request) 
 	for k, v := range files {
 		previewFiles[k] = v
 	}
-	previewFiles[filePath] = rawBytes
+	putSiteFile(previewFiles, filePath, rawBytes)
 
 	previewSite, err := content.LoadFromFilesWithSchemas(previewFiles, schemas)
 	if err != nil {

@@ -88,6 +88,56 @@ func cloneFilesMap(src map[string][]byte) map[string][]byte {
 	return out
 }
 
+func cleanSiteFileKey(repoPath string) string {
+	clean := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(strings.TrimSpace(repoPath), "\\", "/")), "/")
+	if clean == "." {
+		return ""
+	}
+	return clean
+}
+
+func siteFileKeyAlias(clean string) string {
+	if clean == "" {
+		return ""
+	}
+	if strings.HasPrefix(clean, "site/") {
+		return strings.TrimPrefix(clean, "site/")
+	}
+	return "site/" + clean
+}
+
+// putSiteFile stores data under repoPath and removes any site/-prefixed or unprefixed
+// alias key so SitePrefixProvider paths ("site/content/...") and schema paths ("content/...")
+// never coexist as duplicate entries in the same file map.
+func putSiteFile(files map[string][]byte, repoPath string, data []byte) {
+	if files == nil {
+		return
+	}
+	clean := cleanSiteFileKey(repoPath)
+	if clean == "" {
+		return
+	}
+	if alias := siteFileKeyAlias(clean); alias != "" {
+		delete(files, alias)
+	}
+	files[clean] = data
+}
+
+// removeSiteFile removes repoPath and its site/-prefixed or unprefixed alias from files.
+func removeSiteFile(files map[string][]byte, repoPath string) {
+	if files == nil {
+		return
+	}
+	clean := cleanSiteFileKey(repoPath)
+	if clean == "" {
+		return
+	}
+	delete(files, clean)
+	if alias := siteFileKeyAlias(clean); alias != "" {
+		delete(files, alias)
+	}
+}
+
 func parseSchemasFromMap(schemaFiles map[string][]byte) ([]*content.Schema, error) {
 	paths := make([]string, 0, len(schemaFiles))
 	for p := range schemaFiles {
@@ -315,7 +365,7 @@ func (s *cmsServer) patchDraftCacheFile(repoPath string, data []byte) {
 	if !isRemoteGitStore(s.store) {
 		return
 	}
-	clean := strings.TrimPrefix(path.Clean("/"+repoPath), "/")
+	clean := cleanSiteFileKey(repoPath)
 
 	s.draftCacheMu.Lock()
 	defer s.draftCacheMu.Unlock()
@@ -330,7 +380,7 @@ func (s *cmsServer) patchDraftCacheFile(repoPath string, data []byte) {
 			s.draftCacheLoaded = false
 			return
 		}
-		s.draftCacheSchemaFiles[clean] = dataCopy
+		putSiteFile(s.draftCacheSchemaFiles, clean, dataCopy)
 		schemas, err := parseSchemasFromMap(s.draftCacheSchemaFiles)
 		if err != nil {
 			s.draftCacheLoaded = false
@@ -352,7 +402,7 @@ func (s *cmsServer) patchDraftCacheFile(repoPath string, data []byte) {
 			s.draftCacheLoaded = false
 			return
 		}
-		s.draftCacheFiles[clean] = dataCopy
+		putSiteFile(s.draftCacheFiles, clean, dataCopy)
 		site, err := content.LoadFromFilesWithSchemas(s.draftCacheFiles, s.draftCacheSchemas)
 		if err != nil {
 			s.draftCacheLoaded = false
@@ -368,7 +418,7 @@ func (s *cmsServer) deleteDraftCacheFile(repoPath string) {
 	if !isRemoteGitStore(s.store) {
 		return
 	}
-	clean := strings.TrimPrefix(path.Clean("/"+repoPath), "/")
+	clean := cleanSiteFileKey(repoPath)
 
 	s.draftCacheMu.Lock()
 	defer s.draftCacheMu.Unlock()
@@ -378,7 +428,7 @@ func (s *cmsServer) deleteDraftCacheFile(repoPath string) {
 
 	switch {
 	case (path.Dir(clean) == "site/schemas" || path.Dir(clean) == "schemas") && (strings.HasSuffix(clean, ".yaml") || strings.HasSuffix(clean, ".yml")):
-		delete(s.draftCacheSchemaFiles, clean)
+		removeSiteFile(s.draftCacheSchemaFiles, clean)
 		schemas, err := parseSchemasFromMap(s.draftCacheSchemaFiles)
 		if err != nil {
 			s.draftCacheLoaded = false
@@ -396,7 +446,7 @@ func (s *cmsServer) deleteDraftCacheFile(repoPath string) {
 		}
 	case clean == "site/content/settings.yaml" || clean == "content/settings.yaml" ||
 		((strings.HasPrefix(clean, "site/content/") || strings.HasPrefix(clean, "content/")) && strings.HasSuffix(clean, ".md")):
-		delete(s.draftCacheFiles, clean)
+		removeSiteFile(s.draftCacheFiles, clean)
 		site, err := content.LoadFromFilesWithSchemas(s.draftCacheFiles, s.draftCacheSchemas)
 		if err != nil {
 			s.draftCacheLoaded = false

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"buddha-cms/internal/content"
 	"buddha-cms/internal/gitstore"
 )
 
@@ -227,5 +228,71 @@ func TestSyncFromGitIfChangedRespectsHeadSHA(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected external push content 'External Push' after syncFromGitIfChanged")
+	}
+}
+
+func TestSitePrefixProviderSavePreviewDeleteNoDuplicateRoute(t *testing.T) {
+	ctx := context.Background()
+	mem, err := gitstore.NewMemoryProvider()
+	if err != nil {
+		t.Fatalf("NewMemoryProvider: %v", err)
+	}
+	_ = mem.SaveFile(ctx, "draft", "schemas/page.yaml", []byte("name: page\nlabel: Page\nfolder: content/pages\nfields:\n  - name: title\n    label: Title\n    type: text\n  - name: route\n    label: Route\n    type: text\n"), "seed")
+	_ = mem.SaveFile(ctx, "draft", "content/pages/home-nl.md", []byte("---\ntitle: Home\nroute: \"/\"\n---\n\nHello.\n"), "seed")
+	_ = mem.SaveFile(ctx, "draft", "content/pages/about-nl.md", []byte("---\ntitle: About\nroute: \"/about/\"\n---\n\nAbout.\n"), "seed")
+	remote := &countingRemoteProvider{inner: mem, headSHA: "sha-1"}
+	prefixed := gitstore.NewSitePrefixProvider(remote, "")
+
+	srv := &cmsServer{
+		store:       prefixed,
+		draftBranch: "draft",
+	}
+
+	if err := srv.warmDraftCache(ctx); err != nil {
+		t.Fatalf("warmDraftCache: %v", err)
+	}
+	schemas, err := srv.loadDraftSchemas(ctx)
+	if err != nil {
+		t.Fatalf("loadDraftSchemas: %v", err)
+	}
+	_, files, err := srv.loadDraftSite(ctx)
+	if err != nil {
+		t.Fatalf("loadDraftSite: %v", err)
+	}
+	if _, ok := files["site/content/pages/home-nl.md"]; !ok {
+		t.Fatalf("expected SitePrefixProvider key site/content/pages/home-nl.md in draft cache files")
+	}
+
+	// Simulate handleSaveEntity / handlePreviewEntity writing schema-folder path ("content/pages/home-nl.md").
+	updated := []byte("---\ntitle: Home Updated\nroute: \"/\"\n---\n\nUpdated.\n")
+	putSiteFile(files, "content/pages/home-nl.md", updated)
+	if _, ok := files["site/content/pages/home-nl.md"]; ok {
+		t.Fatalf("expected alias key site/content/pages/home-nl.md to be removed by putSiteFile")
+	}
+	if _, err := content.LoadFromFilesWithSchemas(files, schemas); err != nil {
+		t.Fatalf("LoadFromFilesWithSchemas failed after putSiteFile: %v", err)
+	}
+
+	getsBefore := remote.getCalls.Load()
+	srv.patchDraftCacheFile("content/pages/home-nl.md", updated)
+	site, _, err := srv.loadDraftSite(ctx)
+	if err != nil {
+		t.Fatalf("loadDraftSite after patch: %v", err)
+	}
+	ent := site.Entities["page"]["home-nl"]
+	if ent == nil || ent.Title != "Home Updated" {
+		t.Fatalf("expected patched home-nl title 'Home Updated', got %+v", ent)
+	}
+
+	srv.deleteDraftCacheFile("content/pages/about-nl.md")
+	site, _, err = srv.loadDraftSite(ctx)
+	if err != nil {
+		t.Fatalf("loadDraftSite after delete: %v", err)
+	}
+	if site.Entities["page"]["about-nl"] != nil {
+		t.Fatalf("expected about-nl to be deleted from cached SiteData")
+	}
+	if remote.getCalls.Load() != getsBefore {
+		t.Fatalf("expected 0 extra GetFile calls after patch/delete, got %d extra", remote.getCalls.Load()-getsBefore)
 	}
 }
