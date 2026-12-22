@@ -24,6 +24,7 @@ Buddha-CMS is engineered to minimize the production attack surface:
   - Media uploads enforce server-derived MIME sniffing, pixel/megapixel decompression bounds (`<= 20,000` px / `<= 100 MP`), SVG sanitization, and sandboxed `/static/media_lib/` CSP headers (`default-src 'none'; sandbox`, `nosniff`).
   - Document extraction in `internal/rag` bounds ZIP/OOXML entry counts and uncompressed sizes.
   - SFTP transfers require verified host keys (`SFTP_KNOWN_HOSTS` / `SFTP_HOST_KEY`) by default, and `cmd/bot` isolates LLM calls over an internal network with zero host ports plus a deterministic phone/URL answer verifier.
+  - **Immutable Container Digest Pinning (Levels 2–3):** Level 2 and Level 3 deployments must pin all engine and third-party container images to immutable `@sha256:<digest>` hashes (never `:latest`) in Compose files, Podman Quadlets, and CI pipelines to prevent unreviewed supply-chain drift.
 
 ---
 

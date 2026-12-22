@@ -1,11 +1,13 @@
 # Reference Live stack: NO CMS Admin container is deployed in production.
 # Only pre-rendered static content (dist/) + the stateless Site API container (cmd/api)
 # sit behind a reverse proxy (Nginx or HAProxy).
+# For Level 2+ deployments, pin every container image (e.g. nginx, prerender) to an
+# immutable @sha256:<digest> instead of floating tags or :latest.
 # For the full isolated RAG Chat Bot + Ollama hybrid retrieval stack (gemma3:4b + bge-m3)
 # and CrowdSec IPS, see deploy/docker-compose.security.yml or deploy/PODMAN-LIVE.md.
 #
 # Build static output first (from your site repo or ./site submodule):
-#   docker run --rm -v "$PWD/site:/app/site" -v "$PWD/dist:/app/dist" ghcr.io/pjlammertyn/buddha-cms/prerender:latest -site /app/site -out /app/dist -pagefind -rag
+#   docker run --rm -v "$PWD/site:/app/site" -v "$PWD/dist:/app/dist" ghcr.io/pjlammertyn/buddha-cms/prerender@sha256:<digest> -site /app/site -out /app/dist -pagefind -rag
 #   # or locally: go run ./cmd/prerender -site ./site -frontend ./frontend/dist -out ./dist -pagefind -rag
 #
 # Usage:

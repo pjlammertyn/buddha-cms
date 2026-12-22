@@ -1,5 +1,7 @@
 # Reference Draft stack: separate containers for CMS Admin API (cmd/cms),
 # dynamic Site API (cmd/api), and a reverse proxy (Nginx) routing each prefix.
+# For Level 2+ deployments, pin every container image (e.g. nginx) to an immutable
+# @sha256:<digest> instead of floating tags or :latest.
 # For the full Draft stack with the isolated RAG Chat Bot + Ollama hybrid retrieval
 # (gemma3:4b + bge-m3), see deploy/PODMAN-DRAFT.md (or deploy/docker-compose.security.yml for Live).
 #

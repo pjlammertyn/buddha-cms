@@ -10,7 +10,7 @@ On Live, **Nginx already serves the static site** — so it also handles **TLS/S
 - **Nginx (`cms-proxy-live`, `deploy/nginx.live.conf` + `deploy/nginx-security-headers.conf`)** — terminates TLS on `:8443` (firewalld forwards `443 -> 8443`), serves pre-rendered static HTML (`~/www`), precompressed `.br`/`.gz`, and RFC 9842 `.dcz` delta assets, enforces security headers & per-IP rate limits, blocks `/rag/`, and routes:
   - `/api/chat*` -> `127.0.0.1:8082` (`cms-bot-live`)
   - `/api/*` -> `127.0.0.1:8081` (`cms-api-live`)
-- **Stateless Site API (`cms-api-live`)** — distroless Go container (`127.0.0.1:8081`, `64 MB` RAM cap, read-only rootfs), pulled from `ghcr.io/pjlammertyn/buddha-cms/api:latest` (zero CMS code).
+- **Stateless Site API (`cms-api-live`)** — distroless Go container (`127.0.0.1:8081`, `64 MB` RAM cap, read-only rootfs), pulled from `ghcr.io/pjlammertyn/buddha-cms/api@sha256:<digest>` (zero CMS code).
 - **Isolated RAG Chat Bot (`cms-bot-live`, *optional*)** — distroless Go container (`127.0.0.1:8082`, `128 MB` RAM cap) with pure-Go BM25 + optional hybrid retrieval (`int8` quantized embeddings + RRF, automatic BM25 fallback), strict grounding, anti-hallucination phone/price verification, 30-minute response cache, and concurrency semaphore.
 - **Local Low-RAM LLM (`cms-llm-live`, *optional*)** — runs **outside the pod** strictly on the `--internal` `cms-live-ai-internal` network (`5632m` RAM cap for `gemma3:4b` + `bge-m3` on an 8 GB host, or `4 GB` for BM25-only; `2 CPU` cap, zero host ports, zero internet egress).
 - **CrowdSec (`cms-crowdsec-live`, *optional*)** — behavioral intrusion prevention reading Nginx access logs and banning abusive IPs / scrapers / 429 flooders.
@@ -26,10 +26,12 @@ sudo machinectl shell wwwlive@
 
 export REGISTRY="ghcr.io/pjlammertyn/buddha-cms"
 
-# Public GHCR images require no login (see PODMAN.md §4 only for private mirrors):
-podman pull "${REGISTRY}/api:latest"
-podman pull "${REGISTRY}/bot:latest"
-podman pull "${REGISTRY}/prerender:latest"
+# Level 3 requires pinning every image to an immutable @sha256:<digest> (never :latest).
+# Resolve current digests first, e.g.:
+#   podman inspect --format '{{.RepoDigests}}' "${REGISTRY}/api:latest"
+podman pull "${REGISTRY}/api@sha256:<digest>"
+podman pull "${REGISTRY}/bot@sha256:<digest>"
+podman pull "${REGISTRY}/prerender@sha256:<digest>"
 ```
 
 Create persistent directories (`~/www` holds CI-deployed static HTML/assets/pagefind/rag, `~/forms` holds deployed `forms/*.yaml`, `~/api_db` holds SQLite form submissions):
@@ -196,7 +198,7 @@ podman run -d \
   -e OLLAMA_MAX_QUEUE=4 \
   -e OLLAMA_KEEP_ALIVE=-1 \
   -v cms-live-ollama-models:/root/.ollama:Z \
-  docker.io/ollama/ollama:latest
+  docker.io/ollama/ollama@sha256:<digest>
 
 # Temporarily pull the models once (needs internet during pull, or copy from host):
 podman network connect cms-live-edge cms-llm-live
@@ -359,12 +361,11 @@ After=network-online.target
 
 [Container]
 ContainerName=cms-llm-live
-Image=docker.io/ollama/ollama:latest
+Image=docker.io/ollama/ollama@sha256:<digest>
 Network=cms-live-ai-internal.network
 EnvironmentFile=%h/llm.env
 Volume=cms-live-ollama-models.volume:/root/.ollama:Z
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=5632m --memory-swap=6144m --cpus=2.0
 
 [Service]
@@ -383,14 +384,13 @@ After=network-online.target
 
 [Container]
 ContainerName=cms-api-live
-Image=ghcr.io/pjlammertyn/buddha-cms/api:latest
+Image=ghcr.io/pjlammertyn/buddha-cms/api@sha256:<digest>
 Pod=cms-live-pod.pod
 EnvironmentFile=%h/api.env
 Volume=%h/api_db:/data/db:Z,U
 Volume=%h/forms:/site/forms:ro,Z,U
 ReadOnly=true
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=64m --cpus=0.5
 
 [Service]
@@ -408,13 +408,12 @@ After=network-online.target cms-llm-live.service
 
 [Container]
 ContainerName=cms-bot-live
-Image=ghcr.io/pjlammertyn/buddha-cms/bot:latest
+Image=ghcr.io/pjlammertyn/buddha-cms/bot@sha256:<digest>
 Pod=cms-live-pod.pod
 EnvironmentFile=%h/bot.env
 Volume=%h/www/rag:/data/rag:ro,Z
 ReadOnly=true
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=128m --cpus=0.5
 
 [Service]
@@ -432,7 +431,7 @@ After=network-online.target cms-api-live.service
 
 [Container]
 ContainerName=cms-proxy-live
-Image=docker.io/library/nginx:1.27-alpine
+Image=docker.io/library/nginx@sha256:<digest>
 Pod=cms-live-pod.pod
 Volume=%h/nginx.live.conf:/etc/nginx/conf.d/default.conf:ro,Z
 Volume=%h/nginx-security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro,Z
@@ -443,7 +442,6 @@ Tmpfs=/var/cache/nginx:rw,noexec,nosuid
 Tmpfs=/var/run:rw,noexec,nosuid
 ReadOnly=true
 NoNewPrivileges=true
-AutoUpdate=registry
 HealthCmd=wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8443/api/health
 HealthInterval=30s
 PodmanArgs=--memory=128m --cpus=0.5
@@ -463,14 +461,13 @@ After=network-online.target cms-proxy-live.service
 
 [Container]
 ContainerName=cms-crowdsec-live
-Image=docker.io/crowdsecurity/crowdsec:latest
+Image=docker.io/crowdsecurity/crowdsec@sha256:<digest>
 Network=cms-live-edge.network
 Environment=COLLECTIONS="crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/base-http-scenarios"
 Volume=cms-live-nginx-logs.volume:/var/log/nginx:ro,Z
 Volume=cms-live-crowdsec-db.volume:/var/lib/crowdsec/data:Z
 Volume=cms-live-crowdsec-config.volume:/etc/crowdsec:Z
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=256m --cpus=0.5
 
 [Service]
@@ -482,7 +479,7 @@ WantedBy=default.target
 EOF
 ```
 
-### Start Services & Enable Auto-Updates
+### Start Services
 
 ```bash
 # If you previously started cms-llm-live manually to pull models, remove it first:
@@ -490,9 +487,9 @@ podman rm -f cms-llm-live 2>/dev/null || true
 
 systemctl --user daemon-reload
 systemctl --user restart cms-llm-live.service cms-api-live.service cms-bot-live.service cms-proxy-live.service cms-crowdsec-live.service
-
-systemctl --user enable --now podman-auto-update.timer
 ```
+
+> **Upgrading Level 3 Quadlets:** Never use `:latest`. To upgrade a container, pull and verify the new `@sha256:<digest>`, update `Image=` in the corresponding `.container` unit, run `systemctl --user daemon-reload`, and restart that service.
 
 > **Proxy & API Hardening Notes:** `cmd/api` and `cmd/bot` only honor `X-Forwarded-For`, `X-Real-IP`, and `CF-Connecting-IP` when the immediate peer IP belongs to `TRUSTED_PROXIES` (defaulting to loopback + RFC 1918/ULA ranges when unset; use `none` if directly exposed, or add your external load-balancer/Cloudflare CIDRs), selecting the rightmost untrusted hop in `X-Forwarded-For`. Both services also emit strict API security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`), reject non-`application/json` `POST` payloads with `415`, and bound in-memory rate-limit/replay tables.
 

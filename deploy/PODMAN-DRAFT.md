@@ -27,11 +27,13 @@ sudo machinectl shell wwwdraft@
 
 export REGISTRY="ghcr.io/pjlammertyn/buddha-cms"
 
-# Public GHCR images require no login (see PODMAN.md §4 only for private mirrors):
-podman pull "${REGISTRY}/cms:latest"
-podman pull "${REGISTRY}/api:latest"
+# Level 3 requires pinning every image to an immutable @sha256:<digest> (never :latest).
+# Resolve current digests first, e.g.:
+#   podman inspect --format '{{.RepoDigests}}' "${REGISTRY}/cms:latest"
+podman pull "${REGISTRY}/cms@sha256:<digest>"
+podman pull "${REGISTRY}/api@sha256:<digest>"
 # Optional if running the AI chat bot on Draft:
-podman pull "${REGISTRY}/bot:latest"
+podman pull "${REGISTRY}/bot@sha256:<digest>"
 ```
 
 *Or build locally from a checkout of `buddha-cms` (`main`):*
@@ -204,7 +206,7 @@ podman run -d \
   --security-opt=no-new-privileges:true \
   --env-file ~/llm.env \
   -v cms-draft-ollama-models:/root/.ollama:Z \
-  docker.io/ollama/ollama:latest
+  docker.io/ollama/ollama@sha256:<digest>
 
 podman network connect cms-draft-edge cms-llm-draft
 podman exec -it cms-llm-draft ollama pull gemma3:4b
@@ -262,7 +264,7 @@ After=network-online.target
 
 [Container]
 ContainerName=cms-api-draft
-Image=ghcr.io/pjlammertyn/buddha-cms/api:latest
+Image=ghcr.io/pjlammertyn/buddha-cms/api@sha256:<digest>
 Pod=cms-draft-pod.pod
 EnvironmentFile=%h/api.env
 Volume=%h/api_db:/data/db:Z,U
@@ -271,7 +273,6 @@ Volume=%h/api_db:/data/db:Z,U
 # Volume=%h/example.com-root-ca.crt:/etc/ssl/custom-certs/example.com-root-ca.crt:ro,Z
 ReadOnly=true
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=64m --cpus=0.5
 
 [Service]
@@ -289,14 +290,13 @@ After=network-online.target cms-api-draft.service
 
 [Container]
 ContainerName=cms-draft
-Image=ghcr.io/pjlammertyn/buddha-cms/cms:latest
+Image=ghcr.io/pjlammertyn/buddha-cms/cms@sha256:<digest>
 Pod=cms-draft-pod.pod
 EnvironmentFile=%h/cms.env
 # Uncomment for internal corporate Root CA:
 # Environment=SSL_CERT_DIR=/etc/ssl/certs:/etc/ssl/custom-certs
 # Volume=%h/example.com-root-ca.crt:/etc/ssl/custom-certs/example.com-root-ca.crt:ro,Z
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=512m --cpus=1.0
 
 [Service]
@@ -324,11 +324,10 @@ After=network-online.target cms-draft.service cms-api-draft.service
 
 [Container]
 ContainerName=cms-proxy-draft
-Image=docker.io/library/nginx:1.27-alpine
+Image=docker.io/library/nginx@sha256:<digest>
 Pod=cms-draft-pod.pod
 ReadOnly=true
 NoNewPrivileges=true
-AutoUpdate=registry
 Tmpfs=/var/cache/nginx:rw,noexec,nosuid
 Tmpfs=/var/run:rw,noexec,nosuid
 Volume=%h/nginx.draft.conf:/etc/nginx/conf.d/default.conf:ro,Z
@@ -359,7 +358,7 @@ podman unshare chown 99 ~/certs/site.crt.key
 podman run --rm \
   -v ~/haproxy.draft.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,Z \
   -v ~/certs/:/usr/local/etc/haproxy/certs/:ro,Z \
-  docker.io/library/haproxy:alpine -c -f /usr/local/etc/haproxy/haproxy.cfg
+  docker.io/library/haproxy@sha256:<digest> -c -f /usr/local/etc/haproxy/haproxy.cfg
 
 cat <<'EOF' > "$D/cms-proxy-draft.container"
 [Unit]
@@ -368,11 +367,10 @@ After=network-online.target cms-draft.service cms-api-draft.service
 
 [Container]
 ContainerName=cms-proxy-draft
-Image=docker.io/library/haproxy:alpine
+Image=docker.io/library/haproxy@sha256:<digest>
 Pod=cms-draft-pod.pod
 ReadOnly=true
 NoNewPrivileges=true
-AutoUpdate=registry
 Ulimit=nofile=65536:65536
 PidsLimit=512
 Volume=%h/haproxy.draft.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,Z
@@ -401,12 +399,11 @@ After=network-online.target
 
 [Container]
 ContainerName=cms-llm-draft
-Image=docker.io/ollama/ollama:latest
+Image=docker.io/ollama/ollama@sha256:<digest>
 Network=cms-draft-ai-internal.network
 EnvironmentFile=%h/llm.env
 Volume=cms-draft-ollama-models.volume:/root/.ollama:Z
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=5632m --memory-swap=6144m --cpus=2.0
 
 [Service]
@@ -426,13 +423,12 @@ After=network-online.target cms-llm-draft.service
 
 [Container]
 ContainerName=cms-bot-draft
-Image=ghcr.io/pjlammertyn/buddha-cms/bot:latest
+Image=ghcr.io/pjlammertyn/buddha-cms/bot@sha256:<digest>
 Pod=cms-draft-pod.pod
 EnvironmentFile=%h/bot.env
 Volume=%h/rag:/data/rag:ro,Z
 ReadOnly=true
 NoNewPrivileges=true
-AutoUpdate=registry
 PodmanArgs=--memory=128m --cpus=0.5
 
 [Service]
@@ -444,15 +440,13 @@ WantedBy=default.target
 EOF
 ```
 
-### Start Services & Enable Auto-Updates
+### Start Services
 
 ```bash
 systemctl --user daemon-reload
 systemctl --user restart cms-api-draft.service cms-draft.service cms-proxy-draft.service
 # If using the optional AI bot:
 # systemctl --user restart cms-llm-draft.service cms-bot-draft.service
-
-systemctl --user enable --now podman-auto-update.timer
 ```
 
 ---
@@ -511,12 +505,14 @@ curl -kI -H "Host: admin-draft.example.com" https://127.0.0.1:8443/
 
 ## 7. Updating Draft Containers After Engine Releases
 
-Because `cmd/cms` hydrates and syncs `content/`, `schemas/`, `templates/`, `styles/`, `static/`, `forms/`, and `media_lib/` directly from Git, content/template/CSS edits never require a container restart. With `AutoUpdate=registry` + `podman-auto-update.timer` enabled, Podman pulls new images automatically; to update immediately:
+Because `cmd/cms` hydrates and syncs `content/`, `schemas/`, `templates/`, `styles/`, `static/`, `forms/`, and `media_lib/` directly from Git, content/template/CSS edits never require a container restart. Since Level 3 Quadlets pin `Image=` to immutable `@sha256:<digest>` hashes (never `:latest`), upgrade deliberately by inspecting and pulling the new release digest, updating `Image=...@sha256:<new-digest>` in `~/.config/containers/systemd/cms-draft.container` and `cms-api-draft.container`, and reloading systemd:
 
 ```bash
-podman auto-update
-# Or explicitly pull & restart:
-podman pull "${REGISTRY}/cms:latest"
-podman pull "${REGISTRY}/api:latest"
+# 1. Pull the verified release digest
+podman pull "${REGISTRY}/cms@sha256:<new-digest>"
+podman pull "${REGISTRY}/api@sha256:<new-digest>"
+
+# 2. Update Image= in ~/.config/containers/systemd/{cms-draft,cms-api-draft}.container, then:
+systemctl --user daemon-reload
 systemctl --user restart cms-draft.service cms-api-draft.service
 ```

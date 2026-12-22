@@ -27,8 +27,8 @@ Adopt only the pieces you need — every advanced security and AI feature is str
 | Tier | Setup Time | What Runs | Good For |
 | :--- | :---: | :--- | :--- |
 | **Level 1 — Minimal** | ~5 min | Single `cmd/cms` container ([`deploy/docker-compose.minimal.yml`](deploy/docker-compose.minimal.yml) or `demo:latest`) + static build (`cmd/prerender`) | Evaluating, small docs/company sites, local editing. No Forms API, no AI bot, no CrowdSec, no `.dcz`. |
-| **Level 2 — Standard** | ~30 min | `cmd/cms` (`Draft`) + `cmd/api` (YAML forms + SQLite) + Pagefind search + Git `draft -> live` CI/CD | Production team sites needing review approvals, contact/feedback forms, and search. |
-| **Level 3 — Hardened Enterprise** | Rootless Podman only | **No Docker Compose.** Separate on-prem Draft server (Nginx/HAProxy TLS) + public Live VPS (Nginx static + TLS + routing), systemd Quadlets, OIDC PKCE/RBAC, dual-origin isolation, air-gapped RAG bot (`cmd/bot`), CrowdSec & RFC 9842 `.dcz` ([`PODMAN.md`](deploy/PODMAN.md)) | Hospitals, governments, universities, and regulated corporate IT teams. |
+| **Level 2 — Standard** | ~30 min | `cmd/cms` (`Draft`) + `cmd/api` (YAML forms + SQLite) + Pagefind search + Git `draft -> live` CI/CD + digest-pinned images (`@sha256:...`, never `:latest`) | Production team sites needing review approvals, contact/feedback forms, and search. |
+| **Level 3 — Hardened Enterprise** | Rootless Podman only | **No Docker Compose.** Separate on-prem Draft server (Nginx/HAProxy TLS) + public Live VPS (Nginx static + TLS + routing), systemd Quadlets, digest-pinned images (`@sha256:...`, never `:latest`), OIDC PKCE/RBAC, dual-origin isolation, air-gapped RAG bot (`cmd/bot`), CrowdSec & RFC 9842 `.dcz` ([`PODMAN.md`](deploy/PODMAN.md)) | Hospitals, governments, universities, and regulated corporate IT teams. |
 
 ## Ready-to-Use Starter Kits
 

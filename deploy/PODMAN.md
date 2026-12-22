@@ -3,7 +3,7 @@
 This manual suite is the **Level 3 — Hardened Enterprise** deployment path for **Buddha-CMS**. It uses **Rootless Podman + systemd Quadlets exclusively** (**no Docker Compose**) across **two separate Linux servers** so authoring infrastructure and public production never share an OS host, reverse proxy, TLS certificate, or failure domain:
 
 > **Repositories & Images:**
-> - Engine container images: `ghcr.io/pjlammertyn/buddha-cms/{cms,api,bot,prerender}:latest` ([`buddha-cms`](https://github.com/pjlammertyn/buddha-cms))
+> - Engine container images: `ghcr.io/pjlammertyn/buddha-cms/{cms,api,bot,prerender}@sha256:<digest>` ([`buddha-cms`](https://github.com/pjlammertyn/buddha-cms)). **Level 3 production deployments must pin every engine and third-party (`nginx`, `haproxy`, `ollama`, `crowdsec`) image to an immutable SHA-256 digest (`@sha256:<digest>`), never `:latest`.**
 > - Example site content: [`buddha-cms-example`](https://github.com/pjlammertyn/buddha-cms-example) (content at repo root, so `GIT_SITE_PREFIX=` is empty; set `GIT_SITE_PREFIX=site` only for monorepos).
 
 | Server | Recommended Placement | Dedicated User | TLS Offloading & Routing | Manual |
@@ -87,20 +87,17 @@ sudo firewall-cmd --direct --get-all-rules
 
 ---
 
-## 3. Auto-Updates & Logs (`systemd` User Session)
+## 3. Updates & Logs (`systemd` User Session)
+
+**Level 3 pins every Quadlet `Image=` entry to an immutable `@sha256:<digest>` hash (never `:latest`).** Because `podman-auto-update.timer` (`AutoUpdate=registry`) only tracks mutable tags, upgrades in Level 3 are rolled out deliberately: verify the new release digest, update `Image=...@sha256:<new-digest>` in the `.container` file, run `systemctl --user daemon-reload`, and restart the service. *(Only use `AutoUpdate=registry` + `podman-auto-update.timer` if your organization maintains a private, vetted internal mirror with controlled tag promotion.)*
 
 Inside each service user's systemd login shell (`sudo machinectl shell wwwdraft@` or `sudo machinectl shell wwwlive@`):
 
 ```bash
-# Enable Podman's registry auto-update timer (runs daily by default)
-systemctl --user enable --now podman-auto-update.timer
-
 # View systemd & container logs
 journalctl --user -xeu <service-name>.service
 podman logs -f <container-name>
 ```
-
-> **Optional faster polling:** To check for updated images more frequently than daily, override `~/.config/systemd/user/podman-auto-update.timer` with `OnCalendar=hourly` (or `minutely` during testing), then run `systemctl --user daemon-reload && systemctl --user restart podman-auto-update.timer`.
 
 ---
 

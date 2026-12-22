@@ -2607,11 +2607,11 @@ export class BookingWidget extends SignalWatcher(LitElement) {
           </article>
           <article class="legend-card reveal">
             <h3><span class="dot dot-gold"></span> Level 2 — Standard (~30 min)</h3>
-            <p>Add <code class="inline">cmd/api</code> (YAML forms + SQLite), scoped Pagefind search, and Git <code class="inline">draft &rarr; live</code> CI/CD publishing with review approvals.</p>
+            <p>Add <code class="inline">cmd/api</code> (YAML forms + SQLite), scoped Pagefind search, and Git <code class="inline">draft &rarr; live</code> CI/CD publishing with review approvals. Pin all container images to immutable <code class="inline">@sha256:</code> digests (never <code class="inline">:latest</code>).</p>
           </article>
           <article class="legend-card reveal">
             <h3><span class="dot dot-purple"></span> Level 3 — Hardened Enterprise</h3>
-            <p><strong>Rootless Podman only</strong> (no Docker Compose). Separate on-prem Draft server (Nginx/HAProxy TLS) + public Live VPS (Nginx static + TLS + routing), systemd Quadlets, OIDC PKCE/RBAC, air-gapped RAG bot (<code class="inline">cmd/bot</code>), CrowdSec IPS &amp; RFC 9842 <code class="inline">.dcz</code>.</p>
+            <p><strong>Rootless Podman only</strong> (no Docker Compose). Separate on-prem Draft server (Nginx/HAProxy TLS) + public Live VPS (Nginx static + TLS + routing), systemd Quadlets, digest-pinned images (<code class="inline">@sha256:</code>, never <code class="inline">:latest</code>), OIDC PKCE/RBAC, air-gapped RAG bot (<code class="inline">cmd/bot</code>), CrowdSec IPS &amp; RFC 9842 <code class="inline">.dcz</code>.</p>
           </article>
         </div>
 

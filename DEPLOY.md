@@ -11,8 +11,8 @@ You do **not** need all containers, CrowdSec, or an LLM on day one. Start at Lev
 | Tier | Config | What You Deploy |
 | :--- | :--- | :--- |
 | **Level 1 — Minimal** | [`deploy/docker-compose.minimal.yml`](deploy/docker-compose.minimal.yml) or `ghcr.io/pjlammertyn/buddha-cms/demo:latest` | Single `cmd/cms` container in local mode (zero Git tokens, zero OIDC, zero Forms API, zero AI bot, zero `.dcz`). |
-| **Level 2 — Standard** | [`deploy/docker-compose.draft.yml`](deploy/docker-compose.draft.yml) + [`deploy/docker-compose.live.yml`](deploy/docker-compose.live.yml) | Separate `Draft` (`cmd/cms` + `cmd/api`) and `Live` (static `dist/` + `cmd/api` + Pagefind search) with Git `draft -> live` CI/CD. |
-| **Level 3 — Hardened Enterprise** | [`deploy/PODMAN.md`](deploy/PODMAN.md) + [`deploy/PODMAN-DRAFT.md`](deploy/PODMAN-DRAFT.md) / [`deploy/PODMAN-LIVE.md`](deploy/PODMAN-LIVE.md) | **Rootless Podman only (no Docker Compose).** Separate **on-premise Draft server** (`wwwdraft`, Nginx or HAProxy TLS/routing) + **public Live VPS** (`wwwlive`, Nginx static + TLS + routing), cgroup v2 caps, firewalld `443 -> 8443`, systemd Quadlets, OIDC PKCE/RBAC, dual-origin isolation, air-gapped RAG bot (`cmd/bot`), CrowdSec IPS & RFC 9842 `.dcz`. |
+| **Level 2 — Standard** | [`deploy/docker-compose.draft.yml`](deploy/docker-compose.draft.yml) + [`deploy/docker-compose.live.yml`](deploy/docker-compose.live.yml) | Separate `Draft` (`cmd/cms` + `cmd/api`) and `Live` (static `dist/` + `cmd/api` + Pagefind search) with Git `draft -> live` CI/CD. Pin all container images (`cms`, `api`, `prerender`, reverse proxy) to immutable `@sha256:<digest>` hashes (never `:latest`). |
+| **Level 3 — Hardened Enterprise** | [`deploy/PODMAN.md`](deploy/PODMAN.md) + [`deploy/PODMAN-DRAFT.md`](deploy/PODMAN-DRAFT.md) / [`deploy/PODMAN-LIVE.md`](deploy/PODMAN-LIVE.md) | **Rootless Podman only (no Docker Compose).** Separate **on-premise Draft server** (`wwwdraft`, Nginx or HAProxy TLS/routing) + **public Live VPS** (`wwwlive`, Nginx static + TLS + routing), cgroup v2 caps, firewalld `443 -> 8443`, systemd Quadlets, digest-pinned container images (`@sha256:<digest>`, never `:latest`), OIDC PKCE/RBAC, dual-origin isolation, air-gapped RAG bot (`cmd/bot`), CrowdSec IPS & RFC 9842 `.dcz`. |
 
 ---
 
@@ -42,6 +42,13 @@ ghcr.io/pjlammertyn/buddha-cms/bot:latest
 ghcr.io/pjlammertyn/buddha-cms/prerender:latest
 ghcr.io/pjlammertyn/buddha-cms/demo:latest
 ```
+
+> **Security Requirement (Levels 2 & 3 — Pin to Container Digest, Never `:latest`):** `:latest` is **only** for Level 1 evaluation and local demos. For **Level 2 (Standard)** and **Level 3 (Hardened Enterprise)**, always pin every engine (`ghcr.io/pjlammertyn/buddha-cms/*`) and third-party (`nginx`, `haproxy`, `ollama`, `crowdsec`) container image to an immutable SHA-256 digest (`<image>@sha256:<digest>`), never `:latest` or floating tags. Resolve the current digest before deploying:
+> ```sh
+> docker buildx imagetools inspect ghcr.io/pjlammertyn/buddha-cms/cms:latest
+> # or with Podman:
+> podman inspect --format '{{.RepoDigests}}' ghcr.io/pjlammertyn/buddha-cms/cms:latest
+> ```
 
 ---
 
@@ -89,7 +96,7 @@ For hardened production Linux servers, Level 3 uses **Rootless Podman + systemd 
 
 > **Two-Branch Git Workflow (`draft` -> `live`):** This branching model applies **exclusively to your site content repository** (e.g. `buddha-cms-example`), not to `buddha-cms` itself. `cmd/cms` authors and previews drafts on your site repo's `draft` branch, and human approval merges `draft -> live` to trigger the static prerender pipeline below.
 
-Your site repository only needs the `ghcr.io/.../prerender:latest` container image to compile custom site Lit widgets (`widgets/`), pre-render HTML, copy static assets, build Pagefind scopes, and index RAG passages. See [`buddha-cms-example/.github/workflows/prerender-deploy.yml`](https://github.com/pjlammertyn/buddha-cms-example/blob/main/.github/workflows/prerender-deploy.yml) for the full GitHub Actions workflow.
+Your site repository only needs the `ghcr.io/pjlammertyn/buddha-cms/prerender` container image (pin to `ghcr.io/pjlammertyn/buddha-cms/prerender@sha256:<digest>` instead of `:latest` in Level 2 and Level 3 CI workflows) to compile custom site Lit widgets (`widgets/`), pre-render HTML, copy static assets, build Pagefind scopes, and index RAG passages. See [`buddha-cms-example/.github/workflows/prerender-deploy.yml`](https://github.com/pjlammertyn/buddha-cms-example/blob/main/.github/workflows/prerender-deploy.yml) for the full GitHub Actions workflow.
 
 ### How `/app/build-frontend.sh` + Incremental Prerender Works
 
@@ -147,6 +154,7 @@ For example, the cost estimator widget in `buddha-cms-example` (`<cost-simulator
 ## 7. Production Hardening Checklist
 
 - [ ] **No `cmd/cms` in Live:** Verify `/admin/`, `/auth/`, and `/api/cms/*` are unreachable on live production hosts.
+- [ ] **Immutable Container Digests (Levels 2–3):** Pin all engine and third-party container images to immutable `@sha256:<digest>` hashes in Compose files, Podman Quadlets, and CI workflows — never deploy `:latest`.
 - [ ] **Unique Secrets:** Generate strong random secrets for `ALTCHA_HMAC_SECRET`, `FORM_RESULTS_SECRET`, and `OIDC_SESSION_SECRET` (`openssl rand -hex 32`).
 - [ ] **Fail-Closed RBAC:** Restrict write permissions in `site/content/permissions.yaml` and `site/schemas/*.yaml` to explicit OIDC groups/emails.
 - [ ] **Trusted Proxies:** Set `TRUSTED_PROXIES` on `cmd/api` and `cmd/bot` to your actual reverse-proxy IP/CIDR so rate limiting inspects the right client IP.
