@@ -1,57 +1,43 @@
-/* Base Dark Theme for Solstice Studio starter. */
+/* Dark Theme Overrides — Solstice Studio starter (Buddha-CMS)
+   Editable directly from Admin Studio (/admin/css/).
+   Layered automatically on top of light.css when the visitor's browser or OS
+   prefers dark mode (prefers-color-scheme: dark). Shared layout lives in light.css
+   so only dark palette tokens and contrast overrides belong here. */
+
 :root {
   --bg: #0f171a;
   --surface: #162125;
   --surface-subtle: #1e2d32;
+  --surface-hover: #273940;
   --text: #eef2f0;
   --muted: #9eb0aa;
   --border: #2a3c41;
   --primary: #2dd4bf;
   --primary-hover: #5eead4;
-  --accent-bg: rgba(45, 212, 191, 0.12);
-  --accent-border: rgba(45, 212, 191, 0.3);
+  --accent-bg: #112b29;
+  --accent-border: #1d514b;
+  --danger: #f87171;
+  --danger-bg: #450a0a;
+  --danger-border: #7f1d1d;
+  --shadow: 0 14px 32px rgba(0, 0, 0, 0.48);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --mark-bg: #713f12;
+  --mark-text: #fef08a;
   --radius: 0.75rem;
-  --radius-lg: 1.1rem;
-  --shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-display: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --radius-lg: 1.125rem;
   color-scheme: dark;
 }
 
-*, *::before, *::after { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  margin: 0; min-height: 100dvh; display: flex; flex-direction: column;
-  font-family: var(--font-sans); line-height: 1.65; color: var(--text); background: var(--bg);
+.site-header {
+  background: color-mix(in oklab, var(--surface) 88%, transparent);
 }
-a { color: var(--primary); text-decoration: none; }
-a:hover { text-decoration: underline; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.container { width: min(100% - 2rem, 1120px); margin-inline: auto; }
-.site-main { flex: 1; padding: 2rem 0 3.5rem; }
-.site-header { position: sticky; top: 0; z-index: 40; background: rgba(15, 23, 26, 0.92); border-bottom: 1px solid var(--border); }
-.site-header-inner { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 68px; flex-wrap: wrap; }
-.brand { display: inline-flex; align-items: center; gap: 0.6rem; font-weight: 800; color: var(--text); }
-.brand-mark { width: 24px; height: 24px; border-radius: 7px; background: var(--primary); }
-.site-nav { display: flex; gap: 1.25rem; flex-wrap: wrap; }
-.nav-link { color: var(--muted); font-weight: 600; font-size: 0.94rem; }
-.header-tools { display: flex; align-items: center; gap: 0.65rem; }
-.header-search-form .search-input { padding: 0.42rem 0.75rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); }
-.nav-cms-link { padding: 0.36rem 0.75rem; border-radius: 999px; background: var(--accent-bg); border: 1px solid var(--accent-border); font-size: 0.84rem; font-weight: 700; }
-.btn { display: inline-flex; align-items: center; padding: 0.56rem 1.05rem; border-radius: 999px; font-weight: 650; border: 1px solid transparent; cursor: pointer; }
-.btn-primary { background: var(--primary); color: #091311; }
-.btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
-.breadcrumb-list { display: flex; flex-wrap: wrap; gap: 0.35rem; list-style: none; padding: 0; margin: 0 0 1.2rem; font-size: 0.86rem; color: var(--muted); }
-.page-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: clamp(1.4rem, 3vw, 2.5rem); box-shadow: var(--shadow); }
-.lead { font-size: 1.1rem; color: var(--muted); margin: 0 0 1.4rem; }
-.badge { display: inline-block; padding: 0.2rem 0.65rem; border-radius: 999px; background: var(--accent-bg); color: var(--primary); border: 1px solid var(--accent-border); font-size: 0.78rem; font-weight: 700; }
-.tag-list { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0.75rem 0 1.25rem; }
-.tag { padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.82rem; background: var(--surface-subtle); color: var(--text); border: 1px solid var(--border); }
-.related-panel { margin-top: 1.5rem; padding: 1.25rem 1.5rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; list-style: none; padding: 0; margin: 1.25rem 0; }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem; }
-.muted { color: var(--muted); }
-.site-footer { border-top: 1px solid var(--border); background: var(--surface); padding: 2rem 0; }
-.footer-inner { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
-.footer-note { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.88rem; }
-.footer-links { display: flex; gap: 1.15rem; flex-wrap: wrap; }
+
+.btn-primary,
+.btn-primary:hover,
+.skip-link:focus-visible,
+.tag-list a:hover,
+.search-tab.active,
+.cms-page-num:hover,
+.cms-page-num.active {
+  color: #091311 !important;
+}

@@ -1,3 +1,29 @@
+.cms-component-service-list {
+  clear: both;
+  margin-top: 1.25rem;
+}
+
+.cms-component-service-list .card-grid {
+  list-style: none;
+  padding-left: 0;
+  margin: 1rem 0 0;
+}
+
+.cms-component-service-list .card h2 {
+  margin: 0 0 0.35rem;
+  padding-bottom: 0;
+  border-bottom: none;
+  color: var(--text);
+}
+
+.cms-component-service-list .card a {
+  text-decoration: none;
+}
+
+.cms-component-service-list .card h2 a:hover {
+  text-decoration: underline;
+}
+
 .cms-component-service-list .card p {
   margin: 0.35rem 0 0;
   font-size: 0.94rem;

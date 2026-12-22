@@ -1,19 +1,36 @@
 .feature-banner {
-  margin-top: 1.5rem;
-  padding: clamp(1.5rem, 3.5vw, 2.4rem);
+  margin-block: 3rem 1.5rem;
+  padding: clamp(1.5rem, 3.5vw, 2.5rem);
   background: var(--accent-bg);
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
 }
+
 .feature-banner h2 {
-  margin: 0 0 0.6rem;
-  font-family: var(--font-display);
+  margin: 0 0 0.75rem;
+  padding-bottom: 0;
+  border-bottom: none;
+  font-family: var(--font-display, Georgia, serif);
   font-size: clamp(1.5rem, 2.6vw, 2rem);
+  color: var(--text);
 }
+
 .feature-banner-body p {
   margin: 0 0 1rem;
   max-width: 62ch;
+  line-height: 1.65;
+  color: var(--muted);
 }
+
+.feature-banner-body p:last-child {
+  margin-bottom: 0;
+}
+
 .feature-banner-cta {
-  margin: 0;
+  margin: 1.25rem 0 0;
+}
+
+.feature-banner-cta a.btn {
+  text-decoration: none;
 }

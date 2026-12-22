@@ -11,5 +11,5 @@ We build content sites that ship zero JavaScript on reading pages, stay accessib
 ## What is included
 
 - Declarative YAML content modeling with build-time link validation.
-- Clean design-token theming driven from a single `custom.css` override file.
+- Clean design-token theming driven from `styles/themes/light.css` and `styles/themes/dark.css` (layered automatically via `prefers-color-scheme: dark`).
 - Automated Pagefind search and WCAG-friendly semantic templates.
