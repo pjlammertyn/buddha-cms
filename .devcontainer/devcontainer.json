@@ -1,0 +1,35 @@
+{
+  "name": "Secure Go + Node AI Dev Container",
+  "build": {
+    "dockerfile": "Containerfile",
+    "context": "."
+  },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,Z",
+  "mounts": [
+    "source=${localEnv:HOME}/.gemini,target=/home/dev/.gemini,type=bind,Z"
+  ],
+  "remoteUser": "dev",
+  "runArgs": [
+    "--userns=keep-id",
+    "--security-opt=no-new-privileges:true",
+    "--cap-drop=ALL"
+  ],
+  "remoteEnv": {
+    "SSH_AUTH_SOCK": "",
+    "RTK_TELEMETRY_DISABLED": "1",
+    "DO_NOT_TRACK": "1"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go"
+      ]
+    },
+    "zed": {
+      "extensions": []
+    }
+  },
+  "postCreateCommand": "bash /workspace/.devcontainer/post-create.sh",
+  "postStartCommand": "bash /workspace/.devcontainer/post-start.sh"
+}

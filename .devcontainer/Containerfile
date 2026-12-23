@@ -1,0 +1,45 @@
+FROM golang:1.24-bookworm AS go-base
+FROM debian:bookworm-slim
+
+# Base tools + ripgrep (used by rtk filters)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    curl \
+    ca-certificates \
+    gnupg \
+    ripgrep \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Node.js 22 LTS
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy Go toolchain
+COPY --from=go-base /usr/local/go /usr/local/go
+
+# Create an unprivileged user (no sudo) matching typical host UID 1000
+ARG USERNAME=dev
+ARG USER_UID=1000
+ARG USER_GID=1000
+RUN groupadd --gid $USER_GID $USERNAME \
+    && useradd --uid $USER_UID --gid $USER_GID -m -s /bin/bash $USERNAME \
+    && mkdir -p /vscode /workspace \
+    && chown -R $USER_UID:$USER_GID /vscode /workspace
+
+USER $USERNAME
+WORKDIR /home/$USERNAME
+
+# Set PATH for Go, Go binaries, and user-local tools (rtk / gortex)
+ENV GOPATH="/home/${USERNAME}/go"
+ENV PATH="/home/${USERNAME}/.local/bin:/usr/local/go/bin:${GOPATH}/bin:${PATH}"
+
+# Install RTK (Rust Token Killer) and Gortex
+RUN curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh \
+    && curl -fsSL https://get.gortex.dev | sh
+
+# Disable Git credential helper inside the container
+RUN git config --global credential.helper ""
+
+WORKDIR /workspace
