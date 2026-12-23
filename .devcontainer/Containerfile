@@ -6,14 +6,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
     ca-certificates \
-    gnupg \
     ripgrep \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Node.js 22 LTS
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+# Install Node.js 22 LTS (install gnupg only for repo key setup, then purge so VS Code does not attempt GPG forwarding into the sandbox)
+RUN apt-get update && apt-get install -y --no-install-recommends gnupg \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
+    && apt-get purge -y --auto-remove gnupg gpgconf \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy Go toolchain
@@ -34,6 +35,7 @@ WORKDIR /home/$USERNAME
 # Set PATH for Go, Go binaries, and user-local tools (rtk / gortex)
 ENV GOPATH="/home/${USERNAME}/go"
 ENV PATH="/home/${USERNAME}/.local/bin:/usr/local/go/bin:${GOPATH}/bin:${PATH}"
+ENV GORTEX_DAEMON_SOCKET="/home/${USERNAME}/.gortex/cache/daemon.sock"
 
 # Install RTK (Rust Token Killer) and Gortex
 RUN curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh \

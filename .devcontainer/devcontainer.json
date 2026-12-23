@@ -9,7 +9,10 @@
   "mounts": [
     "source=${localEnv:HOME}/.gemini,target=/home/dev/.gemini,type=bind,Z"
   ],
+  "containerUser": "dev",
   "remoteUser": "dev",
+  "updateRemoteUserUID": false,
+  "waitFor": "postStartCommand",
   "runArgs": [
     "--userns=keep-id",
     "--security-opt=no-new-privileges:true",
@@ -18,7 +21,8 @@
   "remoteEnv": {
     "SSH_AUTH_SOCK": "",
     "RTK_TELEMETRY_DISABLED": "1",
-    "DO_NOT_TRACK": "1"
+    "DO_NOT_TRACK": "1",
+    "GORTEX_DAEMON_SOCKET": "/home/dev/.gortex/cache/daemon.sock"
   },
   "customizations": {
     "vscode": {
