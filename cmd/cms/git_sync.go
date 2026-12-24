@@ -303,6 +303,14 @@ func (s *cmsServer) syncFromGitInternal(ctx context.Context, force bool) (int, e
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
+	if force {
+		if batcher := gitstore.FindBatchingProvider(s.store); batcher != nil {
+			if err := batcher.FlushBranch(ctx, s.draftBranch); err != nil {
+				return 0, fmt.Errorf("flush pending commits before sync: %w", err)
+			}
+		}
+	}
+
 	prevSHA := s.getLastSyncedSHA()
 	headSHA := latestBranchSHA(ctx, s.store, s.draftBranch)
 	if !force && headSHA != "" && headSHA == prevSHA {

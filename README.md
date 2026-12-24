@@ -149,6 +149,10 @@ Per-service environment templates are provided in [`.env.draft.cms.example`](.en
 | `GIT_DRAFT_BRANCH` | `cmd/cms`, Draft `cmd/api` | `draft` | Draft branch of the **site content repository** (`GIT_REPO`) used for CMS authoring, preview, and Draft `cmd/api` form loading. |
 | `GIT_LIVE_BRANCH` | `cmd/cms` | `live` | Protected production branch of the **site content repository** (`GIT_REPO`) promoted via pull/merge request. |
 | `GIT_SYNC_INTERVAL_SEC` | `cmd/cms` | `30` | Background Git polling interval in seconds for remote Git providers (`0` disables polling; `POST /api/admin/sync` triggers immediate sync). |
+| `GIT_COMMIT_BATCH_WINDOW_SEC` | `cmd/cms` | `5` | Debounce window (seconds or Go duration like `500ms`) for coalescing rapid remote Git writes into atomic multi-file commits (`0`/`off`/`false` disables batching). |
+| `GIT_COMMIT_BATCH_MAX_DELAY_SEC` | `cmd/cms` | `30` | Maximum delay from the earliest unflushed edit before forcing a batched Git commit. |
+| `GIT_COMMIT_BATCH_MAX_FILES` | `cmd/cms` | `25` | Distinct pending file count threshold triggering an immediate background batched Git commit. |
+| `GIT_COMMIT_BATCH_MAX_BYTES` | `cmd/cms` | `4194304` | Pending payload byte threshold (4 MiB) triggering an immediate background batched Git commit. |
 | `OIDC_ENABLED` | `cmd/cms` | `false` | Feature flag to enable OIDC login & claim-based RBAC (or pass `-oidc`). When `false`, CMS Admin runs without login even if `OIDC_*` variables are present. |
 | `OIDC_ISSUER` | `cmd/cms` | *(empty)* | OIDC issuer URL (e.g. Microsoft Entra ID `https://login.microsoftonline.com/<tenant-id>/v2.0`, authentik, GitLab, Forgejo). Required when `-oidc` / `OIDC_ENABLED=true`. |
 | `OIDC_CLIENT_ID` | `cmd/cms` | *(empty)* | OIDC client/application ID. |

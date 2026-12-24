@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -193,15 +194,14 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 	}
 
 	repoPath := fmt.Sprintf("site/schemas/%s.yaml", name)
-	msg := fmt.Sprintf("schema: update %s", repoPath)
-	if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, repoPath, []byte(payload.Content), msg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	s.patchDraftCacheFile(repoPath, []byte(payload.Content))
+	batch := []gitstore.BatchFile{{
+		Path:    repoPath,
+		Content: []byte(payload.Content),
+	}}
 
 	// Auto-create starter detail (and optional overview) templates for non-singleton schemas if they don't exist yet.
 	var createdTemplates []string
+	var createdAssets []gitstore.BatchFile
 	if !sc.IsSingleton() {
 		tmplDir := s.templatesDir
 		if tmplDir == "" {
@@ -222,51 +222,64 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 			}
 			return false
 		}
+		queueTemplate := func(tPath, contentStr string) {
+			bf := gitstore.BatchFile{
+				Path:    tPath,
+				Content: []byte(contentStr),
+			}
+			batch = append(batch, bf)
+			createdAssets = append(createdAssets, bf)
+			createdTemplates = append(createdTemplates, tPath)
+		}
 
 		if detailRel, ok := sanitizePublicTemplateRelPath(sc.DetailTemplate()); ok {
 			if !templateExists(detailRel) {
-				starter := generateDetailTemplateStarter(sc)
-				tPath := "site/templates/" + detailRel
-				if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, tPath, []byte(starter), fmt.Sprintf("templates: scaffold %s for schema %s", tPath, sc.Name)); err == nil {
-					s.syncLocalAssetAndReload(r.Context(), tPath, []byte(starter))
-					createdTemplates = append(createdTemplates, tPath)
-				}
+				queueTemplate("site/templates/"+detailRel, generateDetailTemplateStarter(sc))
 			}
 			cssRel := strings.TrimSuffix(detailRel, ".html") + ".css"
 			if !templateExists(cssRel) {
-				starterCSS := generateDetailTemplateCSSStarter()
-				cPath := "site/templates/" + cssRel
-				if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cPath, []byte(starterCSS), fmt.Sprintf("templates: scaffold %s for schema %s", cPath, sc.Name)); err == nil {
-					s.syncLocalAssetAndReload(r.Context(), cPath, []byte(starterCSS))
-					createdTemplates = append(createdTemplates, cPath)
-				}
+				queueTemplate("site/templates/"+cssRel, generateDetailTemplateCSSStarter())
 			}
 		}
 
 		if sc.Overview.Enabled {
 			if ovRel, ok := sanitizePublicTemplateRelPath(sc.OverviewTemplate()); ok {
 				if !templateExists(ovRel) {
-					starter := generateOverviewTemplateStarter(sc)
-					tPath := "site/templates/" + ovRel
-					if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, tPath, []byte(starter), fmt.Sprintf("templates: scaffold %s for schema %s", tPath, sc.Name)); err == nil {
-						s.syncLocalAssetAndReload(r.Context(), tPath, []byte(starter))
-						createdTemplates = append(createdTemplates, tPath)
-					}
+					queueTemplate("site/templates/"+ovRel, generateOverviewTemplateStarter(sc))
 				}
 				cssRel := strings.TrimSuffix(ovRel, ".html") + ".css"
 				if !templateExists(cssRel) {
-					starterCSS := generateOverviewTemplateCSSStarter()
-					cPath := "site/templates/" + cssRel
-					if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cPath, []byte(starterCSS), fmt.Sprintf("templates: scaffold %s for schema %s", cPath, sc.Name)); err == nil {
-						s.syncLocalAssetAndReload(r.Context(), cPath, []byte(starterCSS))
-						createdTemplates = append(createdTemplates, cPath)
-					}
+					queueTemplate("site/templates/"+cssRel, generateOverviewTemplateCSSStarter())
 				}
 			}
 		}
 	}
 
-	if schemas, err := s.loadDraftSchemas(r.Context()); err == nil {
+	msg := fmt.Sprintf("schema: update %s", repoPath)
+	if len(createdTemplates) > 0 {
+		msg = fmt.Sprintf("schema: update %s (+%d starter template(s))", repoPath, len(createdTemplates))
+	}
+	if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.patchDraftCacheFile(repoPath, []byte(payload.Content))
+
+	if len(createdAssets) > 0 {
+		if isRemoteGitStore(s.store) {
+			for _, bf := range createdAssets {
+				localPath := filepath.Join(s.assetRootDir(), filepath.FromSlash(bf.Path))
+				if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+					log.Printf("git-sync: mkdir %s failed: %v", filepath.Dir(localPath), err)
+				} else if err := writeFileAtomic(localPath, bf.Content); err != nil {
+					log.Printf("git-sync: write %s failed: %v", localPath, err)
+				}
+			}
+		}
+		if err := s.reloadRenderer(r.Context()); err != nil {
+			log.Printf("schema: reload renderer after %s failed: %v", repoPath, err)
+		}
+	} else if schemas, err := s.loadDraftSchemas(r.Context()); err == nil {
 		s.getRenderer().SetSchemas(schemas)
 	}
 	s.scheduleSearchRebuild("*")

@@ -109,11 +109,6 @@ func (s *cmsServer) Shutdown(ctx context.Context, httpSrv *http.Server) error {
 			errs = append(errs, err)
 		}
 	}
-	if s.searchSync != nil {
-		if err := s.searchSync.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
 	s.bgMu.Lock()
 	s.bgStopping = true
 	s.bgMu.Unlock()
@@ -127,6 +122,16 @@ func (s *cmsServer) Shutdown(ctx context.Context, httpSrv *http.Server) error {
 	case <-bgDone:
 	case <-ctx.Done():
 		errs = append(errs, ctx.Err())
+	}
+	if batcher := gitstore.FindBatchingProvider(s.store); batcher != nil {
+		if err := batcher.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if s.searchSync != nil {
+		if err := s.searchSync.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if s.draftIndex != nil {
 		if err := s.draftIndex.Close(); err != nil {
@@ -392,7 +397,7 @@ func (s *cmsServer) loadDraftComponents(ctx context.Context) ([]*content.Compone
 	return comps, nil
 }
 
-func buildProviderFromEnv(siteDir, liveBranch string) (gitstore.Provider, error) {
+func buildProviderFromEnv(siteDir, liveBranch string, batchCfg gitstore.BatchConfig) (gitstore.Provider, error) {
 	providerName := strings.ToLower(strings.TrimSpace(os.Getenv("GIT_PROVIDER")))
 	token := os.Getenv("GIT_TOKEN")
 	siteSubDirs := []string{"content", "schemas", "styles", "templates", "components", "widgets", "static"}
@@ -435,6 +440,18 @@ func buildProviderFromEnv(siteDir, liveBranch string) (gitstore.Provider, error)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if batchCfg.Window > 0 {
+		if batchCfg.OnFlush == nil {
+			batchCfg.OnFlush = func(ev gitstore.FlushEvent) {
+				if ev.Err != nil {
+					log.Printf("git-batch: flush failed branch=%s files=%d writes=%d bytes=%d duration=%s err=%v", ev.Branch, ev.Files, ev.Writes, ev.Bytes, ev.Duration.Round(time.Millisecond), ev.Err)
+					return
+				}
+				log.Printf("git-batch: flushed branch=%s files=%d writes=%d bytes=%d in %s", ev.Branch, ev.Files, ev.Writes, ev.Bytes, ev.Duration.Round(time.Millisecond))
+			}
+		}
+		remote = gitstore.NewBatchingProvider(remote, batchCfg)
 	}
 	return gitstore.NewSitePrefixProvider(remote, sitePrefix), nil
 }
@@ -491,6 +508,10 @@ func main() {
 	formsSFTPKnownHosts := flag.String("forms-sftp-known-hosts", envOrDefault("FORMS_SFTP_KNOWN_HOSTS", os.Getenv("SFTP_KNOWN_HOSTS")), "Path to OpenSSH known_hosts file for SFTP forms host key verification")
 	formsSFTPHostKey := flag.String("forms-sftp-host-key", envOrDefault("FORMS_SFTP_HOST_KEY", os.Getenv("SFTP_HOST_KEY")), "Expected SSH host public key for SFTP forms host key verification")
 	formsSFTPInsecureHostKey := flag.Bool("forms-sftp-insecure-ignore-host-key", strings.EqualFold(envOrDefault("FORMS_SFTP_INSECURE_IGNORE_HOST_KEY", os.Getenv("SFTP_ALLOW_INSECURE_HOST_KEY")), "true"), "Allow unverified SFTP host keys for forms storage (insecure; dev only)")
+	gitBatchWindow := flag.Duration("git-commit-batch-window", gitCommitBatchWindowFromEnv(), "Debounce window for batching remote Git commits (0 disables)")
+	gitBatchMaxDelay := flag.Duration("git-commit-batch-max-delay", gitCommitBatchMaxDelayFromEnv(), "Maximum delay before flushing pending batched Git commits")
+	gitBatchMaxFiles := flag.Int("git-commit-batch-max-files", gitCommitBatchMaxFilesFromEnv(), "Pending file count threshold triggering an immediate batched Git commit")
+	gitBatchMaxBytes := flag.Int("git-commit-batch-max-bytes", gitCommitBatchMaxBytesFromEnv(), "Pending payload byte threshold triggering an immediate batched Git commit")
 	flag.Parse()
 	if strings.TrimSpace(*mediaLocalDir) == "" {
 		*mediaLocalDir = filepath.Join(*siteDir, "media_lib")
@@ -515,7 +536,13 @@ func main() {
 
 	startupStart := time.Now()
 	storeStart := time.Now()
-	store, err := buildProviderFromEnv(*siteDir, liveBranch)
+	batchCfg := gitstore.BatchConfig{
+		Window:   *gitBatchWindow,
+		MaxDelay: *gitBatchMaxDelay,
+		MaxFiles: *gitBatchMaxFiles,
+		MaxBytes: *gitBatchMaxBytes,
+	}
+	store, err := buildProviderFromEnv(*siteDir, liveBranch, batchCfg)
 	if err != nil {
 		log.Fatalf("init gitstore: %v", err)
 	}
@@ -700,7 +727,7 @@ func main() {
 	}
 	addr := os.Getenv("HOST") + ":" + port
 
-	log.Printf("cmd/cms listening on %s (ready in %s; Draft=%s, Live=%s, media-storage=%s, forms-storage=%s, dev-reload=%v, pagefind-auto=%v, client-router=%v, oidc=%v, site-api=%q, live-api=%q)", addr, time.Since(startupStart).Round(time.Millisecond), draftBranch, liveBranch, mediaStore.Mode(), formsStore.Mode(), *devMode, *pagefindAuto, *clientRouterEnabled, authn.Enabled(), strings.TrimSpace(*siteAPIURL), strings.TrimSpace(*liveAPIURL))
+	log.Printf("cmd/cms listening on %s (ready in %s; Draft=%s, Live=%s, media-storage=%s, forms-storage=%s, git-batch=%s, dev-reload=%v, pagefind-auto=%v, client-router=%v, oidc=%v, site-api=%q, live-api=%q)", addr, time.Since(startupStart).Round(time.Millisecond), draftBranch, liveBranch, mediaStore.Mode(), formsStore.Mode(), *gitBatchWindow, *devMode, *pagefindAuto, *clientRouterEnabled, authn.Enabled(), strings.TrimSpace(*siteAPIURL), strings.TrimSpace(*liveAPIURL))
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.routes(),

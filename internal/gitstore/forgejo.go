@@ -172,24 +172,29 @@ func (f *ForgejoProvider) CommitBatch(ctx context.Context, branch string, files 
 		SHA       string `json:"sha,omitempty"`
 	}
 
-	ops := make([]batchOp, 0, len(files))
-	for _, file := range files {
+	opsSlots := make([]*batchOp, len(files))
+	indices := make([]int, len(files))
+	for i := range files {
+		indices[i] = i
+	}
+	err := runParallelIndex(ctx, indices, func(workCtx context.Context, i int) error {
+		file := files[i]
 		cleanPath := strings.TrimLeft(file.Path, "/")
-		existing, err := f.GetFile(ctx, branch, cleanPath)
+		existing, err := f.GetFile(workCtx, branch, cleanPath)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
 
 		if file.Delete {
 			if existing == nil {
-				continue
+				return nil
 			}
-			ops = append(ops, batchOp{
+			opsSlots[i] = &batchOp{
 				Operation: "delete",
 				Path:      cleanPath,
 				SHA:       existing.SHA,
-			})
-			continue
+			}
+			return nil
 		}
 
 		op := "create"
@@ -198,12 +203,23 @@ func (f *ForgejoProvider) CommitBatch(ctx context.Context, branch string, files 
 			op = "update"
 			sha = existing.SHA
 		}
-		ops = append(ops, batchOp{
+		opsSlots[i] = &batchOp{
 			Operation: op,
 			Path:      cleanPath,
 			Content:   base64.StdEncoding.EncodeToString(file.Content),
 			SHA:       sha,
-		})
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	ops := make([]batchOp, 0, len(files))
+	for _, op := range opsSlots {
+		if op != nil {
+			ops = append(ops, *op)
+		}
 	}
 
 	if len(ops) == 0 {

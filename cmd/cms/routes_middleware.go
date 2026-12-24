@@ -96,6 +96,8 @@ func (s *cmsServer) routes() http.Handler {
 	// Manual Pagefind Search Index Rebuild & Git Asset Sync API (Draft)
 	mux.HandleFunc("POST /api/admin/search/rebuild", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminSearchRebuild)))
 	mux.HandleFunc("POST /api/admin/sync", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminSync)))
+	mux.HandleFunc("GET /api/admin/commits/status", requireAPI(s.handleAdminCommitsStatus))
+	mux.HandleFunc("POST /api/admin/commits/flush", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminCommitsFlush)))
 	mux.HandleFunc("GET /api/admin/i18n", requireAPI(s.handleAdminI18n))
 
 	// Static assets: serve built frontend assets, styles/, or Draft-committed static uploads

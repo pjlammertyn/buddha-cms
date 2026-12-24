@@ -9,7 +9,59 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 )
+
+const commitBatchConcurrency = 6
+
+func runParallelIndex(ctx context.Context, indices []int, fn func(context.Context, int) error) error {
+	if len(indices) == 0 {
+		return nil
+	}
+	if len(indices) == 1 {
+		return fn(ctx, indices[0])
+	}
+	workers := commitBatchConcurrency
+	if len(indices) < workers {
+		workers = len(indices)
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan int, len(indices))
+	for _, idx := range indices {
+		jobs <- idx
+	}
+	close(jobs)
+
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if workCtx.Err() != nil {
+					return
+				}
+				if err := fn(workCtx, idx); err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
+}
 
 func escapeGitPath(p string) string {
 	trimmed := strings.Trim(p, "/")

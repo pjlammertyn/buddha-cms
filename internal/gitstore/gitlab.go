@@ -188,30 +188,39 @@ func (g *GitLabProvider) CommitBatch(ctx context.Context, branch string, files [
 		Encoding string `json:"encoding,omitempty"`
 	}
 
-	actions := make([]commitAction, 0, len(files))
-	for _, f := range files {
+	actions := make([]commitAction, len(files))
+	checkIndices := make([]int, 0, len(files))
+	for i, f := range files {
 		cleanPath := strings.TrimLeft(f.Path, "/")
 		if f.Delete {
-			actions = append(actions, commitAction{
+			actions[i] = commitAction{
 				Action:   "delete",
 				FilePath: cleanPath,
-			})
+			}
 			continue
 		}
+		checkIndices = append(checkIndices, i)
+	}
 
+	err := runParallelIndex(ctx, checkIndices, func(workCtx context.Context, i int) error {
+		f := files[i]
+		cleanPath := strings.TrimLeft(f.Path, "/")
 		action := "update"
-		if _, err := g.GetFile(ctx, branch, cleanPath); errors.Is(err, ErrNotFound) {
+		if _, err := g.GetFile(workCtx, branch, cleanPath); errors.Is(err, ErrNotFound) {
 			action = "create"
 		} else if err != nil {
 			return err
 		}
-
-		actions = append(actions, commitAction{
+		actions[i] = commitAction{
 			Action:   action,
 			FilePath: cleanPath,
 			Content:  base64.StdEncoding.EncodeToString(f.Content),
 			Encoding: "base64",
-		})
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
 	author := AuthorFromContext(ctx, g.authorName, g.authorEmail)

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -380,5 +382,156 @@ func TestOptimisticConcurrencyAcrossProviders(t *testing.T) {
 	}
 	if fgMethod != http.MethodPost {
 		t.Fatalf("expected Forgejo create-only POST, got %s", fgMethod)
+	}
+}
+
+func TestParallelCommitBatchAndGitHubRefRetry(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. GitHub parallel blobs + deterministic tree entry order + retry on 422 without re-uploading blobs
+	var blobCalls atomic.Int32
+	var patchCalls atomic.Int32
+	var treePathsMu sync.Mutex
+	var lastTreePaths []string
+	ghClient := newHandlerClient(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/site/git/ref/heads/draft":
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "head-sha"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/site/git/commits/head-sha":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "base-tree"}})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/site/git/blobs":
+			n := blobCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob-" + string(rune('0'+n))})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/site/git/trees":
+			var req struct {
+				Tree []struct {
+					Path string `json:"path"`
+				} `json:"tree"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			treePathsMu.Lock()
+			lastTreePaths = nil
+			for _, e := range req.Tree {
+				lastTreePaths = append(lastTreePaths, e.Path)
+			}
+			treePathsMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "new-tree"})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/site/git/commits":
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "new-commit"})
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/site/git/ref/heads/draft":
+			if patchCalls.Add(1) == 1 {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, `{"message":"Update is not a fast forward"}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected github request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	gh, _ := NewProvider(Config{Provider: "github", BaseURL: "https://api.github.test", Token: "t", Owner: "acme", Repo: "site", HTTPClient: ghClient})
+	ghFiles := []BatchFile{
+		{Path: "content/a.md", Content: []byte("a")},
+		{Path: "content/b.md", Content: []byte("b")},
+		{Path: "content/c.md", Content: []byte("c")},
+		{Path: "content/old.md", Delete: true},
+	}
+	if err := gh.CommitBatch(ctx, "draft", ghFiles, "batch"); err != nil {
+		t.Fatalf("GitHub parallel CommitBatch failed: %v", err)
+	}
+	if blobCalls.Load() != 3 {
+		t.Fatalf("expected exactly 3 blob uploads (reused on retry), got %d", blobCalls.Load())
+	}
+	if patchCalls.Load() != 2 {
+		t.Fatalf("expected 1 retry on 422 non-fast-forward PATCH (2 calls total), got %d", patchCalls.Load())
+	}
+	wantOrder := []string{"content/a.md", "content/b.md", "content/c.md", "content/old.md"}
+	if strings.Join(lastTreePaths, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("expected deterministic tree order %v, got %v", wantOrder, lastTreePaths)
+	}
+
+	// 2. GitLab parallel action resolution preserving order
+	var glActionsMu sync.Mutex
+	var glActions []string
+	glClient := newHandlerClient(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.RawPath+r.URL.Path, "/repository/files/"):
+			if strings.Contains(r.URL.RawPath+r.URL.Path, "new.md") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"file_path": "x", "blob_id": "b1", "content": base64.StdEncoding.EncodeToString([]byte("x"))})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
+			var req struct {
+				Actions []struct {
+					Action   string `json:"action"`
+					FilePath string `json:"file_path"`
+				} `json:"actions"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			glActionsMu.Lock()
+			for _, a := range req.Actions {
+				glActions = append(glActions, a.Action+":"+a.FilePath)
+			}
+			glActionsMu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected gitlab request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	gl, _ := NewProvider(Config{Provider: "gitlab", BaseURL: "https://gitlab.test", Token: "t", Owner: "acme", Repo: "site", HTTPClient: glClient})
+	if err := gl.CommitBatch(ctx, "draft", []BatchFile{
+		{Path: "content/existing.md", Content: []byte("u")},
+		{Path: "content/new.md", Content: []byte("n")},
+		{Path: "content/del.md", Delete: true},
+	}, "gl batch"); err != nil {
+		t.Fatalf("GitLab parallel CommitBatch failed: %v", err)
+	}
+	wantGL := "update:content/existing.md,create:content/new.md,delete:content/del.md"
+	if strings.Join(glActions, ",") != wantGL {
+		t.Fatalf("expected GitLab actions %q, got %q", wantGL, strings.Join(glActions, ","))
+	}
+
+	// 3. Forgejo parallel op resolution preserving order and skipping missing deletes
+	var fgOpsMu sync.Mutex
+	var fgOps []string
+	fgClient := newHandlerClient(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/contents/"):
+			if strings.Contains(r.URL.Path, "missing.md") || strings.Contains(r.URL.Path, "new.md") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"path": "x", "sha": "s1", "content": base64.StdEncoding.EncodeToString([]byte("x"))})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/contents"):
+			var req struct {
+				Files []struct {
+					Operation string `json:"operation"`
+					Path      string `json:"path"`
+				} `json:"files"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			fgOpsMu.Lock()
+			for _, f := range req.Files {
+				fgOps = append(fgOps, f.Operation+":"+f.Path)
+			}
+			fgOpsMu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected forgejo request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	fg, _ := NewProvider(Config{Provider: "forgejo", BaseURL: "https://forgejo.test", Token: "t", Owner: "acme", Repo: "site", HTTPClient: fgClient})
+	if err := fg.CommitBatch(ctx, "draft", []BatchFile{
+		{Path: "content/existing.md", Content: []byte("u")},
+		{Path: "content/new.md", Content: []byte("n")},
+		{Path: "content/missing.md", Delete: true},
+		{Path: "content/del.md", Delete: true},
+	}, "fg batch"); err != nil {
+		t.Fatalf("Forgejo parallel CommitBatch failed: %v", err)
+	}
+	wantFG := "update:content/existing.md,create:content/new.md,delete:content/del.md"
+	if strings.Join(fgOps, ",") != wantFG {
+		t.Fatalf("expected Forgejo ops %q, got %q", wantFG, strings.Join(fgOps, ","))
 	}
 }

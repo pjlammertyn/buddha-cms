@@ -174,49 +174,60 @@ func (g *GitHubProvider) CommitBatch(ctx context.Context, branch string, files [
 		return nil
 	}
 
-	// 1. Get branch head commit SHA
-	var refResp struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
+	// 1. Get branch head commit SHA & base tree SHA helper
 	refURL := g.repoURL("/git/ref/heads/" + url.PathEscape(branch))
-	if err := doJSON(ctx, g.client, http.MethodGet, refURL, g.headers(), nil, &refResp); err != nil {
+	fetchHead := func() (string, string, error) {
+		var refResp struct {
+			Object struct {
+				SHA string `json:"sha"`
+			} `json:"object"`
+		}
+		if err := doJSON(ctx, g.client, http.MethodGet, refURL, g.headers(), nil, &refResp); err != nil {
+			return "", "", err
+		}
+		var commitResp struct {
+			Tree struct {
+				SHA string `json:"sha"`
+			} `json:"tree"`
+		}
+		commitURL := g.repoURL("/git/commits/" + refResp.Object.SHA)
+		if err := doJSON(ctx, g.client, http.MethodGet, commitURL, g.headers(), nil, &commitResp); err != nil {
+			return "", "", err
+		}
+		return refResp.Object.SHA, commitResp.Tree.SHA, nil
+	}
+
+	headCommitSHA, baseTreeSHA, err := fetchHead()
+	if err != nil {
 		return err
 	}
-	headCommitSHA := refResp.Object.SHA
 
-	// 2. Get base tree SHA from head commit
-	var commitResp struct {
-		Tree struct {
-			SHA string `json:"sha"`
-		} `json:"tree"`
-	}
-	commitURL := g.repoURL("/git/commits/" + headCommitSHA)
-	if err := doJSON(ctx, g.client, http.MethodGet, commitURL, g.headers(), nil, &commitResp); err != nil {
-		return err
-	}
-
-	// 3. Create blobs and build tree entries
+	// 2. Create blobs in parallel and build deterministic tree entries
 	type treeEntry struct {
 		Path string  `json:"path"`
 		Mode string  `json:"mode"`
 		Type string  `json:"type"`
 		SHA  *string `json:"sha"`
 	}
-	entries := make([]treeEntry, 0, len(files))
-	for _, f := range files {
+	entries := make([]treeEntry, len(files))
+	blobIndices := make([]int, 0, len(files))
+	for i, f := range files {
 		cleanPath := strings.TrimLeft(f.Path, "/")
 		if f.Delete {
-			entries = append(entries, treeEntry{
+			entries[i] = treeEntry{
 				Path: cleanPath,
 				Mode: "100644",
 				Type: "blob",
 				SHA:  nil,
-			})
+			}
 			continue
 		}
+		blobIndices = append(blobIndices, i)
+	}
 
+	err = runParallelIndex(ctx, blobIndices, func(workCtx context.Context, i int) error {
+		f := files[i]
+		cleanPath := strings.TrimLeft(f.Path, "/")
 		var blobResp struct {
 			SHA string `json:"sha"`
 		}
@@ -224,56 +235,78 @@ func (g *GitHubProvider) CommitBatch(ctx context.Context, branch string, files [
 			"content":  base64.StdEncoding.EncodeToString(f.Content),
 			"encoding": "base64",
 		}
-		if err := doJSON(ctx, g.client, http.MethodPost, g.repoURL("/git/blobs"), g.headers(), blobReq, &blobResp); err != nil {
+		if err := doJSON(workCtx, g.client, http.MethodPost, g.repoURL("/git/blobs"), g.headers(), blobReq, &blobResp); err != nil {
 			return err
 		}
 		sha := blobResp.SHA
-		entries = append(entries, treeEntry{
+		entries[i] = treeEntry{
 			Path: cleanPath,
 			Mode: "100644",
 			Type: "blob",
 			SHA:  &sha,
-		})
-	}
-
-	// 4. Create new tree
-	var treeResp struct {
-		SHA string `json:"sha"`
-	}
-	treeReq := map[string]any{
-		"base_tree": commitResp.Tree.SHA,
-		"tree":      entries,
-	}
-	if err := doJSON(ctx, g.client, http.MethodPost, g.repoURL("/git/trees"), g.headers(), treeReq, &treeResp); err != nil {
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 
-	// 5. Create commit
-	var newCommitResp struct {
-		SHA string `json:"sha"`
-	}
 	author := AuthorFromContext(ctx, g.authorName, g.authorEmail)
 	identity := map[string]string{
 		"name":  author.Name,
 		"email": author.Email,
 	}
-	newCommitReq := map[string]any{
-		"message":   message,
-		"tree":      treeResp.SHA,
-		"parents":   []string{headCommitSHA},
-		"author":    identity,
-		"committer": identity,
-	}
-	if err := doJSON(ctx, g.client, http.MethodPost, g.repoURL("/git/commits"), g.headers(), newCommitReq, &newCommitResp); err != nil {
+
+	// 3. Create tree, commit, and update branch ref (retrying on concurrent non-fast-forward updates).
+	const maxRefRetries = 2
+	for attempt := 0; attempt <= maxRefRetries; attempt++ {
+		if attempt > 0 {
+			headCommitSHA, baseTreeSHA, err = fetchHead()
+			if err != nil {
+				return err
+			}
+		}
+
+		var treeResp struct {
+			SHA string `json:"sha"`
+		}
+		treeReq := map[string]any{
+			"base_tree": baseTreeSHA,
+			"tree":      entries,
+		}
+		if err := doJSON(ctx, g.client, http.MethodPost, g.repoURL("/git/trees"), g.headers(), treeReq, &treeResp); err != nil {
+			return err
+		}
+
+		var newCommitResp struct {
+			SHA string `json:"sha"`
+		}
+		newCommitReq := map[string]any{
+			"message":   message,
+			"tree":      treeResp.SHA,
+			"parents":   []string{headCommitSHA},
+			"author":    identity,
+			"committer": identity,
+		}
+		if err := doJSON(ctx, g.client, http.MethodPost, g.repoURL("/git/commits"), g.headers(), newCommitReq, &newCommitResp); err != nil {
+			return err
+		}
+
+		patchReq := map[string]any{
+			"sha":   newCommitResp.SHA,
+			"force": false,
+		}
+		err = doJSON(ctx, g.client, http.MethodPatch, refURL, g.headers(), patchReq, nil)
+		if err == nil {
+			return nil
+		}
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusUnprocessableEntity) && attempt < maxRefRetries {
+			continue
+		}
 		return err
 	}
-
-	// 6. Update branch ref
-	patchReq := map[string]any{
-		"sha":   newCommitResp.SHA,
-		"force": false,
-	}
-	return doJSON(ctx, g.client, http.MethodPatch, refURL, g.headers(), patchReq, nil)
+	return err
 }
 
 func (g *GitHubProvider) CompareBranches(ctx context.Context, base, head string) (*BranchDiff, error) {
