@@ -211,6 +211,111 @@ content_types:
 	}
 }
 
+func TestMCPSaveContentExpectedSHAConflict(t *testing.T) {
+	ctx := context.Background()
+	mem, err := gitstore.NewMemoryProvider()
+	if err != nil {
+		t.Fatalf("NewMemoryProvider failed: %v", err)
+	}
+	_ = mem.SaveFile(ctx, "draft", "schemas/page.yaml", []byte("name: page\nlabel: Page\nfolder: content/pages\nfields:\n  - name: lang\n    type: text\n  - name: url\n    type: text\n  - name: title\n    type: text\n"), "seed schema")
+	_ = mem.SaveFile(ctx, "draft", "content/pages/home-nl.md", []byte("---\nlang: nl\nurl: /\ntitle: Home v1\n---\nBody v1\n"), "seed page")
+	_ = mem.SaveFile(ctx, "draft", "content/permissions.yaml", []byte("mcp:\n  allow:\n    roles: [cms.mcp]\ncontent_types:\n  page:\n    allow:\n      roles: [cms.mcp]\n"), "seed perms")
+	devAuth, _ := auth.NewAuthenticator(auth.OIDCConfig{})
+	srv := &cmsServer{
+		store:       mem,
+		auth:        devAuth,
+		draftBranch: "draft",
+		liveBranch:  "live",
+	}
+	mux := srv.routes()
+
+	callMCP := func(payload any) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp", bytes.NewReader(b))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 from /api/mcp, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+	textOf := func(resp map[string]any) (string, bool) {
+		res, _ := resp["result"].(map[string]any)
+		isErr, _ := res["isError"].(bool)
+		contentArr, _ := res["content"].([]any)
+		if len(contentArr) == 0 {
+			return "", isErr
+		}
+		item, _ := contentArr[0].(map[string]any)
+		txt, _ := item["text"].(string)
+		return txt, isErr
+	}
+
+	getResp := callMCP(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "get_content", "arguments": map[string]any{"type": "page", "slug": "home-nl"}},
+	})
+	getTxt, isErr := textOf(getResp)
+	if isErr {
+		t.Fatalf("get_content failed: %s", getTxt)
+	}
+	var gotObj map[string]any
+	_ = json.Unmarshal([]byte(getTxt), &gotObj)
+	sha1, _ := gotObj["sha"].(string)
+	if sha1 == "" {
+		t.Fatalf("expected non-empty sha from get_content, got %s", getTxt)
+	}
+
+	saveOK := callMCP(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{
+			"name": "save_content",
+			"arguments": map[string]any{
+				"type":         "page",
+				"slug":         "home-nl",
+				"frontmatter":  map[string]any{"lang": "nl", "url": "/", "title": "Home v2"},
+				"body":         "Body v2",
+				"expected_sha": sha1,
+			},
+		},
+	})
+	saveTxt, isErr := textOf(saveOK)
+	if isErr {
+		t.Fatalf("expected matching expected_sha save ok, got: %s", saveTxt)
+	}
+	var savedObj map[string]any
+	_ = json.Unmarshal([]byte(saveTxt), &savedObj)
+	sha2, _ := savedObj["sha"].(string)
+	if sha2 == "" || sha2 == sha1 {
+		t.Fatalf("expected updated sha from save_content, got %q (prev %q)", sha2, sha1)
+	}
+
+	saveStale := callMCP(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name": "save_content",
+			"arguments": map[string]any{
+				"type":         "page",
+				"slug":         "home-nl",
+				"frontmatter":  map[string]any{"lang": "nl", "url": "/", "title": "Stale"},
+				"body":         "Stale",
+				"expected_sha": sha1,
+			},
+		},
+	})
+	staleTxt, isErr := textOf(saveStale)
+	if !isErr || !strings.Contains(strings.ToLower(staleTxt), "conflict") {
+		t.Fatalf("expected conflict error on stale expected_sha, got isErr=%v text=%s", isErr, staleTxt)
+	}
+	cur, _ := mem.GetFile(ctx, "draft", "content/pages/home-nl.md")
+	if !strings.Contains(string(cur.Content), "Home v2") {
+		t.Fatalf("expected Draft content preserved as Home v2, got %q", string(cur.Content))
+	}
+}
+
 type failingPermsStore struct {
 	gitstore.Provider
 }

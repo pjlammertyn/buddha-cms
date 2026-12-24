@@ -155,20 +155,28 @@ func parseComponentRawProps(rawProps string) map[string]any {
 	return props
 }
 
+func siteSettingsOrDefault(site *content.SiteData) content.SiteSettings {
+	if site != nil {
+		return site.Settings
+	}
+	return content.DefaultSettings()
+}
+
 // enrichComponentProps injects schema-driven directory data or search_page metadata
 // into component props before rendering.
 func (r *Renderer) enrichComponentProps(site *content.SiteData, lang, compName string, props map[string]any) {
 	if props == nil {
 		return
 	}
+	settings := siteSettingsOrDefault(site)
 	resolvedLang := strings.TrimSpace(lang)
-	if resolvedLang == "" && site != nil {
-		resolvedLang = site.Settings.DefaultLanguage
+	if resolvedLang == "" {
+		resolvedLang = settings.DefaultLanguage
 	}
 	if resolvedLang == "" {
-		resolvedLang = "nl"
+		resolvedLang = "en"
 	}
-	labels := labelsForLang(resolvedLang)
+	labels := r.labelsForLang(settings, resolvedLang)
 	props["CurrentLang"] = resolvedLang
 	props["Labels"] = labels
 
@@ -241,7 +249,7 @@ func (r *Renderer) enrichComponentProps(site *content.SiteData, lang, compName s
 	}
 	searchTabs, actionURL := r.buildPageSearchTabs(site, resolvedLang, sc.Name)
 	if actionURL == "" {
-		actionURL = SearchRoute(resolvedLang)
+		actionURL = r.searchRoute(settings, resolvedLang)
 	}
 	placeholder := propStr(props["placeholder"])
 	if placeholder == "" {
@@ -262,8 +270,9 @@ func (r *Renderer) enrichComponentProps(site *content.SiteData, lang, compName s
 }
 
 func (r *Renderer) buildPageSearchTabs(site *content.SiteData, resolvedLang, activeScope string) ([]NavLink, string) {
-	labels := labelsForLang(resolvedLang)
-	actionURL := SearchRoute(resolvedLang)
+	settings := siteSettingsOrDefault(site)
+	labels := r.labelsForLang(settings, resolvedLang)
+	actionURL := r.searchRoute(settings, resolvedLang)
 	var globalTab *NavLink
 	type scopedEntry struct {
 		link           NavLink
@@ -370,14 +379,15 @@ func (r *Renderer) buildPageSearchTabs(site *content.SiteData, resolvedLang, act
 }
 
 func (r *Renderer) enrichSearchPageProps(site *content.SiteData, lang string, props map[string]any) {
+	settings := siteSettingsOrDefault(site)
 	resolvedLang := strings.TrimSpace(lang)
-	if resolvedLang == "" && site != nil {
-		resolvedLang = site.Settings.DefaultLanguage
+	if resolvedLang == "" {
+		resolvedLang = settings.DefaultLanguage
 	}
 	if resolvedLang == "" {
-		resolvedLang = "nl"
+		resolvedLang = "en"
 	}
-	labels := labelsForLang(resolvedLang)
+	labels := r.labelsForLang(settings, resolvedLang)
 	scope := propStr(props["scope"])
 	if scope == "" {
 		scope = "global"

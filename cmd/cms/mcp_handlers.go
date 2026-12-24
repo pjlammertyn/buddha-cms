@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -121,6 +122,7 @@ func mcpTools() []mcpToolDef {
 					"slug":           map[string]any{"type": "string", "description": "Entity slug without .md (e.g. mijn-nieuwe-pagina-nl)"},
 					"frontmatter":    map[string]any{"type": "object", "description": "YAML frontmatter key/value map matching the schema"},
 					"body":           map[string]any{"type": "string", "description": "Markdown body content"},
+					"expected_sha":   map[string]any{"type": "string", "description": "Optional base file SHA from get_content for optimistic concurrency control (fails on concurrent edits)"},
 					"commit_message": map[string]any{"type": "string", "description": "Optional Git commit message"},
 				},
 			},
@@ -283,7 +285,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		if errMsg != "" {
 			return mcpTextResult(errMsg, true)
 		}
-		site, _, err := s.loadDraftSite(ctx)
+		site, err := s.loadDraftSiteOnly(ctx)
 		if err != nil {
 			return mcpTextResult("load site failed: "+err.Error(), true)
 		}
@@ -314,8 +316,12 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		if err != nil {
 			return mcpTextResult("read content failed: "+err.Error(), true)
 		}
+		sha := strings.TrimSpace(fc.SHA)
+		if sha == "" {
+			sha = gitstore.ContentSHA(fc.Content)
+		}
 		if sc.IsSingleton() {
-			return mcpJSONResult(map[string]any{"path": repoPath, "content": string(fc.Content)})
+			return mcpJSONResult(map[string]any{"path": repoPath, "content": string(fc.Content), "sha": sha})
 		}
 		fmBytes, mdBody, err := content.SplitFrontmatter(fc.Content)
 		if err != nil {
@@ -330,6 +336,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			"slug":        slug,
 			"frontmatter": fm,
 			"body":        mdBody,
+			"sha":         sha,
 		})
 
 	case "save_content":
@@ -359,36 +366,77 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 
 		// Validate candidate against schema + relational links before committing to Draft
-		_, rawFiles, err := s.loadDraftSite(ctx)
-		if err != nil {
-			return mcpTextResult("load Draft snapshot failed: "+err.Error(), true)
-		}
-		schemas, err := s.loadDraftSchemas(ctx)
-		if err != nil {
-			return mcpTextResult("load Draft schemas failed: "+err.Error(), true)
-		}
-		candidate := make(map[string][]byte, len(rawFiles)+1)
-		for k, v := range rawFiles {
-			candidate[k] = v
-		}
-		putSiteFile(candidate, repoPath, outBytes)
-		if _, err := content.LoadFromFilesWithSchemas(candidate, schemas); err != nil {
-			return mcpTextResult("validation failed: "+err.Error(), true)
+		if sc.IsSingleton() {
+			parsedSettings, err := content.ParseSiteSettings(repoPath, outBytes)
+			if err != nil {
+				return mcpTextResult("validation failed: "+err.Error(), true)
+			}
+			site, err := s.loadDraftSiteOnly(ctx)
+			if err != nil {
+				return mcpTextResult("load Draft snapshot failed: "+err.Error(), true)
+			}
+			if site.Settings.DefaultLanguage != parsedSettings.DefaultLanguage ||
+				!slices.Equal(site.Settings.Languages, parsedSettings.Languages) {
+				_, rawFiles, err := s.loadDraftSite(ctx)
+				if err != nil {
+					return mcpTextResult("load Draft snapshot failed: "+err.Error(), true)
+				}
+				schemas, err := s.loadDraftSchemas(ctx)
+				if err != nil {
+					return mcpTextResult("load Draft schemas failed: "+err.Error(), true)
+				}
+				candidate := make(map[string][]byte, len(rawFiles)+1)
+				for k, v := range rawFiles {
+					candidate[k] = v
+				}
+				putSiteFile(candidate, repoPath, outBytes)
+				if _, err := content.LoadFromFilesWithSchemas(candidate, schemas); err != nil {
+					return mcpTextResult("validation failed: "+err.Error(), true)
+				}
+			}
+		} else {
+			site, err := s.loadDraftSiteOnly(ctx)
+			if err != nil {
+				return mcpTextResult("load Draft snapshot failed: "+err.Error(), true)
+			}
+			if s.draftIndex != nil && isRemoteGitStore(s.store) {
+				schemas, err := s.loadDraftSchemas(ctx)
+				if err != nil {
+					return mcpTextResult("load Draft schemas failed: "+err.Error(), true)
+				}
+				if _, err := s.draftIndex.ValidateEntityUpsert(ctx, repoPath, outBytes, sc, schemas); err != nil {
+					return mcpTextResult("validation failed: "+err.Error(), true)
+				}
+			} else {
+				if _, err := site.ValidateEntityUpsert(repoPath, outBytes, sc); err != nil {
+					return mcpTextResult("validation failed: "+err.Error(), true)
+				}
+			}
 		}
 
 		msg := mcpStringArg(args, "commit_message")
 		if msg == "" {
 			msg = fmt.Sprintf("mcp: update %s (%s)", repoPath, s.currentUserEmail(r))
 		}
-		if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, repoPath, outBytes, msg); err != nil {
+		expectedSHA := mcpStringArg(args, "expected_sha")
+		saveCtx := s.commitContext(r)
+		if expectedSHA != "" {
+			saveCtx = gitstore.WithExpectedSHA(saveCtx, expectedSHA)
+		}
+		if err := s.store.SaveFile(saveCtx, s.draftBranch, repoPath, outBytes, msg); err != nil {
+			if errors.Is(err, gitstore.ErrConflict) {
+				return mcpTextResult("conflict: file was modified since expected_sha "+expectedSHA+"; call get_content to reload the latest version before retrying", true)
+			}
 			return mcpTextResult("commit to Draft failed: "+err.Error(), true)
 		}
 		s.patchDraftCacheFile(repoPath, outBytes)
 		s.scheduleSearchRebuild(sc.Name)
+		newSHA := s.resolveSavedSHA(ctx, repoPath, outBytes)
 		return mcpJSONResult(map[string]any{
 			"ok":     true,
 			"branch": s.draftBranch,
 			"path":   repoPath,
+			"sha":    newSHA,
 			"note":   "Committed to Draft. A human reviewer must approve and merge Draft -> Live at /admin/review/.",
 		})
 
@@ -458,18 +506,22 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		return mcpJSONResult(map[string]any{"path": rel, "content": string(fc.Content)})
 
 	case "save_template":
-		if ok, err := s.checkSectionAccess(ctx, r, "templates"); err != nil || !ok {
-			return mcpTextResult("forbidden: insufficient OIDC claims for templates", true)
-		}
 		rel, err := validateMCPTemplatePath(mcpStringArg(args, "path"))
 		if err != nil {
 			return mcpTextResult(err.Error(), true)
+		}
+		requiredSection := "templates"
+		if strings.HasPrefix(rel, "site/widgets/") {
+			requiredSection = "widgets"
+		}
+		if ok, err := s.checkSectionAccess(ctx, r, requiredSection); err != nil || !ok {
+			return mcpTextResult("forbidden: insufficient OIDC claims for "+requiredSection, true)
 		}
 		src, _ := args["content"].(string)
 		if strings.TrimSpace(src) == "" {
 			return mcpTextResult("template content cannot be empty", true)
 		}
-		site, _, _ := s.loadDraftSite(ctx)
+		site, _ := s.loadDraftSiteOnly(ctx)
 		if strings.HasSuffix(rel, ".css") {
 			if cssOK, errMsg, line := renderer.ValidateCSS(src); !cssOK {
 				return mcpTextResult(fmt.Sprintf("invalid CSS (line %d): %s", line, errMsg), true)
@@ -614,9 +666,12 @@ func (s *cmsServer) resolveMCPContentSchema(ctx context.Context, r *http.Request
 }
 
 func (s *cmsServer) findMCPEntityReferences(ctx context.Context, targetType, targetSlug string) ([]string, error) {
-	site, _, err := s.loadDraftSite(ctx)
+	site, err := s.loadDraftSiteOnly(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if s.draftIndex != nil && isRemoteGitStore(s.store) {
+		return s.draftIndex.FindIncomingReferences(ctx, targetType, targetSlug)
 	}
 	var refs []string
 	for _, sc := range site.Schemas {

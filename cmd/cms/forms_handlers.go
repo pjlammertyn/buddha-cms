@@ -57,7 +57,7 @@ func (s *cmsServer) syncRendererForms(ctx context.Context, target *renderer.Rend
 }
 
 func (s *cmsServer) handleAdminFormsPage(w http.ResponseWriter, r *http.Request) {
-	site, _, err := s.loadDraftSite(r.Context())
+	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

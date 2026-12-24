@@ -80,21 +80,111 @@ func (a *AdminI18n) Languages() []AdminLangOption {
 	return out
 }
 
+func normalizeLangCode(lang string) string {
+	code := strings.ToLower(strings.TrimSpace(lang))
+	if idx := strings.IndexAny(code, "-_"); idx > 0 {
+		code = code[:idx]
+	}
+	return code
+}
+
+// MergeDir reads *.json translation files from dir and merges them into a,
+// allowing site repositories (<site>/locales/*.json) to override keys or add new languages.
+// Missing directories are ignored cleanly.
+func (a *AdminI18n) MergeDir(dir string) error {
+	if a == nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("renderer: read locales dir %s: %w", dir, err)
+	}
+	if a.bundles == nil {
+		a.bundles = make(map[string]map[string]string)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
+			continue
+		}
+		code := normalizeLangCode(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())))
+		if code == "" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return fmt.Errorf("renderer: read locale %s: %w", entry.Name(), err)
+		}
+		var dict map[string]string
+		if err := json.Unmarshal(raw, &dict); err != nil {
+			return fmt.Errorf("renderer: parse locale %s: %w", entry.Name(), err)
+		}
+		target, exists := a.bundles[code]
+		if !exists || target == nil {
+			target = make(map[string]string, len(dict))
+			a.bundles[code] = target
+		}
+		for k, v := range dict {
+			target[k] = v
+		}
+		label := strings.TrimSpace(target["_label"])
+		if label == "" {
+			label = strings.ToUpper(code)
+		}
+		found := false
+		for i := range a.languages {
+			if a.languages[i].Code == code {
+				a.languages[i].Label = label
+				found = true
+				break
+			}
+		}
+		if !found {
+			a.languages = append(a.languages, AdminLangOption{Code: code, Label: label})
+		}
+	}
+	sort.Slice(a.languages, func(i, j int) bool {
+		return a.languages[i].Code < a.languages[j].Code
+	})
+	return nil
+}
+
 // Has reports whether code is a loaded admin UI language.
 func (a *AdminI18n) Has(code string) bool {
 	if a == nil {
 		return false
 	}
-	_, ok := a.bundles[strings.ToLower(strings.TrimSpace(code))]
+	_, ok := a.bundles[normalizeLangCode(code)]
 	return ok
+}
+
+// LookupExact looks up key only in the bundle for lang without cross-language fallback.
+func (a *AdminI18n) LookupExact(lang, key string) (string, bool) {
+	if a == nil || len(a.bundles) == 0 {
+		return "", false
+	}
+	code := normalizeLangCode(lang)
+	if b, ok := a.bundles[code]; ok {
+		if v := strings.TrimSpace(b[key]); v != "" {
+			return b[key], true
+		}
+	}
+	return "", false
+}
+
+// Lookup looks up key in lang and falls back to English ("en") if missing.
+func (a *AdminI18n) Lookup(lang, key string) (string, bool) {
+	if v, ok := a.LookupExact(lang, key); ok {
+		return v, true
+	}
+	return a.LookupExact("en", key)
 }
 
 // ResolveLang normalizes preferred to an available language code, falling back to nl -> en -> first loaded.
 func (a *AdminI18n) ResolveLang(preferred string) string {
-	code := strings.ToLower(strings.TrimSpace(preferred))
-	if idx := strings.IndexAny(code, "-_"); idx > 0 {
-		code = code[:idx]
-	}
+	code := normalizeLangCode(preferred)
 	if a == nil || len(a.bundles) == 0 {
 		if code != "" {
 			return code

@@ -71,6 +71,8 @@ Reference Compose and reverse proxy configurations live under [`deploy/`](deploy
    ```sh
    docker compose -f deploy/docker-compose.draft.yml up -d
    ```
+   - **SQLite Draft Index (`DRAFT_INDEX_DB`):** `cmd/cms` maintains a disposable local SQLite WAL + FTS5 metadata/relation/body index at `<tmp>/buddha-cms-draft-index.db` by default (reduces RAM usage via lazy Markdown body loading and enables fast FTS5 admin lists). Mount `DRAFT_INDEX_DB` on a persistent volume for zero-crawl container restarts with diff-based resume via `GIT_SYNC_INTERVAL_SEC`, or set `DRAFT_INDEX_DB=off` to disable it.
+   - **Graceful Shutdown:** `cmd/cms` traps `SIGINT`/`SIGTERM` (30s timeout), draining HTTP requests, active Pagefind/Vite/git-sync background tasks, and closing the SQLite Draft index cleanly on restarts.
 
 ### Optional Dual-Origin Draft Isolation
 
@@ -156,8 +158,8 @@ For example, the cost estimator widget in `buddha-cms-example` (`<cost-simulator
 - [ ] **No `cmd/cms` in Live:** Verify `/admin/`, `/auth/`, and `/api/cms/*` are unreachable on live production hosts.
 - [ ] **Immutable Container Digests (Levels 2–3):** Pin all engine and third-party container images to immutable `@sha256:<digest>` hashes in Compose files, Podman Quadlets, and CI workflows — never deploy `:latest`.
 - [ ] **Unique Secrets:** Generate strong random secrets for `ALTCHA_HMAC_SECRET`, `FORM_RESULTS_SECRET`, and `OIDC_SESSION_SECRET` (`openssl rand -hex 32`).
-- [ ] **Fail-Closed RBAC:** Restrict write permissions in `site/content/permissions.yaml` and `site/schemas/*.yaml` to explicit OIDC groups/emails.
+- [ ] **Fail-Closed RBAC & `widgets` Trust:** Restrict write permissions in `site/content/permissions.yaml` and `site/schemas/*.yaml` to explicit OIDC groups/emails. RBAC fails closed if `permissions.yaml` is missing or omits an `allow:` map. Keep the dedicated **`widgets`** permission restricted to trusted developers/admins because editing `site/widgets/*/*.ts` triggers `vite build` inside `cmd/cms` on Draft.
 - [ ] **Trusted Proxies:** Set `TRUSTED_PROXIES` on `cmd/api` and `cmd/bot` to your actual reverse-proxy IP/CIDR so rate limiting inspects the right client IP.
 - [ ] **SSH Host-Key Pinning:** When using `SFTP`, configure `MEDIA_SFTP_KNOWN_HOSTS` / `MEDIA_SFTP_HOST_KEY` and never enable insecure host-key skipping in production.
-- [ ] **HTTPS + Headers:** Terminate TLS with HSTS at Nginx/Caddy/HAProxy and preserve `nginx-security-headers.conf` / CSP rules.
+- [ ] **HTTPS + Headers:** Terminate TLS with HSTS at Nginx/Caddy/HAProxy and preserve `nginx-security-headers.conf` / CSP rules, including sandboxed `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox` on `/static/media_lib/` in **both Draft and Live** reverse proxies.
 - [ ] **Search Crawlers:** Verify `robots.txt` serves `Disallow: /` on Draft and `Allow: /` + `Sitemap:` on Live.

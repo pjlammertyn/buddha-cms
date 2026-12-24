@@ -16,7 +16,7 @@ This guide walks through starting the frontend bundle, CMS preview server (`cmd/
 2. Copy the per-service environment templates as needed — [`.env.draft.cms.example`](.env.draft.cms.example), [`.env.draft.api.example`](.env.draft.api.example), [`.env.draft.bot.example`](.env.draft.bot.example), [`.env.draft.llm.example`](.env.draft.llm.example), [`.env.live.api.example`](.env.live.api.example), [`.env.live.bot.example`](.env.live.bot.example), and [`.env.live.llm.example`](.env.live.llm.example) — into local `.env.dev` / `.env.draft` / `.env.live` files.
    - Out of the box, local development works with **zero external services**:
      - Without `GIT_PROVIDER` / `GIT_TOKEN`, `cmd/cms` runs in **local filesystem dev mode**, reading and writing `./site/content` (and `./site/static`) directly on disk while keeping a `live` baseline snapshot in memory for Review Diff (`draft` -> `live` always refers to your **site content repository**, whereas `buddha-cms` engine development targets `main`; set `GIT_PROVIDER=memory` for ephemeral in-memory mode).
-     - OIDC login (e.g. Microsoft Entra ID) is gated behind `-oidc` / `OIDC_ENABLED=true` (disabled by default in local dev). When enabled, claim-based allow/deny access for Media Library, Forms, Templates, Schemas, Site CSS, Publish, and specific content types is controlled via `site/content/permissions.yaml` and `site/schemas/*.yaml`.
+     - OIDC login (e.g. Microsoft Entra ID) is gated behind `-oidc` / `OIDC_ENABLED=true` (disabled by default in local dev). When enabled, claim-based allow/deny access for Media Library, Forms, Templates, Widgets, Schemas, Site CSS, Publish, and specific content types is controlled via `site/content/permissions.yaml` and `site/schemas/*.yaml` (**fails closed** when `permissions.yaml` is missing or omits an `allow:` map).
    - To connect a real Git repository or OIDC provider, fill in the variables in `.env.draft` (see [README.md](README.md#environment-variables)).
 
 ### Encrypted Environment Variables (Varlock)
@@ -180,14 +180,14 @@ From inside `frontend/`:
   ```sh
   varlock run -- go run ./cmd/cms -dev
   ```
-  *(Pass `-dev` or set `DEV_RELOAD=true` to automatically reload templates, Vite asset manifest, and media manifest on change. Draft Pagefind search indexes rebuild automatically in the background after saves/uploads; disable with `-pagefind-auto=false`.)*
+  *(Pass `-dev` or set `DEV_RELOAD=true` to automatically reload templates, Vite asset manifest, and media manifest on change. Draft Pagefind search indexes rebuild automatically in the background after saves/uploads; disable with `-pagefind-auto=false`. Draft metadata, relations, media refs, and lazy Markdown bodies use a local disposable SQLite WAL + FTS5 index configured via `-draft-index-db` / `DRAFT_INDEX_DB` — default `<tmp>/buddha-cms-draft-index.db`, set `off` to disable — enabling fast FTS5 admin lists and warm restarts. `cmd/cms` shuts down gracefully on `SIGINT`/`SIGTERM`, draining HTTP, background rebuilds, and closing the index.)*
 
 Open in your browser:
 - **Draft Preview:** `http://localhost:8080/`
 - **CMS Studio:** `http://localhost:8080/admin/`
 
 In CMS Studio you can:
-- Browse **Content Types** (`/admin/content-types/`) with live debounced search & pagination, and edit any schema-defined content type plus **Site Settings & Layout**. Adding a new content type, template, schema, stylesheet, or custom widget requires **zero Go or engine code changes** — only adding declarative files under `site/schemas/`, `site/templates/`, `site/components/`, `site/widgets/`, `site/forms/`, `site/styles/`, and `site/content/`. See [SITE_AUTHORING.md](SITE_AUTHORING.md).
+- Browse **Content Types** (`/admin/content-types/`) with live debounced search & pagination, and edit any schema-defined content type plus **Site Settings & Layout**. Entity API saves support optimistic concurrency control: `GET /api/cms/entities/{type}/{slug}` returns `sha`, `ETag`, and `Cache-Control: no-store`, and `POST` accepts `expected_sha` / `If-Match` (and `create_only` / `If-None-Match: *` for new entries/slug changes), returning `409 Conflict` with `current_sha`, `last_author`, `last_date`, and `last_message` on concurrent edits. In `<cms-form>`, conflicts preserve unsaved edits and show **Reload latest version**, **Overwrite with my changes**, and **Dismiss** actions. Adding a new content type, template, schema, stylesheet, or custom widget requires **zero Go or engine code changes** — only adding declarative files under `site/schemas/`, `site/templates/`, `site/components/`, `site/widgets/`, `site/forms/`, `site/styles/`, and `site/content/`. See [SITE_AUTHORING.md](SITE_AUTHORING.md).
 - Manage images (client-side WebAssembly WebP conversion) and documents (PDF, DOCX, XLSX, ...) in the **Media Library** (`/admin/media/`).
 - Edit public **Templates** (`/admin/templates/`, with drag-and-drop fields & live AST schema-field validation with exact line numbers and typo suggestions), **Content Type Schema's** (`/admin/schemas/`, which auto-scaffold missing starter detail/overview templates on save), and **Site CSS** (`/admin/css/`, editable `styles/themes/light.css` and `styles/themes/dark.css`, applied automatically via browser/OS `prefers-color-scheme`). When backed by a Git provider (`github`, `gitlab`, `forgejo`, or `memory`), every template, schema, CSS, and content editor includes a **Version History & Diff** modal (`<cms-file-history>`) to inspect older revisions, compare line-by-line diffs between any two commits, and restore a previous version to `Draft`.
 - Inspect the `Live..Draft` diff and merge `Draft -> Live`.
@@ -350,5 +350,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 gofmt -w .
 go vet ./...
 go test -count=1 ./...
-cd frontend && npm run build
+cd frontend && npm run typecheck && npm run test:coverage && npm run build && npm run verify:bundle
+cd e2e && npm ci && npx playwright install chromium && npm test
 ```

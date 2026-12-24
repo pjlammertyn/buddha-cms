@@ -110,15 +110,25 @@ func (f *ForgejoProvider) ListFiles(ctx context.Context, branch, dir string) ([]
 
 func (f *ForgejoProvider) SaveFile(ctx context.Context, branch, path string, content []byte, message string) error {
 	cleanPath := strings.TrimLeft(path, "/")
+	expected, hasExpected := ExpectedSHAFromContext(ctx)
+	createOnly := !hasExpected && CreateOnlyFromContext(ctx)
+
 	method := http.MethodPut
 	var sha string
-	existing, err := f.GetFile(ctx, branch, cleanPath)
-	if err == nil {
-		sha = existing.SHA
-	} else if errors.Is(err, ErrNotFound) {
+	switch {
+	case hasExpected:
+		sha = expected
+	case createOnly:
 		method = http.MethodPost
-	} else {
-		return err
+	default:
+		existing, err := f.GetFile(ctx, branch, cleanPath)
+		if err == nil {
+			sha = existing.SHA
+		} else if errors.Is(err, ErrNotFound) {
+			method = http.MethodPost
+		} else {
+			return err
+		}
 	}
 
 	author := AuthorFromContext(ctx, f.authorName, f.authorEmail)
@@ -137,7 +147,17 @@ func (f *ForgejoProvider) SaveFile(ctx context.Context, branch, path string, con
 		payload["sha"] = sha
 	}
 	endpoint := f.repoURL("/contents/" + escapeGitPath(cleanPath))
-	return doJSON(ctx, f.client, method, endpoint, f.headers(), payload, nil)
+	err := doJSON(ctx, f.client, method, endpoint, f.headers(), payload, nil)
+	if err != nil && (hasExpected || createOnly) {
+		if hasExpected && errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("%w: %v", ErrConflict, err)
+		}
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusUnprocessableEntity) {
+			return fmt.Errorf("%w: %v", ErrConflict, err)
+		}
+	}
+	return err
 }
 
 func (f *ForgejoProvider) CommitBatch(ctx context.Context, branch string, files []BatchFile, message string) error {
@@ -210,10 +230,11 @@ func (f *ForgejoProvider) CompareBranches(ctx context.Context, base, head string
 	var resp struct {
 		TotalCommits int `json:"total_commits"`
 		Files        []struct {
-			Filename  string `json:"filename"`
-			Status    string `json:"status"`
-			Additions int    `json:"additions"`
-			Deletions int    `json:"deletions"`
+			Filename         string `json:"filename"`
+			PreviousFilename string `json:"previous_filename"`
+			Status           string `json:"status"`
+			Additions        int    `json:"additions"`
+			Deletions        int    `json:"deletions"`
 		} `json:"files"`
 	}
 	if err := doJSON(ctx, f.client, http.MethodGet, endpoint, f.headers(), nil, &resp); err != nil {
@@ -228,10 +249,11 @@ func (f *ForgejoProvider) CompareBranches(ctx context.Context, base, head string
 	}
 	for _, file := range resp.Files {
 		diff.Files = append(diff.Files, DiffFile{
-			Path:      file.Filename,
-			Status:    file.Status,
-			Additions: file.Additions,
-			Deletions: file.Deletions,
+			Path:         file.Filename,
+			PreviousPath: file.PreviousFilename,
+			Status:       file.Status,
+			Additions:    file.Additions,
+			Deletions:    file.Deletions,
 		})
 	}
 	return diff, nil

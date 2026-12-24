@@ -227,3 +227,155 @@ func TestPrepareReplaceMediaBatchAndFileBatch(t *testing.T) {
 		t.Fatal("expected unsafe SVG overwrite to be rejected")
 	}
 }
+
+func TestValidateSVGAllowlistAndBypassDefenses(t *testing.T) {
+	malicious := []struct {
+		name string
+		svg  string
+	}{
+		{"namespaced_svg_script", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></svg>`},
+		{"namespaced_xhtml_script", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml"><h:script>alert(1)</h:script></svg>`},
+		{"namespaced_foreign_object", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject><div/></s:foreignObject></svg>`},
+		{"entity_encoded_javascript", `<svg xmlns="http://www.w3.org/2000/svg"><use href="&#106;avascript:alert(1)"/></svg>`},
+		{"whitespace_obfuscated_javascript", `<svg xmlns="http://www.w3.org/2000/svg"><use href="java&#x09;script:alert(1)"/></svg>`},
+		{"onload_attr", `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`},
+		{"uppercase_onclick_attr", `<svg xmlns="http://www.w3.org/2000/svg"><rect ONCLICK="alert(1)"/></svg>`},
+		{"child_onmouseover_attr", `<svg xmlns="http://www.w3.org/2000/svg"><g><circle onmouseover="alert(1)" r="5"/></g></svg>`},
+		{"smil_animate", `<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" to="javascript:alert(1)"/></svg>`},
+		{"smil_set", `<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="onbegin" to="alert(1)"/></svg>`},
+		{"external_use_href", `<svg xmlns="http://www.w3.org/2000/svg"><use href="https://evil.example/x.svg#a"/></svg>`},
+		{"data_use_xlink_href", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="data:image/svg+xml;base64,PHN2Zy8+"/></svg>`},
+		{"image_element", `<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/track.png"/></svg>`},
+		{"feimage_element", `<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="https://evil.example/x"/></filter></svg>`},
+		{"handler_element", `<svg xmlns="http://www.w3.org/2000/svg"><handler>alert(1)</handler></svg>`},
+		{"anchor_element", `<svg xmlns="http://www.w3.org/2000/svg"><a><text>click</text></a></svg>`},
+		{"xml_stylesheet_pi", `<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>`},
+		{"doctype_entity", `<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>`},
+		{"style_import", `<svg xmlns="http://www.w3.org/2000/svg"><style>@import url("https://evil.example/a.css");</style></svg>`},
+		{"style_import_xml_comment_split", `<svg xmlns="http://www.w3.org/2000/svg"><style>@imp<!-- -->ort url("https://evil.example/a.css");</style></svg>`},
+		{"style_import_css_comment_split", `<svg xmlns="http://www.w3.org/2000/svg"><style>@imp/*x*/ort url("https://evil.example/a.css");</style></svg>`},
+		{"style_css_backslash_escape", `<svg xmlns="http://www.w3.org/2000/svg"><style>@\69 mport "x";</style></svg>`},
+		{"style_attr_external_url", `<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill: url(https://evil.example/track.svg#a)"/></svg>`},
+		{"fill_attr_external_url", `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.example/g#a)"/></svg>`},
+		{"malformed_xml", `<svg xmlns="http://www.w3.org/2000/svg"><unclosed>`},
+		{"non_svg_root", `<html><body/></html>`},
+		{"empty_payload", `   `},
+		{"nul_byte", "<svg xmlns=\"http://www.w3.org/2000/svg\">\x00</svg>"},
+	}
+
+	for _, tc := range malicious {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if err := ValidateSVG([]byte(tc.svg)); err == nil {
+				t.Fatalf("expected malicious SVG %q to be rejected, but ValidateSVG returned nil", tc.name)
+			}
+		})
+	}
+
+	benign := []struct {
+		name string
+		svg  string
+	}{
+		{"simple_shapes", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><rect x="1" y="1" width="98" height="38" fill="#fff"/><circle cx="20" cy="20" r="10"/><path d="M10 10h20"/><text x="40" y="25">Hello</text></svg>`},
+		{"rich_static_svg", `<?xml version="1.0" encoding="UTF-8"?>
+<!-- decorative icon -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64" data-name="Layer 1">
+  <defs>
+    <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#14b8a6"/>
+    </linearGradient>
+    <clipPath id="c1"><rect x="0" y="0" width="64" height="64" rx="8"/></clipPath>
+    <filter id="blur1"><feGaussianBlur stdDeviation="2"/></filter>
+    <path id="p1" d="M8 8h48v48H8z"/>
+  </defs>
+  <style>.cls-1 { fill: url(#g1); stroke: #0f766e; }</style>
+  <g clip-path="url(#c1)" filter="url(#blur1)">
+    <use href="#p1" class="cls-1"/>
+    <use xlink:href="#p1" style="fill:#0f766e;opacity:0.9"/>
+  </g>
+</svg>`},
+	}
+
+	for _, tc := range benign {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			if err := ValidateSVG([]byte(tc.svg)); err != nil {
+				t.Fatalf("expected benign SVG %q to be accepted, got error: %v", tc.name, err)
+			}
+		})
+	}
+
+	// Validate real repo SVGs when present.
+	for _, pattern := range []string{
+		filepath.Join("..", "..", "site", "media_lib", "*", "*.svg"),
+		filepath.Join("..", "..", "starters", "*", "static", "*.svg"),
+	} {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatalf("glob %q: %v", pattern, err)
+		}
+		for _, match := range matches {
+			raw, err := os.ReadFile(match)
+			if err != nil {
+				t.Fatalf("read %s: %v", match, err)
+			}
+			if err := ValidateSVG(raw); err != nil {
+				t.Fatalf("expected repo SVG %s to pass ValidateSVG, got error: %v", match, err)
+			}
+		}
+	}
+}
+
+func TestDeployProxyConfigsSandboxMediaLibCSP(t *testing.T) {
+	const wantSandboxCSP = `default-src 'none'; style-src 'unsafe-inline'; sandbox`
+
+	proxyFiles := []string{
+		filepath.Join("..", "..", "deploy", "nginx.live.conf"),
+		filepath.Join("..", "..", "deploy", "nginx.draft.conf"),
+		filepath.Join("..", "..", "deploy", "Caddyfile.live"),
+		filepath.Join("..", "..", "deploy", "Caddyfile.draft"),
+		filepath.Join("..", "..", "deploy", "haproxy.live.cfg"),
+		filepath.Join("..", "..", "deploy", "haproxy.draft.cfg"),
+	}
+
+	for _, file := range proxyFiles {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		content := string(raw)
+		if !strings.Contains(content, "/static/media_lib/") {
+			t.Fatalf("%s must configure /static/media_lib/ explicitly", file)
+		}
+		if !strings.Contains(content, wantSandboxCSP) {
+			t.Fatalf("%s must enforce sandboxed CSP %q for /static/media_lib/", file, wantSandboxCSP)
+		}
+
+		if strings.Contains(filepath.Base(file), "nginx.") {
+			start := strings.Index(content, "location /static/media_lib/")
+			if start < 0 {
+				t.Fatalf("%s missing location /static/media_lib/ block", file)
+			}
+			block := content[start:]
+			end := strings.IndexByte(block, '}')
+			if end < 0 {
+				t.Fatalf("%s unclosed location /static/media_lib/ block", file)
+			}
+			block = block[:end+1]
+			var activeLines []string
+			for _, line := range strings.Split(block, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "#") {
+					continue
+				}
+				activeLines = append(activeLines, trimmed)
+			}
+			active := strings.Join(activeLines, "\n")
+			if strings.Contains(active, "security-headers.conf") {
+				t.Fatalf("%s location /static/media_lib/ must not include security-headers.conf", file)
+			}
+			if strings.Contains(active, "script-src") {
+				t.Fatalf("%s location /static/media_lib/ must not contain script-src", file)
+			}
+		}
+	}
+}

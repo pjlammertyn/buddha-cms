@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -311,7 +312,40 @@ func (s *cmsServer) setLastSyncedSHA(sha string) {
 	}
 	s.draftCacheMu.Lock()
 	s.lastSyncedSHA = sha
+	idx := s.draftIndex
 	s.draftCacheMu.Unlock()
+	if idx != nil {
+		_ = idx.SetLastSyncedSHA(context.Background(), sha)
+	}
+}
+
+func stripNonComponentMarkdown(site *content.SiteData) {
+	if site == nil {
+		return
+	}
+	for _, list := range site.EntityLists {
+		for _, e := range list {
+			if e == nil || e.Markdown == "" {
+				continue
+			}
+			if e.Type == "page" && strings.Contains(e.Markdown, ":::component:") {
+				continue
+			}
+			e.Markdown = ""
+		}
+	}
+}
+
+func cloneEntityWithStrippedMarkdown(ent *content.Entity, sc *content.Schema) *content.Entity {
+	if ent == nil || ent.Markdown == "" {
+		return ent
+	}
+	if sc != nil && sc.Name == "page" && strings.Contains(ent.Markdown, ":::component:") {
+		return ent
+	}
+	cp := *ent
+	cp.Markdown = ""
+	return &cp
 }
 
 // refreshDraftCache unconditionally reloads Draft schemas and content from Git in parallel
@@ -322,11 +356,21 @@ func (s *cmsServer) refreshDraftCache(ctx context.Context) (*content.SiteData, m
 	return s.refreshDraftCacheLocked(ctx)
 }
 
-func (s *cmsServer) refreshDraftCacheLocked(ctx context.Context) (*content.SiteData, map[string][]byte, []*content.Schema, error) {
+func (s *cmsServer) refreshDraftCacheSiteLocked(ctx context.Context) (*content.SiteData, []*content.Schema, error) {
 	start := time.Now()
 	site, files, schemas, schemaFiles, err := s.fetchDraftSiteUncached(ctx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
+	}
+	fileCount := len(files)
+
+	if s.draftIndex != nil {
+		if idxErr := s.draftIndex.Rebuild(ctx, site, files, schemaFiles, ""); idxErr != nil {
+			log.Printf("draft-index: rebuild warning (falling back to in-memory cache): %v", idxErr)
+		} else {
+			stripNonComponentMarkdown(site)
+			files = nil
+		}
 	}
 
 	s.draftCacheMu.Lock()
@@ -340,16 +384,68 @@ func (s *cmsServer) refreshDraftCacheLocked(ctx context.Context) (*content.SiteD
 	if r := s.getRenderer(); r != nil {
 		r.SetSchemas(schemas)
 	}
-	log.Printf("draft-cache: loaded %d schema(s) and %d content file(s) from %s in %s", len(schemas), len(files), s.draftBranch, time.Since(start).Round(time.Millisecond))
-	return site, cloneFilesMap(files), schemas, nil
+	log.Printf("draft-cache: loaded %d schema(s) and %d content file(s) from %s in %s (indexed=%v)", len(schemas), fileCount, s.draftBranch, time.Since(start).Round(time.Millisecond), s.draftIndex != nil && files == nil)
+	return site, schemas, nil
+}
+
+func (s *cmsServer) refreshDraftCacheLocked(ctx context.Context) (*content.SiteData, map[string][]byte, []*content.Schema, error) {
+	site, schemas, err := s.refreshDraftCacheSiteLocked(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	s.draftCacheMu.RLock()
+	cachedFiles := s.draftCacheFiles
+	idx := s.draftIndex
+	s.draftCacheMu.RUnlock()
+	if cachedFiles != nil {
+		return site, cloneFilesMap(cachedFiles), schemas, nil
+	}
+	if idx != nil {
+		files, err := idx.LoadAllRawFiles(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return site, files, schemas, nil
+	}
+	return site, map[string][]byte{}, schemas, nil
 }
 
 // warmDraftCache preloads the Draft site cache at container startup and records the initial HEAD SHA.
+// When a populated SQLite draft index exists, it resumes from disk without a full Git crawl and
+// runs diff-based sync if the remote HEAD SHA has moved.
 func (s *cmsServer) warmDraftCache(ctx context.Context) error {
 	if !isRemoteGitStore(s.store) {
 		return nil
 	}
 	headSHA := latestBranchSHA(ctx, s.store, s.draftBranch)
+
+	if s.draftIndex != nil {
+		storedSHA := s.draftIndex.GetLastSyncedSHA(ctx)
+		if storedSHA != "" && s.draftIndex.HasData(ctx) {
+			site, schemas, schemaFiles, err := s.draftIndex.LoadSiteDataMetadata(ctx)
+			if err == nil && site != nil {
+				s.draftCacheMu.Lock()
+				s.draftCacheSite = site
+				s.draftCacheFiles = nil
+				s.draftCacheSchemas = schemas
+				s.draftCacheSchemaFiles = schemaFiles
+				s.draftCacheLoaded = true
+				s.lastSyncedSHA = storedSHA
+				s.draftCacheMu.Unlock()
+				if r := s.getRenderer(); r != nil {
+					r.SetSchemas(schemas)
+				}
+				if headSHA != "" && headSHA != storedSHA {
+					if _, err := s.syncFromGitIfChanged(ctx); err != nil {
+						log.Printf("draft-index: resume diff-sync warning: %v", err)
+					}
+				}
+				return nil
+			}
+			log.Printf("draft-index: resume from SQLite failed (falling back to full load): %v", err)
+		}
+	}
+
 	if _, _, _, err := s.refreshDraftCache(ctx); err != nil {
 		return err
 	}
@@ -359,8 +455,29 @@ func (s *cmsServer) warmDraftCache(ctx context.Context) error {
 	return nil
 }
 
-// patchDraftCacheFile updates a single content/ or schemas/ file in the in-memory Draft cache
-// and rebuilds SiteData locally without making any extra Git read requests.
+func (s *cmsServer) isDraftCacheLoaded() bool {
+	s.draftCacheMu.RLock()
+	loaded := s.draftCacheLoaded
+	s.draftCacheMu.RUnlock()
+	return loaded
+}
+
+func isSchemaCachePath(clean string) bool {
+	dir := path.Dir(clean)
+	return (dir == "site/schemas" || dir == "schemas") && (strings.HasSuffix(clean, ".yaml") || strings.HasSuffix(clean, ".yml"))
+}
+
+func isSettingsCachePath(clean string) bool {
+	return clean == "site/content/settings.yaml" || clean == "content/settings.yaml"
+}
+
+func isMarkdownContentCachePath(clean string) bool {
+	return (strings.HasPrefix(clean, "site/content/") || strings.HasPrefix(clean, "content/")) && strings.HasSuffix(clean, ".md")
+}
+
+// patchDraftCacheFile updates a single content/ or schemas/ file in the in-memory Draft cache.
+// Markdown entities and non-language settings updates patch SiteData incrementally in O(deg)
+// without re-parsing the entire site or making extra Git read requests.
 func (s *cmsServer) patchDraftCacheFile(repoPath string, data []byte) {
 	if !isRemoteGitStore(s.store) {
 		return
@@ -373,10 +490,30 @@ func (s *cmsServer) patchDraftCacheFile(repoPath string, data []byte) {
 		return
 	}
 
+	useIndex := s.draftIndex != nil && s.draftCacheFiles == nil
+	rawFilesForRebuild := func() (map[string][]byte, bool) {
+		if s.draftCacheFiles != nil {
+			return s.draftCacheFiles, true
+		}
+		if s.draftIndex == nil {
+			return nil, false
+		}
+		files, err := s.draftIndex.LoadAllRawFiles(context.Background())
+		if err != nil {
+			return nil, false
+		}
+		return files, true
+	}
+
 	dataCopy := append([]byte(nil), data...)
 	switch {
-	case (path.Dir(clean) == "site/schemas" || path.Dir(clean) == "schemas") && (strings.HasSuffix(clean, ".yaml") || strings.HasSuffix(clean, ".yml")):
+	case isSchemaCachePath(clean):
 		if s.draftCacheSchemaFiles == nil {
+			s.draftCacheLoaded = false
+			return
+		}
+		rawFiles, ok := rawFilesForRebuild()
+		if !ok {
 			s.draftCacheLoaded = false
 			return
 		}
@@ -386,34 +523,106 @@ func (s *cmsServer) patchDraftCacheFile(repoPath string, data []byte) {
 			s.draftCacheLoaded = false
 			return
 		}
-		site, err := content.LoadFromFilesWithSchemas(s.draftCacheFiles, schemas)
+		site, err := content.LoadFromFilesWithSchemas(rawFiles, schemas)
 		if err != nil {
 			s.draftCacheLoaded = false
 			return
+		}
+		if useIndex {
+			if err := s.draftIndex.Rebuild(context.Background(), site, rawFiles, s.draftCacheSchemaFiles, s.lastSyncedSHA); err != nil {
+				s.draftCacheLoaded = false
+				return
+			}
+			stripNonComponentMarkdown(site)
 		}
 		s.draftCacheSchemas = schemas
 		s.draftCacheSite = site
 		if r := s.getRenderer(); r != nil {
 			r.SetSchemas(schemas)
 		}
-	case clean == "site/content/settings.yaml" || clean == "content/settings.yaml" ||
-		((strings.HasPrefix(clean, "site/content/") || strings.HasPrefix(clean, "content/")) && strings.HasSuffix(clean, ".md")):
-		if s.draftCacheFiles == nil {
-			s.draftCacheLoaded = false
-			return
-		}
-		putSiteFile(s.draftCacheFiles, clean, dataCopy)
-		site, err := content.LoadFromFilesWithSchemas(s.draftCacheFiles, s.draftCacheSchemas)
+	case isSettingsCachePath(clean):
+		parsed, err := content.ParseSiteSettings(clean, dataCopy)
 		if err != nil {
 			s.draftCacheLoaded = false
 			return
 		}
+		if !useIndex {
+			if s.draftCacheFiles == nil {
+				s.draftCacheLoaded = false
+				return
+			}
+			putSiteFile(s.draftCacheFiles, clean, dataCopy)
+		}
+		if s.draftCacheSite != nil &&
+			s.draftCacheSite.Settings.DefaultLanguage == parsed.DefaultLanguage &&
+			slices.Equal(s.draftCacheSite.Settings.Languages, parsed.Languages) {
+			if useIndex {
+				if err := s.draftIndex.UpsertSettings(context.Background(), clean, dataCopy, parsed); err != nil {
+					s.draftCacheLoaded = false
+					return
+				}
+			}
+			s.draftCacheSite = s.draftCacheSite.WithUpdatedSettings(parsed)
+			return
+		}
+		rawFiles, ok := rawFilesForRebuild()
+		if !ok {
+			s.draftCacheLoaded = false
+			return
+		}
+		putSiteFile(rawFiles, clean, dataCopy)
+		site, err := content.LoadFromFilesWithSchemas(rawFiles, s.draftCacheSchemas)
+		if err != nil {
+			s.draftCacheLoaded = false
+			return
+		}
+		if useIndex {
+			if err := s.draftIndex.Rebuild(context.Background(), site, rawFiles, s.draftCacheSchemaFiles, s.lastSyncedSHA); err != nil {
+				s.draftCacheLoaded = false
+				return
+			}
+			stripNonComponentMarkdown(site)
+		}
 		s.draftCacheSite = site
+	case isMarkdownContentCachePath(clean):
+		if !useIndex {
+			if s.draftCacheFiles == nil {
+				s.draftCacheLoaded = false
+				return
+			}
+			putSiteFile(s.draftCacheFiles, clean, dataCopy)
+		}
+		if s.draftCacheSite == nil {
+			s.draftCacheLoaded = false
+			return
+		}
+		sc := s.draftCacheSite.SchemasByFolder[path.Dir(clean)]
+		if sc == nil || sc.IsSingleton() {
+			return
+		}
+		ent, err := s.draftCacheSite.ValidateEntityUpsert(clean, dataCopy, sc)
+		if err != nil {
+			s.draftCacheLoaded = false
+			return
+		}
+		if useIndex {
+			if err := s.draftIndex.UpsertEntity(context.Background(), ent, dataCopy, sc, s.draftCacheSchemas); err != nil {
+				s.draftCacheLoaded = false
+				return
+			}
+			ent = cloneEntityWithStrippedMarkdown(ent, sc)
+		}
+		nextSite, err := s.draftCacheSite.WithUpsertedEntity(ent, sc)
+		if err != nil {
+			s.draftCacheLoaded = false
+			return
+		}
+		s.draftCacheSite = nextSite
 	}
 }
 
 // deleteDraftCacheFile removes a deleted content/ or schemas/ file from the in-memory Draft cache
-// and rebuilds SiteData locally without extra Git read requests.
+// incrementally for Markdown entities (zero extra Git read requests).
 func (s *cmsServer) deleteDraftCacheFile(repoPath string) {
 	if !isRemoteGitStore(s.store) {
 		return
@@ -426,38 +635,282 @@ func (s *cmsServer) deleteDraftCacheFile(repoPath string) {
 		return
 	}
 
+	useIndex := s.draftIndex != nil && s.draftCacheFiles == nil
+	rawFilesForRebuild := func() (map[string][]byte, bool) {
+		if s.draftCacheFiles != nil {
+			return s.draftCacheFiles, true
+		}
+		if s.draftIndex == nil {
+			return nil, false
+		}
+		files, err := s.draftIndex.LoadAllRawFiles(context.Background())
+		if err != nil {
+			return nil, false
+		}
+		return files, true
+	}
+
 	switch {
-	case (path.Dir(clean) == "site/schemas" || path.Dir(clean) == "schemas") && (strings.HasSuffix(clean, ".yaml") || strings.HasSuffix(clean, ".yml")):
+	case isSchemaCachePath(clean):
+		rawFiles, ok := rawFilesForRebuild()
+		if !ok {
+			s.draftCacheLoaded = false
+			return
+		}
 		removeSiteFile(s.draftCacheSchemaFiles, clean)
 		schemas, err := parseSchemasFromMap(s.draftCacheSchemaFiles)
 		if err != nil {
 			s.draftCacheLoaded = false
 			return
 		}
-		site, err := content.LoadFromFilesWithSchemas(s.draftCacheFiles, schemas)
+		site, err := content.LoadFromFilesWithSchemas(rawFiles, schemas)
 		if err != nil {
 			s.draftCacheLoaded = false
 			return
+		}
+		if useIndex {
+			if err := s.draftIndex.Rebuild(context.Background(), site, rawFiles, s.draftCacheSchemaFiles, s.lastSyncedSHA); err != nil {
+				s.draftCacheLoaded = false
+				return
+			}
+			stripNonComponentMarkdown(site)
 		}
 		s.draftCacheSchemas = schemas
 		s.draftCacheSite = site
 		if r := s.getRenderer(); r != nil {
 			r.SetSchemas(schemas)
 		}
-	case clean == "site/content/settings.yaml" || clean == "content/settings.yaml" ||
-		((strings.HasPrefix(clean, "site/content/") || strings.HasPrefix(clean, "content/")) && strings.HasSuffix(clean, ".md")):
-		removeSiteFile(s.draftCacheFiles, clean)
-		site, err := content.LoadFromFilesWithSchemas(s.draftCacheFiles, s.draftCacheSchemas)
+	case isSettingsCachePath(clean):
+		rawFiles, ok := rawFilesForRebuild()
+		if !ok {
+			s.draftCacheLoaded = false
+			return
+		}
+		removeSiteFile(rawFiles, clean)
+		site, err := content.LoadFromFilesWithSchemas(rawFiles, s.draftCacheSchemas)
 		if err != nil {
 			s.draftCacheLoaded = false
 			return
 		}
+		if useIndex {
+			if err := s.draftIndex.Rebuild(context.Background(), site, rawFiles, s.draftCacheSchemaFiles, s.lastSyncedSHA); err != nil {
+				s.draftCacheLoaded = false
+				return
+			}
+			stripNonComponentMarkdown(site)
+		}
 		s.draftCacheSite = site
+	case isMarkdownContentCachePath(clean):
+		if !useIndex {
+			removeSiteFile(s.draftCacheFiles, clean)
+		}
+		if s.draftCacheSite == nil {
+			s.draftCacheLoaded = false
+			return
+		}
+		nextSite, deleted, err := s.draftCacheSite.WithDeletedEntity(clean)
+		if err != nil {
+			s.draftCacheLoaded = false
+			return
+		}
+		if useIndex {
+			if _, idxErr := s.draftIndex.DeleteEntity(context.Background(), clean, s.draftCacheSchemas); idxErr != nil {
+				s.draftCacheLoaded = false
+				return
+			}
+		}
+		if deleted {
+			s.draftCacheSite = nextSite
+		}
 	}
+}
+
+// applyDraftCacheBatch applies a multi-file content diff atomically under draftCacheMu
+// with zero extra Git reads. It tries incremental CoW updates first and falls back to
+// a local LoadFromFilesWithSchemas rebuild if ordering/language changes require it.
+func (s *cmsServer) applyDraftCacheBatch(updated map[string][]byte, deleted []string) bool {
+	if !isRemoteGitStore(s.store) {
+		return false
+	}
+	s.draftCacheMu.Lock()
+	defer s.draftCacheMu.Unlock()
+	if !s.draftCacheLoaded {
+		return false
+	}
+	useIndex := s.draftIndex != nil && s.draftCacheFiles == nil
+	if !useIndex && s.draftCacheFiles == nil {
+		return false
+	}
+
+	if !useIndex {
+		for p, data := range updated {
+			clean := cleanSiteFileKey(p)
+			if isSettingsCachePath(clean) || isMarkdownContentCachePath(clean) {
+				putSiteFile(s.draftCacheFiles, clean, append([]byte(nil), data...))
+			}
+		}
+		for _, p := range deleted {
+			clean := cleanSiteFileKey(p)
+			if isSettingsCachePath(clean) || isMarkdownContentCachePath(clean) {
+				removeSiteFile(s.draftCacheFiles, clean)
+			}
+		}
+	}
+
+	site := s.draftCacheSite
+	incrementalOK := site != nil
+	type pendingIndexOp struct {
+		isSettings bool
+		isDelete   bool
+		cleanPath  string
+		data       []byte
+		ent        *content.Entity
+		sc         *content.Schema
+		settings   content.SiteSettings
+	}
+	var idxOps []pendingIndexOp
+
+	if incrementalOK {
+		updatedPaths := make([]string, 0, len(updated))
+		for p := range updated {
+			updatedPaths = append(updatedPaths, p)
+		}
+		sort.Strings(updatedPaths)
+		for _, p := range updatedPaths {
+			clean := cleanSiteFileKey(p)
+			data := updated[p]
+			switch {
+			case isSettingsCachePath(clean):
+				parsed, err := content.ParseSiteSettings(clean, data)
+				if err != nil || site.Settings.DefaultLanguage != parsed.DefaultLanguage || !slices.Equal(site.Settings.Languages, parsed.Languages) {
+					incrementalOK = false
+					break
+				}
+				site = site.WithUpdatedSettings(parsed)
+				if useIndex {
+					idxOps = append(idxOps, pendingIndexOp{isSettings: true, cleanPath: clean, data: append([]byte(nil), data...), settings: parsed})
+				}
+			case isMarkdownContentCachePath(clean):
+				sc := site.SchemasByFolder[path.Dir(clean)]
+				if sc == nil || sc.IsSingleton() {
+					continue
+				}
+				ent, err := site.ValidateEntityUpsert(clean, data, sc)
+				if err != nil {
+					incrementalOK = false
+					break
+				}
+				memEnt := ent
+				if useIndex {
+					idxOps = append(idxOps, pendingIndexOp{cleanPath: clean, data: append([]byte(nil), data...), ent: ent, sc: sc})
+					memEnt = cloneEntityWithStrippedMarkdown(ent, sc)
+				}
+				nextSite, err := site.WithUpsertedEntity(memEnt, sc)
+				if err != nil {
+					incrementalOK = false
+					break
+				}
+				site = nextSite
+			}
+			if !incrementalOK {
+				break
+			}
+		}
+	}
+	if incrementalOK {
+		for _, p := range deleted {
+			clean := cleanSiteFileKey(p)
+			if isSettingsCachePath(clean) {
+				incrementalOK = false
+				break
+			}
+			if isMarkdownContentCachePath(clean) {
+				nextSite, isDeleted, err := site.WithDeletedEntity(clean)
+				if err != nil {
+					incrementalOK = false
+					break
+				}
+				if useIndex {
+					idxOps = append(idxOps, pendingIndexOp{isDelete: true, cleanPath: clean})
+				}
+				if isDeleted {
+					site = nextSite
+				}
+			}
+		}
+	}
+
+	if incrementalOK {
+		if useIndex {
+			ctx := context.Background()
+			for _, op := range idxOps {
+				var opErr error
+				switch {
+				case op.isSettings:
+					opErr = s.draftIndex.UpsertSettings(ctx, op.cleanPath, op.data, op.settings)
+				case op.isDelete:
+					_, opErr = s.draftIndex.DeleteEntity(ctx, op.cleanPath, s.draftCacheSchemas)
+				default:
+					opErr = s.draftIndex.UpsertEntity(ctx, op.ent, op.data, op.sc, s.draftCacheSchemas)
+				}
+				if opErr != nil {
+					incrementalOK = false
+					break
+				}
+			}
+		}
+		if incrementalOK {
+			s.draftCacheSite = site
+			return true
+		}
+	}
+
+	var rawFiles map[string][]byte
+	if useIndex {
+		loaded, err := s.draftIndex.LoadAllRawFiles(context.Background())
+		if err != nil {
+			s.draftCacheLoaded = false
+			return false
+		}
+		rawFiles = loaded
+		for p, data := range updated {
+			clean := cleanSiteFileKey(p)
+			if isSettingsCachePath(clean) || isMarkdownContentCachePath(clean) {
+				putSiteFile(rawFiles, clean, append([]byte(nil), data...))
+			}
+		}
+		for _, p := range deleted {
+			clean := cleanSiteFileKey(p)
+			if isSettingsCachePath(clean) || isMarkdownContentCachePath(clean) {
+				removeSiteFile(rawFiles, clean)
+			}
+		}
+	} else {
+		rawFiles = s.draftCacheFiles
+	}
+
+	rebuilt, err := content.LoadFromFilesWithSchemas(rawFiles, s.draftCacheSchemas)
+	if err != nil {
+		s.draftCacheLoaded = false
+		return false
+	}
+	if useIndex {
+		if err := s.draftIndex.Rebuild(context.Background(), rebuilt, rawFiles, s.draftCacheSchemaFiles, s.lastSyncedSHA); err != nil {
+			s.draftCacheLoaded = false
+			return false
+		}
+		stripNonComponentMarkdown(rebuilt)
+	}
+	s.draftCacheSite = rebuilt
+	return true
 }
 
 func (s *cmsServer) invalidateDraftCache() {
 	s.draftCacheMu.Lock()
 	s.draftCacheLoaded = false
+	idx := s.draftIndex
 	s.draftCacheMu.Unlock()
+	if idx != nil {
+		_ = idx.ClearLastSyncedSHA(context.Background())
+	}
 }

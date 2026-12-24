@@ -174,52 +174,49 @@ type visualEditLabels struct {
 	MoreActions    string
 }
 
-func visualEditLabelsForLang(lang string) visualEditLabels {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "nl":
-		return visualEditLabels{
-			EditContent:    "Inhoud bewerken",
-			EditMetadata:   "Metadata bewerken",
-			EditSEO:        "SEO bewerken",
-			EditComponent:  "Component bewerken",
-			EditTemplate:   "Template bewerken",
-			AdminDashboard: "Admin Dashboard",
-			HideOverlay:    "Bewerkingsknoppen verbergen",
-			ShowOverlay:    "Concept bewerken inschakelen",
-			MoreActions:    "Meer acties",
+func defaultVisualEditLabels() visualEditLabels {
+	return visualEditLabels{
+		EditContent:    "Edit content",
+		EditMetadata:   "Edit metadata",
+		EditSEO:        "Edit SEO",
+		EditComponent:  "Edit component",
+		EditTemplate:   "Edit template",
+		AdminDashboard: "Admin Dashboard",
+		HideOverlay:    "Hide edit overlay",
+		ShowOverlay:    "Enable Draft edit mode",
+		MoreActions:    "More actions",
+	}
+}
+
+func visualEditLabelsForLang(i18n *AdminI18n, lang string) visualEditLabels {
+	l := defaultVisualEditLabels()
+	if i18n == nil {
+		return l
+	}
+	pick := func(key, fallback string) string {
+		if v, ok := i18n.Lookup(lang, key); ok {
+			return v
 		}
-	case "fr":
-		return visualEditLabels{
-			EditContent:    "Modifier le contenu",
-			EditMetadata:   "Modifier les métadonnées",
-			EditSEO:        "Modifier le SEO",
-			EditComponent:  "Modifier le composant",
-			EditTemplate:   "Modifier le modèle",
-			AdminDashboard: "Tableau de bord Admin",
-			HideOverlay:    "Masquer les boutons d'édition",
-			ShowOverlay:    "Activer l'édition Brouillon",
-			MoreActions:    "Plus d'actions",
-		}
-	default:
-		return visualEditLabels{
-			EditContent:    "Edit content",
-			EditMetadata:   "Edit metadata",
-			EditSEO:        "Edit SEO",
-			EditComponent:  "Edit component",
-			EditTemplate:   "Edit template",
-			AdminDashboard: "Admin Dashboard",
-			HideOverlay:    "Hide edit overlay",
-			ShowOverlay:    "Enable Draft edit mode",
-			MoreActions:    "More actions",
-		}
+		return fallback
+	}
+	return visualEditLabels{
+		EditContent:    pick("visual_edit.edit_content", l.EditContent),
+		EditMetadata:   pick("visual_edit.edit_metadata", l.EditMetadata),
+		EditSEO:        pick("visual_edit.edit_seo", l.EditSEO),
+		EditComponent:  pick("visual_edit.edit_component", l.EditComponent),
+		EditTemplate:   pick("visual_edit.edit_template", l.EditTemplate),
+		AdminDashboard: pick("visual_edit.admin_dashboard", l.AdminDashboard),
+		HideOverlay:    pick("visual_edit.hide_overlay", l.HideOverlay),
+		ShowOverlay:    pick("visual_edit.show_overlay", l.ShowOverlay),
+		MoreActions:    pick("visual_edit.more_actions", l.MoreActions),
 	}
 }
 
 // visualEditOverlaySnippet returns a self-contained, Draft-only style + script snippet
 // implementing a Primo.build-style hover frame and floating Edit button over [data-cms-edit] blocks.
 // It is never injected into Live builds.
-func visualEditOverlaySnippet(lang string) string {
-	l := visualEditLabelsForLang(lang)
+func visualEditOverlaySnippet(i18n *AdminI18n, lang string) string {
+	l := visualEditLabelsForLang(i18n, lang)
 	return fmt.Sprintf(`
 <style data-cms-ve>
 .cms-ve-frame {

@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -211,5 +214,171 @@ func TestAuthorFromContext(t *testing.T) {
 	got := AuthorFromContext(ctxWithUser, "CMS Bot", "cms@example.com")
 	if got.Name != "Dr. Alice" || got.Email != "alice@hospital.org" {
 		t.Fatalf("unexpected context author: %+v", got)
+	}
+}
+
+func TestOptimisticConcurrencyAcrossProviders(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. MemoryProvider
+	mem, err := NewMemoryProvider()
+	if err != nil {
+		t.Fatalf("NewMemoryProvider: %v", err)
+	}
+	if err := mem.SaveFile(WithCreateOnly(ctx), "draft", "content/a.md", []byte("v1"), "create"); err != nil {
+		t.Fatalf("memory create-only failed: %v", err)
+	}
+	if err := mem.SaveFile(WithCreateOnly(ctx), "draft", "content/a.md", []byte("dup"), "dup"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected memory create-only conflict, got %v", err)
+	}
+	fc1, err := mem.GetFile(ctx, "draft", "content/a.md")
+	if err != nil || fc1.SHA == "" || fc1.SHA == "mem" {
+		t.Fatalf("expected real content SHA from MemoryProvider, got %+v err=%v", fc1, err)
+	}
+	if err := mem.SaveFile(WithExpectedSHA(ctx, fc1.SHA), "draft", "content/a.md", []byte("v2"), "update"); err != nil {
+		t.Fatalf("memory expected_sha save failed: %v", err)
+	}
+	fc2, _ := mem.GetFile(ctx, "draft", "content/a.md")
+	if fc2.SHA == fc1.SHA {
+		t.Fatalf("expected SHA to change after update")
+	}
+	if err := mem.SaveFile(WithExpectedSHA(ctx, fc1.SHA), "draft", "content/a.md", []byte("stale"), "stale"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected memory stale SHA conflict, got %v", err)
+	}
+	if after, _ := mem.GetFile(ctx, "draft", "content/a.md"); string(after.Content) != "v2" {
+		t.Fatalf("expected file content preserved as v2, got %q", string(after.Content))
+	}
+
+	// 2. LocalFSProvider
+	dir := t.TempDir()
+	local, err := NewLocalFSProvider(dir, "live", "content")
+	if err != nil {
+		t.Fatalf("NewLocalFSProvider: %v", err)
+	}
+	if err := local.SaveFile(WithCreateOnly(ctx), "draft", "content/b.md", []byte("lv1"), "create"); err != nil {
+		t.Fatalf("local create-only failed: %v", err)
+	}
+	if err := local.SaveFile(WithCreateOnly(ctx), "draft", "content/b.md", []byte("dup"), "dup"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected local create-only conflict, got %v", err)
+	}
+	lfc1, err := local.GetFile(ctx, "draft", "content/b.md")
+	if err != nil || lfc1.SHA == "" || lfc1.SHA == "local-fs" {
+		t.Fatalf("expected real content SHA from LocalFSProvider, got %+v err=%v", lfc1, err)
+	}
+	if err := local.SaveFile(WithExpectedSHA(ctx, lfc1.SHA), "draft", "content/b.md", []byte("lv2"), "update"); err != nil {
+		t.Fatalf("local expected_sha save failed: %v", err)
+	}
+	if err := local.SaveFile(WithExpectedSHA(ctx, lfc1.SHA), "draft", "content/b.md", []byte("stale"), "stale"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected local stale SHA conflict, got %v", err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "content", "b.md")); string(raw) != "lv2" {
+		t.Fatalf("expected local file preserved as lv2, got %q", string(raw))
+	}
+
+	// 3. GitHubProvider (must NOT call GET before conditional PUT)
+	var ghGetCalled bool
+	var ghPutSHA any
+	ghStatus := http.StatusConflict
+	ghBody := `{"message":"does not match"}`
+	ghClient := newHandlerClient(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			ghGetCalled = true
+			t.Fatalf("GitHubProvider.SaveFile must not call GET on conditional save")
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		ghPutSHA = payload["sha"]
+		w.WriteHeader(ghStatus)
+		_, _ = io.WriteString(w, ghBody)
+	})
+	gh, _ := NewProvider(Config{Provider: "github", BaseURL: "https://api.github.test", Token: "t", Owner: "acme", Repo: "site", HTTPClient: ghClient})
+	if err := gh.SaveFile(WithExpectedSHA(ctx, "sha-abc"), "draft", "content/a.md", []byte("x"), "m"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected GitHub 409 -> ErrConflict, got %v", err)
+	}
+	if ghGetCalled || ghPutSHA != "sha-abc" {
+		t.Fatalf("unexpected GitHub behavior: getCalled=%v putSHA=%v", ghGetCalled, ghPutSHA)
+	}
+	ghStatus = http.StatusUnprocessableEntity
+	ghBody = `{"message":"Invalid request.\n\n\"sha\" wasn't supplied."}`
+	if err := gh.SaveFile(WithCreateOnly(ctx), "draft", "content/a.md", []byte("x"), "m"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected GitHub create-only 422 -> ErrConflict, got %v", err)
+	}
+	if ghPutSHA != nil {
+		t.Fatalf("expected no sha sent for GitHub create-only, got %v", ghPutSHA)
+	}
+
+	// 4. GitLabProvider (checks blob_id and sends last_commit_id)
+	var glPutCommitID string
+	glStatus := http.StatusOK
+	glBody := `{}`
+	glClient := newHandlerClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"file_path":      "content/a.md",
+				"blob_id":        "blob-cur",
+				"last_commit_id": "commit-123",
+				"content":        base64.StdEncoding.EncodeToString([]byte("cur")),
+			})
+		case http.MethodPut:
+			var payload map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			glPutCommitID = payload["last_commit_id"]
+			w.WriteHeader(glStatus)
+			_, _ = io.WriteString(w, glBody)
+		case http.MethodPost:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"message":"A file with this name already exists"}`)
+		default:
+			t.Fatalf("unexpected gitlab method %s", r.Method)
+		}
+	})
+	gl, _ := NewProvider(Config{Provider: "gitlab", BaseURL: "https://gitlab.test", Token: "t", Owner: "acme", Repo: "site", HTTPClient: glClient})
+	if err := gl.SaveFile(WithExpectedSHA(ctx, "blob-stale"), "draft", "content/a.md", []byte("x"), "m"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected GitLab blob_id mismatch -> ErrConflict, got %v", err)
+	}
+	if err := gl.SaveFile(WithExpectedSHA(ctx, "blob-cur"), "draft", "content/a.md", []byte("x"), "m"); err != nil {
+		t.Fatalf("expected GitLab matching blob_id save ok, got %v", err)
+	}
+	if glPutCommitID != "commit-123" {
+		t.Fatalf("expected GitLab PUT to include last_commit_id commit-123, got %q", glPutCommitID)
+	}
+	glStatus = http.StatusBadRequest
+	glBody = `{"message":"You can only create or edit files when you are on a branch / last_commit_id doesn't match"}`
+	if err := gl.SaveFile(WithExpectedSHA(ctx, "blob-cur"), "draft", "content/a.md", []byte("x"), "m"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected GitLab stale last_commit_id -> ErrConflict, got %v", err)
+	}
+	if err := gl.SaveFile(WithCreateOnly(ctx), "draft", "content/a.md", []byte("x"), "m"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected GitLab create-only already exists -> ErrConflict, got %v", err)
+	}
+
+	// 5. ForgejoProvider (must NOT call GET before conditional PUT/POST)
+	var fgMethod string
+	var fgPutSHA any
+	fgStatus := http.StatusUnprocessableEntity
+	fgClient := newHandlerClient(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			t.Fatalf("ForgejoProvider.SaveFile must not call GET on conditional save")
+		}
+		fgMethod = r.Method
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		fgPutSHA = payload["sha"]
+		w.WriteHeader(fgStatus)
+		_, _ = io.WriteString(w, `{"message":"conflict"}`)
+	})
+	fg, _ := NewProvider(Config{Provider: "forgejo", BaseURL: "https://forgejo.test", Token: "t", Owner: "acme", Repo: "site", HTTPClient: fgClient})
+	if err := fg.SaveFile(WithExpectedSHA(ctx, "fg-sha"), "draft", "content/a.md", []byte("x"), "m"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected Forgejo 422 -> ErrConflict, got %v", err)
+	}
+	if fgMethod != http.MethodPut || fgPutSHA != "fg-sha" {
+		t.Fatalf("unexpected Forgejo conditional PUT: method=%s sha=%v", fgMethod, fgPutSHA)
+	}
+	fgStatus = http.StatusUnprocessableEntity
+	if err := fg.SaveFile(WithCreateOnly(ctx), "draft", "content/a.md", []byte("x"), "m"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected Forgejo create-only 422 -> ErrConflict, got %v", err)
+	}
+	if fgMethod != http.MethodPost {
+		t.Fatalf("expected Forgejo create-only POST, got %s", fgMethod)
 	}
 }

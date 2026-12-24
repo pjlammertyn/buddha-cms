@@ -42,10 +42,10 @@ func newTestCMSServer(t *testing.T) *cmsServer {
 	}
 
 	return &cmsServer{
-		store:     mem,
-		rend:      rend,
+		store:       mem,
+		rend:        rend,
 		draftBranch: "draft",
-		liveBranch: "live",
+		liveBranch:  "live",
 	}
 }
 
@@ -117,6 +117,119 @@ func TestCMSWorkflowPreviewSaveUploadDiffPublish(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"merged":true`) {
 		t.Fatalf("expected merged PR, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEntityOptimisticConcurrencyExpectedSHAAndIfMatch(t *testing.T) {
+	srv := newTestCMSServer(t)
+	h := srv.routes()
+
+	// GET returns sha, matching ETag, and Cache-Control: no-store.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/cms/entities/doctor/dr-jan", nil)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET dr-jan failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+	if getRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", getRec.Header().Get("Cache-Control"))
+	}
+	var getBody struct {
+		SHA string `json:"sha"`
+	}
+	_ = json.Unmarshal(getRec.Body.Bytes(), &getBody)
+	if getBody.SHA == "" {
+		t.Fatalf("expected non-empty sha in GET response: %s", getRec.Body.String())
+	}
+	if getRec.Header().Get("ETag") != `"`+getBody.SHA+`"` {
+		t.Fatalf("expected ETag %q, got %q", `"`+getBody.SHA+`"`, getRec.Header().Get("ETag"))
+	}
+	sha1 := getBody.SHA
+
+	// Editor A saves with matching expected_sha -> 200 and new sha2.
+	saveAReq := httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-jan",
+		strings.NewReader(`{"frontmatter":{"title":"Dr. Jan Editor A","specialisms":["cardiology"]},"body":"A","expected_sha":"`+sha1+`"}`))
+	saveARec := httptest.NewRecorder()
+	h.ServeHTTP(saveARec, saveAReq)
+	if saveARec.Code != http.StatusOK {
+		t.Fatalf("Editor A save failed: %d %s", saveARec.Code, saveARec.Body.String())
+	}
+	var saveABody struct {
+		SHA string `json:"sha"`
+	}
+	_ = json.Unmarshal(saveARec.Body.Bytes(), &saveABody)
+	sha2 := saveABody.SHA
+	if sha2 == "" || sha2 == sha1 {
+		t.Fatalf("expected new sha2 != sha1, got sha1=%q sha2=%q", sha1, sha2)
+	}
+	if saveARec.Header().Get("ETag") != `"`+sha2+`"` {
+		t.Fatalf("expected ETag %q on save response, got %q", `"`+sha2+`"`, saveARec.Header().Get("ETag"))
+	}
+
+	// Editor B saves with stale expected_sha -> 409 Conflict with current_sha & metadata.
+	saveBReq := httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-jan",
+		strings.NewReader(`{"frontmatter":{"title":"Dr. Jan Editor B","specialisms":["cardiology"]},"body":"B","expected_sha":"`+sha1+`"}`))
+	saveBRec := httptest.NewRecorder()
+	h.ServeHTTP(saveBRec, saveBReq)
+	if saveBRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on stale expected_sha, got %d: %s", saveBRec.Code, saveBRec.Body.String())
+	}
+	var conflictBody struct {
+		Conflict    bool   `json:"conflict"`
+		ExpectedSHA string `json:"expected_sha"`
+		CurrentSHA  string `json:"current_sha"`
+		LastAuthor  string `json:"last_author"`
+	}
+	_ = json.Unmarshal(saveBRec.Body.Bytes(), &conflictBody)
+	if !conflictBody.Conflict || conflictBody.ExpectedSHA != sha1 || conflictBody.CurrentSHA != sha2 || conflictBody.LastAuthor == "" {
+		t.Fatalf("unexpected 409 conflict payload: %+v (%s)", conflictBody, saveBRec.Body.String())
+	}
+
+	// Stale If-Match header -> 409 Conflict.
+	staleHdrReq := httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-jan",
+		strings.NewReader(`{"frontmatter":{"title":"Stale","specialisms":["cardiology"]},"body":"B"}`))
+	staleHdrReq.Header.Set("If-Match", `"`+sha1+`"`)
+	staleHdrRec := httptest.NewRecorder()
+	h.ServeHTTP(staleHdrRec, staleHdrReq)
+	if staleHdrRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on stale If-Match, got %d", staleHdrRec.Code)
+	}
+
+	// Matching If-Match header (including weak prefix) -> 200 OK.
+	okHdrReq := httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-jan",
+		strings.NewReader(`{"frontmatter":{"title":"Dr. Jan Editor B Updated","specialisms":["cardiology"]},"body":"B2"}`))
+	okHdrReq.Header.Set("If-Match", `W/"`+sha2+`"`)
+	okHdrRec := httptest.NewRecorder()
+	h.ServeHTTP(okHdrRec, okHdrReq)
+	if okHdrRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on matching If-Match, got %d: %s", okHdrRec.Code, okHdrRec.Body.String())
+	}
+
+	// Create-only with If-None-Match: * succeeds once and conflicts on second attempt.
+	newReq1 := httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-new",
+		strings.NewReader(`{"frontmatter":{"title":"Dr. New","specialisms":["cardiology"]},"body":"New"}`))
+	newReq1.Header.Set("If-None-Match", "*")
+	newRec1 := httptest.NewRecorder()
+	h.ServeHTTP(newRec1, newReq1)
+	if newRec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on first create-only save, got %d: %s", newRec1.Code, newRec1.Body.String())
+	}
+	newReq2 := httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-new",
+		strings.NewReader(`{"frontmatter":{"title":"Dr. New Dup","specialisms":["cardiology"]},"body":"Dup"}`))
+	newReq2.Header.Set("If-None-Match", "*")
+	newRec2 := httptest.NewRecorder()
+	h.ServeHTTP(newRec2, newReq2)
+	if newRec2.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on duplicate create-only save, got %d: %s", newRec2.Code, newRec2.Body.String())
+	}
+
+	// Unconditional save without expected_sha / If-Match remains backwards-compatible.
+	uncondReq := httptest.NewRequest(http.MethodPost, "/api/cms/entities/doctor/dr-jan",
+		strings.NewReader(`{"frontmatter":{"title":"Dr. Jan Final","specialisms":["cardiology"]},"body":"Final"}`))
+	uncondRec := httptest.NewRecorder()
+	h.ServeHTTP(uncondRec, uncondReq)
+	if uncondRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on unconditional save, got %d: %s", uncondRec.Code, uncondRec.Body.String())
 	}
 }
 
@@ -1585,4 +1698,229 @@ func TestCMSRequestLoggingMiddlewareLogsAPIAndErrorsSkipsStatic200(t *testing.T)
 	if strings.Contains(logged, "top-secret-token") || strings.Contains(logged, "secret-cookie-value") {
 		t.Fatalf("expected Authorization and Cookie values never to appear in logs, got:\n%s", logged)
 	}
+}
+
+func TestOIDCSectionRBACFailClosedWhenPermissionsMissingOrEmpty(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	adminSess := auth.UserSession{Sub: "a1", Email: "admin@example.com", Claims: map[string]any{"roles": []string{"cms.admin"}}}
+	noRoleSess := auth.UserSession{Sub: "n1", Email: "norole@example.com", Claims: map[string]any{"email": "norole@example.com"}}
+
+	assertForbidden := func(sess auth.UserSession, method, path, body, desc string) {
+		t.Helper()
+		var req *http.Request
+		if body != "" {
+			req = httptest.NewRequest(method, path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+		} else {
+			req = httptest.NewRequest(method, path, nil)
+		}
+		_ = authn.SetTestSessionCookie(req, sess)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403 for %s %s, got %d: %s", desc, method, path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Case 1: permissions.yaml absent -> all section-gated endpoints fail closed even for cms.admin.
+	missingChecks := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/admin/schemas/doctor", `{"content":"name: doctor\n"}`},
+		{http.MethodPost, "/api/admin/css/save", `{"path":"site/styles/themes/light.css","content":"body{}"}`},
+		{http.MethodPost, "/api/review/publish", `{}`},
+		{http.MethodPost, "/api/admin/sync", ``},
+		{http.MethodGet, "/api/admin/form-results", ``},
+	}
+	for _, tc := range missingChecks {
+		assertForbidden(adminSess, tc.method, tc.path, tc.body, "missing permissions.yaml (admin)")
+	}
+
+	adminReq := httptest.NewRequest(http.MethodPost, "/api/mcp", nil)
+	_ = authn.SetTestSessionCookie(adminReq, adminSess)
+	if allowed, err := srv.checkSectionAccess(ctx, adminReq, "mcp"); err != nil || allowed {
+		t.Fatalf("expected mcp denied when permissions.yaml missing, got allowed=%v err=%v", allowed, err)
+	}
+
+	// Case 2: permissions.yaml present with media allowing cms.admin, css having empty allow, and other sections omitted.
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+media:
+  allow:
+    roles: [cms.admin]
+css:
+  allow: {}
+`), "seed partial perms")
+
+	partialChecks := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/admin/css/save", `{"path":"site/styles/themes/light.css","content":"body{}"}`},
+		{http.MethodPost, "/api/review/publish", `{}`},
+		{http.MethodPost, "/api/admin/schemas/doctor", `{"content":"name: doctor\n"}`},
+		{http.MethodGet, "/api/admin/form-results", ``},
+	}
+	for _, tc := range partialChecks {
+		assertForbidden(adminSess, tc.method, tc.path, tc.body, "partial permissions.yaml (admin)")
+	}
+
+	if allowed, err := srv.checkSectionAccess(ctx, adminReq, "media"); err != nil || !allowed {
+		t.Fatalf("expected media allowed for admin, got allowed=%v err=%v", allowed, err)
+	}
+	if allowed, err := srv.checkSectionAccess(ctx, adminReq, "mcp"); err != nil || allowed {
+		t.Fatalf("expected omitted mcp denied for admin, got allowed=%v err=%v", allowed, err)
+	}
+
+	noRoleReq := httptest.NewRequest(http.MethodGet, "/api/media", nil)
+	_ = authn.SetTestSessionCookie(noRoleReq, noRoleSess)
+	if allowed, err := srv.checkSectionAccess(ctx, noRoleReq, "media"); err != nil || allowed {
+		t.Fatalf("expected media denied for no-role user, got allowed=%v err=%v", allowed, err)
+	}
+	assertForbidden(noRoleSess, http.MethodPost, "/api/admin/sync", ``, "partial permissions.yaml (no-role)")
+}
+
+func TestOIDCWidgetsPermissionSeparationFromTemplates(t *testing.T) {
+	srv := newTestCMSServer(t)
+	srv.templatesDir = filepath.Join(t.TempDir(), "templates")
+	ctx := t.Context()
+
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+templates:
+  allow:
+    roles: [cms.developer]
+widgets:
+  allow:
+    roles: [cms.widget_admin]
+schemas:
+  allow:
+    roles: [cms.developer]
+css:
+  allow:
+    roles: [cms.developer]
+`), "seed widget split perms")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	devSess := auth.UserSession{Sub: "d1", Email: "dev@example.com", Claims: map[string]any{"roles": []string{"cms.developer"}}}
+	widgetSess := auth.UserSession{Sub: "w1", Email: "widget@example.com", Claims: map[string]any{"roles": []string{"cms.widget_admin"}}}
+	adminSess := auth.UserSession{Sub: "a1", Email: "admin@example.com", Claims: map[string]any{"roles": []string{"cms.admin"}}}
+
+	doJSON := func(sess auth.UserSession, method, reqPath, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var req *http.Request
+		if body != "" {
+			req = httptest.NewRequest(method, reqPath, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+		} else {
+			req = httptest.NewRequest(method, reqPath, nil)
+		}
+		_ = authn.SetTestSessionCookie(req, sess)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	assertCode := func(rec *httptest.ResponseRecorder, want int, desc string) {
+		t.Helper()
+		if rec.Code != want {
+			t.Fatalf("%s: expected HTTP %d, got %d: %s", desc, want, rec.Code, rec.Body.String())
+		}
+	}
+
+	getOldestSHA := func(filePath string) string {
+		t.Helper()
+		rec := doJSON(devSess, http.MethodGet, "/api/admin/history?path="+filePath, "")
+		assertCode(rec, http.StatusOK, "history "+filePath)
+		var out struct {
+			Commits []struct {
+				SHA string `json:"sha"`
+			} `json:"commits"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal history %s: %v", filePath, err)
+		}
+		if len(out.Commits) < 2 {
+			t.Fatalf("expected >= 2 commits for %s, got %+v", filePath, out.Commits)
+		}
+		return out.Commits[len(out.Commits)-1].SHA
+	}
+
+	// 1. cms.developer (templates-only) CAN create/save HTML component, CANNOT create/save TS widgets or .ts files.
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/components/create", `{"name":"html-card","include_ts":false}`), http.StatusOK, "dev create html component")
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/components/html-card/html-card.html","content":"<div>v2</div>"}`), http.StatusOK, "dev save html component")
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/components/create", `{"name":"blocked-widget","include_ts":true}`), http.StatusForbidden, "dev create ts widget")
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/ts-widget/ts-widget.ts","content":"export const x = 1;"}`), http.StatusForbidden, "dev save widget ts")
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/ts-widget/ts-widget.yaml","content":"name: ts_widget\nlabel: TS Widget\n"}`), http.StatusForbidden, "dev save widget yaml")
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/components/html-card/evil.ts","content":"export const x = 1;"}`), http.StatusForbidden, "dev save component ts")
+
+	// 2. cms.widget_admin (widgets-only) CANNOT create/save HTML component, CAN create/save TS widgets and component .ts.
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/components/create", `{"name":"blocked-html","include_ts":false}`), http.StatusForbidden, "widget_admin create html component")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/components/html-card/html-card.html","content":"<div>nope</div>"}`), http.StatusForbidden, "widget_admin save html component")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/components/create", `{"name":"ts-widget","include_ts":true}`), http.StatusOK, "widget_admin create ts widget")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/ts-widget/ts-widget.ts","content":"export const v = 2;"}`), http.StatusOK, "widget_admin save widget ts")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/ts-widget/ts-widget.yaml","content":"name: ts_widget\nlabel: TS Widget v2\n"}`), http.StatusOK, "widget_admin save widget yaml")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/components/html-card/evil.ts","content":"export const v = 1;"}`), http.StatusOK, "widget_admin save component ts v1")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/components/html-card/evil.ts","content":"export const v = 2;"}`), http.StatusOK, "widget_admin save component ts v2")
+
+	// 3. History restore enforces widgets vs templates separation.
+	htmlSHA := getOldestSHA("site/components/html-card/html-card.html")
+	widgetTSSHA := getOldestSHA("site/widgets/ts-widget/ts-widget.ts")
+	compTSSHA := getOldestSHA("site/components/html-card/evil.ts")
+
+	restoreBody := func(p, ref string) string {
+		b, _ := json.Marshal(map[string]string{"path": p, "ref": ref})
+		return string(b)
+	}
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/history/restore", restoreBody("site/components/html-card/html-card.html", htmlSHA)), http.StatusOK, "dev restore html component")
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/history/restore", restoreBody("site/widgets/ts-widget/ts-widget.ts", widgetTSSHA)), http.StatusForbidden, "dev restore widget ts")
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/history/restore", restoreBody("site/components/html-card/evil.ts", compTSSHA)), http.StatusForbidden, "dev restore component ts")
+
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/history/restore", restoreBody("site/components/html-card/html-card.html", htmlSHA)), http.StatusForbidden, "widget_admin restore html component")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/history/restore", restoreBody("site/widgets/ts-widget/ts-widget.ts", widgetTSSHA)), http.StatusOK, "widget_admin restore widget ts")
+	assertCode(doJSON(widgetSess, http.MethodPost, "/api/admin/history/restore", restoreBody("site/components/html-card/evil.ts", compTSSHA)), http.StatusOK, "widget_admin restore component ts")
+
+	// 4. Delete enforces widgets vs templates separation (including mixed HTML + .ts component).
+	assertCode(doJSON(devSess, http.MethodDelete, "/api/admin/components/ts-widget?scope=widget", ""), http.StatusForbidden, "dev delete widget with scope")
+	assertCode(doJSON(devSess, http.MethodDelete, "/api/admin/components/ts-widget", ""), http.StatusForbidden, "dev delete widget without scope")
+	assertCode(doJSON(devSess, http.MethodDelete, "/api/admin/components/html-card", ""), http.StatusForbidden, "dev delete html-card containing evil.ts")
+	assertCode(doJSON(widgetSess, http.MethodDelete, "/api/admin/components/ts-widget", ""), http.StatusOK, "widget_admin delete widget without scope")
+
+	// Create and delete a pure HTML component to verify scope=site separation.
+	assertCode(doJSON(devSess, http.MethodPost, "/api/admin/components/create", `{"name":"pure-html","include_ts":false}`), http.StatusOK, "dev create pure-html")
+	assertCode(doJSON(widgetSess, http.MethodDelete, "/api/admin/components/pure-html", ""), http.StatusForbidden, "widget_admin delete pure-html")
+	assertCode(doJSON(devSess, http.MethodDelete, "/api/admin/components/pure-html?scope=site", ""), http.StatusOK, "dev delete pure-html with scope=site")
+
+	// 5. Fail-closed when widgets: is omitted from permissions.yaml even for cms.admin with templates access.
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+templates:
+  allow:
+    roles: [cms.admin]
+`), "omit widgets")
+	assertCode(doJSON(adminSess, http.MethodPost, "/api/admin/components/create", `{"name":"denied-widget","include_ts":true}`), http.StatusForbidden, "admin create widget without widgets rule")
+	assertCode(doJSON(adminSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/denied-widget/denied-widget.ts","content":"export const x = 1;"}`), http.StatusForbidden, "admin save widget ts without widgets rule")
 }

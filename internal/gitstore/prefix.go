@@ -172,6 +172,9 @@ func (p *SitePrefixProvider) CompareBranches(ctx context.Context, base, head str
 		for i, f := range diff.Files {
 			cp.Files[i] = f
 			cp.Files[i].Path = p.fromRemote(f.Path)
+			if f.PreviousPath != "" {
+				cp.Files[i].PreviousPath = p.fromRemote(f.PreviousPath)
+			}
 		}
 	}
 	return &cp, nil

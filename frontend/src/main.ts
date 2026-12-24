@@ -7,7 +7,7 @@ type ComponentLoader = () => Promise<unknown>;
 // Auto-discover built-in CMS components and site-specific components (from SITE_DIR via virtual:site-widgets)
 // by filename stem (e.g. widgets/my-widget/my-widget.ts -> <my-widget>).
 // Site components override built-in components with the same tag name.
-const builtInComponentModules = import.meta.glob('./components/*/*.ts');
+const builtInComponentModules = import.meta.glob(['./components/*/*.ts', '!./components/*/*.test.ts']);
 
 const componentLoaders = new Map<string, ComponentLoader>();
 

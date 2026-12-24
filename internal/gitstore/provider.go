@@ -2,6 +2,8 @@ package gitstore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +16,56 @@ var ErrNotFound = errors.New("gitstore: resource not found")
 
 // ErrHistoryUnsupported is returned by non-Git backends (such as LocalFSProvider) that do not store commit history.
 var ErrHistoryUnsupported = errors.New("gitstore: file history requires a Git backend")
+
+// ErrConflict is returned when a conditional SaveFile fails because the target
+// file was modified or created concurrently by another editor.
+var ErrConflict = errors.New("gitstore: concurrent modification conflict")
+
+// ContentSHA returns a deterministic hex content hash for providers without native Git blob OIDs.
+func ContentSHA(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+type expectedSHAContextKey struct{}
+type createOnlyContextKey struct{}
+
+// WithExpectedSHA attaches an expected blob/content SHA to ctx so SaveFile fails with ErrConflict
+// if the remote file no longer matches.
+func WithExpectedSHA(ctx context.Context, sha string) context.Context {
+	clean := strings.TrimSpace(sha)
+	if clean == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, expectedSHAContextKey{}, clean)
+}
+
+// ExpectedSHAFromContext returns the expected SHA from ctx if set and non-empty.
+func ExpectedSHAFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	sha, ok := ctx.Value(expectedSHAContextKey{}).(string)
+	clean := strings.TrimSpace(sha)
+	if !ok || clean == "" {
+		return "", false
+	}
+	return clean, true
+}
+
+// WithCreateOnly marks ctx so SaveFile fails with ErrConflict if the target file already exists.
+func WithCreateOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, createOnlyContextKey{}, true)
+}
+
+// CreateOnlyFromContext reports whether SaveFile should only succeed for a new file.
+func CreateOnlyFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := ctx.Value(createOnlyContextKey{}).(bool)
+	return ok && v
+}
 
 // FileCommit describes a historical Git commit that touched a specific file.
 type FileCommit struct {
@@ -42,11 +94,12 @@ type BatchFile struct {
 
 // DiffFile represents a single changed file in a branch comparison.
 type DiffFile struct {
-	Path      string `json:"path"`
-	Status    string `json:"status"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Patch     string `json:"patch"`
+	Path         string `json:"path"`
+	PreviousPath string `json:"previous_path,omitempty"`
+	Status       string `json:"status"`
+	Additions    int    `json:"additions"`
+	Deletions    int    `json:"deletions"`
+	Patch        string `json:"patch"`
 }
 
 // BranchDiff represents the unified diff between two branches (e.g. live -> draft).

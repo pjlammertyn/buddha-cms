@@ -303,9 +303,29 @@ func (s *cmsServer) syncFromGitInternal(ctx context.Context, force bool) (int, e
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
+	prevSHA := s.getLastSyncedSHA()
 	headSHA := latestBranchSHA(ctx, s.store, s.draftBranch)
-	if !force && headSHA != "" && headSHA == s.getLastSyncedSHA() {
+	if !force && headSHA != "" && headSHA == prevSHA {
 		return 0, nil
+	}
+
+	if !force && prevSHA != "" && headSHA != "" && prevSHA != headSHA && s.isDraftCacheLoaded() {
+		changed, ok, err := s.tryDiffSyncFromGit(ctx, prevSHA, headSHA)
+		if ok && err == nil {
+			if changed > 0 {
+				if hasSiteTypeScriptComponents(siteRootFromTemplatesDir(s.templatesDir)) {
+					s.triggerFrontendRebuild()
+				}
+				if err := s.reloadRenderer(ctx); err != nil {
+					return changed, fmt.Errorf("reload renderer: %w", err)
+				}
+				log.Printf("git-sync: diff-synced %d updated asset file(s) from %s and reloaded renderer", changed, s.draftBranch)
+			} else {
+				s.syncRendererForms(ctx, s.getRenderer())
+			}
+			s.setLastSyncedSHA(headSHA)
+			return changed, nil
+		}
 	}
 
 	changed, err := hydrateAssetDirsFromGit(ctx, s.store, s.draftBranch, s.assetRootDir(), gitHydratedAssetDirs)
@@ -330,6 +350,134 @@ func (s *cmsServer) syncFromGitInternal(ctx context.Context, force bool) (int, e
 		s.setLastSyncedSHA(headSHA)
 	}
 	return changed, nil
+}
+
+const maxDiffSyncFiles = 250
+
+func (s *cmsServer) tryDiffSyncFromGit(ctx context.Context, prevSHA, headSHA string) (int, bool, error) {
+	diff, err := s.store.CompareBranches(ctx, prevSHA, headSHA)
+	if err != nil || diff == nil || len(diff.Files) == 0 || len(diff.Files) >= maxDiffSyncFiles {
+		return 0, false, nil
+	}
+
+	var (
+		contentToFetch  []string
+		contentToDelete []string
+		assetsToFetch   []string
+		assetsToDelete  []string
+		mediaChanged    bool
+	)
+
+	isMediaManifest := func(p string) bool {
+		return strings.EqualFold(p, "site/content/media.yaml") || strings.EqualFold(p, "content/media.yaml")
+	}
+	classifyAddOrMod := func(p string) {
+		if p == "" || strings.Contains(p, "..") {
+			return
+		}
+		if isMediaManifest(p) {
+			mediaChanged = true
+		} else if isSettingsCachePath(p) || isMarkdownContentCachePath(p) {
+			contentToFetch = append(contentToFetch, p)
+		}
+		if isHydratedAssetPath(p) {
+			assetsToFetch = append(assetsToFetch, p)
+		}
+	}
+	classifyDelete := func(p string) {
+		if p == "" || strings.Contains(p, "..") {
+			return
+		}
+		if isMediaManifest(p) {
+			mediaChanged = true
+		} else if isSettingsCachePath(p) || isMarkdownContentCachePath(p) {
+			contentToDelete = append(contentToDelete, p)
+		}
+		if isHydratedAssetPath(p) {
+			assetsToDelete = append(assetsToDelete, p)
+		}
+	}
+
+	for _, f := range diff.Files {
+		p := cleanSiteFileKey(f.Path)
+		prevP := cleanSiteFileKey(f.PreviousPath)
+		if isSchemaCachePath(p) || isSchemaCachePath(prevP) {
+			return 0, false, nil
+		}
+		switch strings.ToLower(strings.TrimSpace(f.Status)) {
+		case "added", "modified", "changed":
+			classifyAddOrMod(p)
+		case "removed", "deleted":
+			classifyDelete(p)
+		case "renamed":
+			if prevP == "" {
+				return 0, false, nil
+			}
+			classifyDelete(prevP)
+			classifyAddOrMod(p)
+		default:
+			return 0, false, nil
+		}
+	}
+
+	toFetch := make([]string, 0, len(contentToFetch)+len(assetsToFetch))
+	seenFetch := make(map[string]struct{}, len(contentToFetch)+len(assetsToFetch))
+	for _, p := range contentToFetch {
+		if _, ok := seenFetch[p]; !ok {
+			seenFetch[p] = struct{}{}
+			toFetch = append(toFetch, p)
+		}
+	}
+	for _, p := range assetsToFetch {
+		if _, ok := seenFetch[p]; !ok {
+			seenFetch[p] = struct{}{}
+			toFetch = append(toFetch, p)
+		}
+	}
+
+	fetched, err := fetchFilesParallel(ctx, s.store, s.draftBranch, toFetch, nil)
+	if err != nil {
+		return 0, false, nil
+	}
+
+	rootDir := s.assetRootDir()
+	changed := 0
+	for _, p := range assetsToDelete {
+		localPath := filepath.Join(rootDir, filepath.FromSlash(p))
+		if rmErr := os.Remove(localPath); rmErr == nil {
+			changed++
+		}
+	}
+	for _, p := range assetsToFetch {
+		data := fetched[p]
+		localPath := filepath.Join(rootDir, filepath.FromSlash(p))
+		if existing, err := os.ReadFile(localPath); err == nil && bytes.Equal(existing, data) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+			return changed, false, err
+		}
+		if err := writeFileAtomic(localPath, data); err != nil {
+			return changed, false, err
+		}
+		changed++
+	}
+
+	if mediaChanged {
+		s.invalidateMediaCache()
+	}
+
+	if len(contentToFetch) > 0 || len(contentToDelete) > 0 {
+		updatedContent := make(map[string][]byte, len(contentToFetch))
+		for _, p := range contentToFetch {
+			updatedContent[p] = fetched[p]
+		}
+		if !s.applyDraftCacheBatch(updatedContent, contentToDelete) {
+			return changed, false, nil
+		}
+	}
+
+	return changed, true, nil
 }
 
 // handleAdminSync handles POST /api/admin/sync to immediately pull external git push
@@ -359,7 +507,7 @@ func (s *cmsServer) startGitSyncLoop(ctx context.Context, interval time.Duration
 	if !isRemoteGitStore(s.store) || interval <= 0 {
 		return
 	}
-	go func() {
+	s.startBackgroundTask(func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -374,5 +522,5 @@ func (s *cmsServer) startGitSyncLoop(ctx context.Context, interval time.Duration
 				cancel()
 			}
 		}
-	}()
+	})
 }

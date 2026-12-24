@@ -1,10 +1,10 @@
 # OIDC claim-based access control for CMS Admin sections and content types.
 # Enforced only when OIDC is enabled (-oidc or OIDC_ENABLED=true).
 #
-# Evaluation order per section / content type:
+# Evaluation order per section / content type (fail-closed):
 #   1. If any JWT claim matches `deny`, access is disallowed.
-#   2. If `allow` is non-empty, the user must match at least one claim value in `allow`.
-#   3. If both `allow` and `deny` are empty, any signed-in OIDC user is allowed.
+#   2. Access is granted only if `allow` is non-empty and at least one claim matches `allow`.
+#   3. If `allow` is empty/omitted (or permissions.yaml is absent), section access is denied.
 #
 # Supports any OIDC ID token claim (e.g. Entra ID App Roles `roles`, Security `groups`, `email`, `preferred_username`).
 
@@ -19,6 +19,13 @@ forms:
   deny: {}
 
 templates:
+  allow:
+    roles: [cms.admin, cms.developer]
+  deny: {}
+
+# Custom LitJS widgets (site/widgets/* and *.ts files): triggers node/vite build on Draft.
+# Treat as full developer/code-execution trust on Draft; kept separate from `templates`.
+widgets:
   allow:
     roles: [cms.admin, cms.developer]
   deny: {}

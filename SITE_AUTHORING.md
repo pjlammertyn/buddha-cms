@@ -173,6 +173,8 @@ Both `<cms-form>` (editing) and `<cms-markdown-renderer>` (live preview) render 
 
 Most sites never need to write TypeScript or Lit — built-in engine components (Section 6) and YAML/HTML components (Section 4) cover typical pages, directories, forms, and search. Use `site/widgets/<tag>/` only when you need bespoke client-side interactivity (such as a calculator, live scheduler, or booking flow).
 
+> **Security Note:** Editing `.ts` widgets in Draft Admin requires the dedicated **`widgets`** permission in `site/content/permissions.yaml` (separate from `templates`) because saving triggers `node vite build` inside `cmd/cms` on Draft.
+
 Interactive client-side islands belong under `site/widgets/<tag>/` (with a hyphenated Web Component tag name):
 
 ```text
@@ -255,5 +257,6 @@ Keep styling dead simple:
 4. `<style scoped>` beside templates (`templates/page.css`, `templates/blocks/hero.css`) is completely optional for advanced layouts — Go automatically scopes selectors with `data-s-<hash8>` and hoists them into `<head>`.
 
 - **Forms (`site/forms/<id>.yaml`):** Define `id`, `title`, `description`, `submit_label`, `success_message`, `fields` (`text`, `email`, `tel`, `textarea`, `select`, `radio`, `checkbox`, `number`, `date`), and embed via `:::component:form` (`form_id: <id>`). Manage forms and inspect submissions in `/admin/forms/`.
-- **Permissions (`site/content/permissions.yaml`):** Define OIDC role/email allow and deny rules for `media`, `forms`, `templates`, `schemas`, `css`, `settings`, `publish`, and per-schema read/write overrides.
+- **Permissions (`site/content/permissions.yaml`):** Define OIDC role/email allow and deny rules for `media`, `forms`, `templates`, `widgets` (separate from `templates` because saving `.ts` widgets triggers a Vite build on Draft), `schemas`, `css`, `settings`, `publish`, and per-schema read/write overrides. Access **fails closed** when `permissions.yaml` is missing or omits an `allow:` map for a section.
+- **Localization & Custom Languages (`settings.yaml` + `locales/<lang>.json`):** Configure custom per-language search paths via `search_routes` in `site/content/settings.yaml` (replacing hardcoded `nl`/`fr`/`en` engine routes). Add or override UI and visual-editor strings (including `visual_edit.*` and `site.*` keys) with JSON files in `site/locales/<lang>.json` or `frontend/templates_admin/locales/<lang>.json`.
 - **RAG Bot Tuning (`site/content/rag.yaml`):** Customize `bot:` persona (`site_name`, `contact_phone`, `contact_url`, `emergency_number`, `fallback_no_info`, `medical_disclaimer`, `system_prompt`), `synonyms:`, and `stopwords:`.

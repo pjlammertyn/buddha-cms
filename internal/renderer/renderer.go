@@ -1,10 +1,14 @@
 package renderer
 
 import (
+	"buddha-cms/internal/content"
+	"buddha-cms/internal/forms"
 	"bytes"
-	"encoding/json"
 	"fmt"
-	"html"
+	"github.com/microcosm-cc/bluemonday"
+	"github.com/yuin/goldmark"
+	meta "github.com/yuin/goldmark-meta"
+	gmhtml "github.com/yuin/goldmark/renderer/html"
 	"html/template"
 	"os"
 	"path/filepath"
@@ -12,26 +16,16 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
-	"github.com/microcosm-cc/bluemonday"
-	"github.com/yuin/goldmark"
-	meta "github.com/yuin/goldmark-meta"
-	"github.com/yuin/goldmark/parser"
-	gmhtml "github.com/yuin/goldmark/renderer/html"
 	"unicode"
-	xhtml "golang.org/x/net/html"
-
-	"buddha-cms/internal/content"
-	"buddha-cms/internal/forms"
 )
 
 var (
-	generatorMetaRE       = regexp.MustCompile(`(?i)<meta\b[^>]*\bname\s*=\s*["']?generator["']?[^>]*>`)
-	headCloseRE           = regexp.MustCompile(`(?i)</head>`)
-	litCustomElementRE    = regexp.MustCompile(`(?:@customElement\(\s*['"]([a-z][a-z0-9-]*)['"]\s*\)|customElements\.define\(\s*['"]([a-z][a-z0-9-]*)['"])`)
-	litDecoratorPropRE    = regexp.MustCompile(`@property\(\s*(\{[\s\S]*?\})?\s*\)\s*(?:declare\s+|public\s+|readonly\s+|accessor\s+)*([a-zA-Z_][a-zA-Z0-9_]*)`)
-	litExplicitAttrOptRE  = regexp.MustCompile(`\battribute\s*:\s*['"]([a-z][a-z0-9-]*)['"]`)
-	litAttrFalseOptRE     = regexp.MustCompile(`\battribute\s*:\s*false\b`)
+	generatorMetaRE      = regexp.MustCompile(`(?i)<meta\b[^>]*\bname\s*=\s*["']?generator["']?[^>]*>`)
+	headCloseRE          = regexp.MustCompile(`(?i)</head>`)
+	litCustomElementRE   = regexp.MustCompile(`(?:@customElement\(\s*['"]([a-z][a-z0-9-]*)['"]\s*\)|customElements\.define\(\s*['"]([a-z][a-z0-9-]*)['"])`)
+	litDecoratorPropRE   = regexp.MustCompile(`@property\(\s*(\{[\s\S]*?\})?\s*\)\s*(?:declare\s+|public\s+|readonly\s+|accessor\s+)*([a-zA-Z_][a-zA-Z0-9_]*)`)
+	litExplicitAttrOptRE = regexp.MustCompile(`\battribute\s*:\s*['"]([a-z][a-z0-9-]*)['"]`)
+	litAttrFalseOptRE    = regexp.MustCompile(`\battribute\s*:\s*false\b`)
 )
 
 func isSafeCustomElementAttr(name string) bool {
@@ -65,25 +59,6 @@ func camelToKebabAttr(name string) string {
 		b.WriteRune(r)
 	}
 	return strings.Trim(b.String(), "-")
-}
-
-const buddhaGeneratorMetaTag = `<meta name="generator" content="Buddha CMS">`
-
-func injectGeneratorMeta(doc []byte) []byte {
-	if generatorMetaRE.Match(doc) {
-		return doc
-	}
-	loc := headCloseRE.FindIndex(doc)
-	if loc == nil {
-		return doc
-	}
-	var out bytes.Buffer
-	out.Grow(len(doc) + len(buddhaGeneratorMetaTag) + 1)
-	out.Write(doc[:loc[0]])
-	out.WriteString(buddhaGeneratorMetaTag)
-	out.WriteByte('\n')
-	out.Write(doc[loc[0]:])
-	return out.Bytes()
 }
 
 // Renderer renders Markdown and Go HTML templates for both Draft preview and Live static output.
@@ -272,84 +247,149 @@ type UILabels struct {
 	Pagination        string
 }
 
-// SearchRoute returns the localized canonical global search route for lang.
+// SearchRoute returns the generic localized global search route for lang.
+// Site-specific overrides belong in SiteSettings.SearchRoutes or locale JSON key "site.search_route".
 func SearchRoute(lang string) string {
-	switch lang {
-	case "nl":
-		return "/zoeken/"
-	case "fr":
-		return "/fr/recherche/"
-	default:
-		return "/en/search/"
+	code := normalizeLangCode(lang)
+	if code == "" {
+		return "/search/"
+	}
+	return content.NormalizeRoute("/" + code + "/search/")
+}
+
+// SearchRouteForSettings returns the configured search route for lang from settings.SearchRoutes,
+// falling back to SearchRoute(lang).
+func SearchRouteForSettings(settings content.SiteSettings, lang string) string {
+	code := normalizeLangCode(lang)
+	if code == "" {
+		code = normalizeLangCode(settings.DefaultLanguage)
+	}
+	if r := strings.TrimSpace(settings.SearchRoutes[code]); r != "" {
+		return content.NormalizeRoute(r)
+	}
+	return SearchRoute(code)
+}
+
+// SearchTranslations returns the language translation map for the global search page
+// over the provided language codes (defaulting to "en" if none are provided).
+func SearchTranslations(langs ...string) map[string]string {
+	if len(langs) == 0 {
+		return map[string]string{"en": SearchRoute("en")}
+	}
+	out := make(map[string]string, len(langs))
+	for _, lang := range langs {
+		code := normalizeLangCode(lang)
+		if code == "" {
+			continue
+		}
+		out[code] = SearchRoute(code)
+	}
+	return out
+}
+
+// SearchTranslationsForSettings returns the global search route map across settings.Languages.
+func SearchTranslationsForSettings(settings content.SiteSettings) map[string]string {
+	langs := settings.Languages
+	if len(langs) == 0 {
+		if code := normalizeLangCode(settings.DefaultLanguage); code != "" {
+			langs = []string{code}
+		} else {
+			langs = []string{"en"}
+		}
+	}
+	out := make(map[string]string, len(langs))
+	for _, lang := range langs {
+		code := normalizeLangCode(lang)
+		if code == "" {
+			continue
+		}
+		out[code] = SearchRouteForSettings(settings, code)
+	}
+	return out
+}
+
+func defaultUILabels() UILabels {
+	return UILabels{
+		Overview:          "Overview",
+		Contact:           "Contact",
+		ContactAnchor:     "contact",
+		Status:            "Status",
+		EventDate:         "Event date",
+		SpecialistsIn:     "Specialists in",
+		Search:            "Search",
+		SearchPlaceholder: "Search all content...",
+		SearchURL:         "/search/",
+		AllResults:        "All results",
+		ViewDetails:       "View details",
+		SearchFilter:      "Search filter",
+		Filter:            "Filter",
+		ClearFilters:      "Clear filters",
+		Pagination:        "Pagination",
 	}
 }
 
-// SearchTranslations returns the language translation map for the global search page.
-func SearchTranslations() map[string]string {
-	return map[string]string{
-		"nl": "/zoeken/",
-		"fr": "/fr/recherche/",
-		"en": "/en/search/",
+func (r *Renderer) searchRoute(settings content.SiteSettings, lang string) string {
+	code := normalizeLangCode(lang)
+	if code == "" {
+		code = normalizeLangCode(settings.DefaultLanguage)
 	}
+	if sr := strings.TrimSpace(settings.SearchRoutes[code]); sr != "" {
+		return content.NormalizeRoute(sr)
+	}
+	if r != nil && r.adminI18n != nil {
+		if lr, ok := r.adminI18n.LookupExact(code, "site.search_route"); ok {
+			return content.NormalizeRoute(lr)
+		}
+	}
+	return SearchRoute(code)
 }
 
-func labelsForLang(lang string) UILabels {
-	switch lang {
-	case "nl":
-		return UILabels{
-			Overview:          "Overzicht",
-			Contact:           "Contact",
-			ContactAnchor:     "contact",
-			Status:            "Status",
-			EventDate:         "Datum evenement",
-			SpecialistsIn:     "Specialisten in",
-			Search:            "Zoeken",
-			SearchPlaceholder: "Zoek in alle content...",
-			SearchURL:         "/zoeken/",
-			AllResults:        "Alle resultaten",
-			ViewDetails:       "Bekijk details",
-			SearchFilter:      "Zoekfilter",
-			Filter:            "Filter",
-			ClearFilters:      "Wis filters",
-			Pagination:        "Paginatie",
-		}
-	case "fr":
-		return UILabels{
-			Overview:          "Aperçu",
-			Contact:           "Contact",
-			ContactAnchor:     "contact",
-			Status:            "Statut",
-			EventDate:         "Date de l'événement",
-			SpecialistsIn:     "Spécialistes en",
-			Search:            "Rechercher",
-			SearchPlaceholder: "Rechercher dans tout le site...",
-			SearchURL:         "/fr/recherche/",
-			AllResults:        "Tous les résultats",
-			ViewDetails:       "Voir les détails",
-			SearchFilter:      "Filtre de recherche",
-			Filter:            "Filtrer",
-			ClearFilters:      "Effacer les filtres",
-			Pagination:        "Pagination",
-		}
-	default:
-		return UILabels{
-			Overview:          "Overview",
-			Contact:           "Contact",
-			ContactAnchor:     "contact",
-			Status:            "Status",
-			EventDate:         "Event date",
-			SpecialistsIn:     "Specialists in",
-			Search:            "Search",
-			SearchPlaceholder: "Search all content...",
-			SearchURL:         "/en/search/",
-			AllResults:        "All results",
-			ViewDetails:       "View details",
-			SearchFilter:      "Search filter",
-			Filter:            "Filter",
-			ClearFilters:      "Clear filters",
-			Pagination:        "Pagination",
+func (r *Renderer) searchTranslations(settings content.SiteSettings) map[string]string {
+	langs := settings.Languages
+	if len(langs) == 0 {
+		if code := normalizeLangCode(settings.DefaultLanguage); code != "" {
+			langs = []string{code}
+		} else {
+			langs = []string{"en"}
 		}
 	}
+	out := make(map[string]string, len(langs))
+	for _, lang := range langs {
+		code := normalizeLangCode(lang)
+		if code == "" {
+			continue
+		}
+		out[code] = r.searchRoute(settings, code)
+	}
+	return out
+}
+
+func (r *Renderer) labelsForLang(settings content.SiteSettings, lang string) UILabels {
+	l := defaultUILabels()
+	if r != nil && r.adminI18n != nil {
+		pick := func(key, fallback string) string {
+			if v, ok := r.adminI18n.Lookup(lang, key); ok {
+				return v
+			}
+			return fallback
+		}
+		l.Overview = pick("site.overview", l.Overview)
+		l.Contact = pick("site.contact", l.Contact)
+		l.ContactAnchor = pick("site.contact_anchor", l.ContactAnchor)
+		l.Status = pick("site.status", l.Status)
+		l.EventDate = pick("site.event_date", l.EventDate)
+		l.SpecialistsIn = pick("site.specialists_in", l.SpecialistsIn)
+		l.Search = pick("site.search", l.Search)
+		l.SearchPlaceholder = pick("site.search_placeholder", l.SearchPlaceholder)
+		l.AllResults = pick("site.all_results", l.AllResults)
+		l.ViewDetails = pick("site.view_details", l.ViewDetails)
+		l.SearchFilter = pick("site.search_filter", l.SearchFilter)
+		l.Filter = pick("site.filter", l.Filter)
+		l.ClearFilters = pick("site.clear_filters", l.ClearFilters)
+		l.Pagination = pick("site.pagination", l.Pagination)
+	}
+	l.SearchURL = r.searchRoute(settings, lang)
+	return l
 }
 
 var mdHrefPattern = regexp.MustCompile(`href="([^"#?]+\.md(?:#[^"]*)?)"`)
@@ -818,10 +858,14 @@ func New(templatesDir string, adminTemplatesDir ...string) (*Renderer, error) {
 		}
 	}
 
-	// Load admin UI translations from templates_admin/locales/*.json
+	// Load admin UI & site translations from templates_admin/locales/*.json,
+	// then merge optional site-level overrides/languages from <site>/locales/*.json.
 	if adminI18n, err := LoadAdminI18n(filepath.Join(adminDir, "locales")); err == nil {
 		r.adminI18n = adminI18n
+	} else {
+		r.adminI18n = &AdminI18n{bundles: make(map[string]map[string]string)}
 	}
+	_ = r.adminI18n.MergeDir(filepath.Join(siteRoot, "locales"))
 
 	// Best-effort initial schema load from sibling schemas/ directory (overridable via SetSchemas)
 	if schemas, err := content.LoadSchemas(filepath.Join(siteRoot, "schemas")); err == nil {
@@ -906,1575 +950,6 @@ func resolveFrontendRoot(repoRoot string) string {
 	return filepath.Join(repoRoot, "frontend")
 }
 
-// RenderMarkdown converts Markdown to sanitized HTML safe for template embedding.
-func (r *Renderer) RenderMarkdown(src string) (template.HTML, error) {
-	return r.RenderMarkdownForSite(nil, "", src)
-}
-
-// RenderMarkdownForSite converts Markdown to sanitized HTML and resolves any internal .md links
-// (e.g. "doctors/dr-jan-peeters.md") to the localized URL for lang.
-func (r *Renderer) RenderMarkdownForSite(site *content.SiteData, lang, src string) (template.HTML, error) {
-	return r.RenderMarkdownForSiteWithEdit(site, lang, src, "")
-}
-
-// RenderMarkdownForSiteWithEdit converts Markdown to sanitized HTML and, when editURL is non-empty
-// (Draft preview only), annotates embedded component blocks with hover-edit metadata.
-func (r *Renderer) RenderMarkdownForSiteWithEdit(site *content.SiteData, lang, src, editURL string) (template.HTML, error) {
-	// Extract component HTML and trusted scoped CSS out-of-band so untrusted Markdown
-	// cannot smuggle <style data-scoped-hoist> past bluemonday sanitization.
-	src, hoistedStyles, veSlots, veNonce := r.renderComponentsInMarkdownWithEditMeta(site, lang, src, editURL)
-	var buf bytes.Buffer
-	ctx := parser.NewContext()
-	if err := r.md.Convert([]byte(src), &buf, parser.WithContext(ctx)); err != nil {
-		return "", fmt.Errorf("renderer: convert markdown: %w", err)
-	}
-	clean := string(r.sanitizer.SanitizeBytes(buf.Bytes()))
-	clean = finalizeSanitizedMarkdownHTML(clean, veSlots, veNonce)
-	if site != nil {
-		clean = mdHrefPattern.ReplaceAllStringFunc(clean, func(match string) string {
-			sub := mdHrefPattern.FindStringSubmatch(match)
-			if len(sub) < 2 {
-				return match
-			}
-			resolved := site.ResolveMarkdownLink(lang, html.UnescapeString(sub[1]))
-			return `href="` + html.EscapeString(resolved) + `"`
-		})
-	}
-	if len(hoistedStyles) > 0 {
-		clean += "<style data-scoped-hoist>" + sanitizeScopedCSS(strings.Join(hoistedStyles, "\n")) + "</style>"
-	}
-	return template.HTML(clean), nil
-}
-
-// finalizeSanitizedMarkdownHTML strips any author-supplied data-cms-* attributes from sanitized
-// Markdown HTML and restores trusted server-generated visual-edit attributes only on component
-// roots matching the per-render nonce slot.
-func finalizeSanitizedMarkdownHTML(sanitized string, veSlots map[string]map[string]string, veNonce string) string {
-	if !strings.Contains(strings.ToLower(sanitized), "data-cms-") && len(veSlots) == 0 {
-		return sanitized
-	}
-	z := xhtml.NewTokenizer(strings.NewReader(sanitized))
-	var out strings.Builder
-	out.Grow(len(sanitized))
-	for {
-		tt := z.Next()
-		switch tt {
-		case xhtml.ErrorToken:
-			return out.String()
-		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
-			tok := z.Token()
-			var matchedSlot string
-			filtered := tok.Attr[:0]
-			for _, attr := range tok.Attr {
-				keyLower := strings.ToLower(attr.Key)
-				if keyLower == "data-cms-ve-slot" && veNonce != "" && strings.HasPrefix(attr.Val, veNonce+"-") {
-					matchedSlot = attr.Val
-					continue
-				}
-				if strings.HasPrefix(keyLower, "data-cms-") {
-					continue
-				}
-				filtered = append(filtered, attr)
-			}
-			tok.Attr = filtered
-			if matchedSlot != "" {
-				if attrs, ok := veSlots[matchedSlot]; ok {
-					keys := make([]string, 0, len(attrs))
-					for k := range attrs {
-						keys = append(keys, k)
-					}
-					sort.Strings(keys)
-					for _, k := range keys {
-						tok.Attr = append(tok.Attr, xhtml.Attribute{Key: k, Val: attrs[k]})
-					}
-				}
-			}
-			out.WriteString(tok.String())
-		default:
-			out.Write(z.Raw())
-		}
-	}
-}
-
-// SEOAlternateLink represents a single <link rel="alternate" hreflang="..." href="..."> tag.
-type SEOAlternateLink struct {
-	Hreflang string
-	Href     string
-}
-
-// SEOMeta holds resolved <head> SEO, Open Graph, Twitter Card, canonical, hreflang alternates, and robots metadata.
-type SEOMeta struct {
-	Title       string
-	Description string
-	Keywords    string
-	OGImage     string
-	Canonical   string
-	Alternates  []SEOAlternateLink
-	Robots      string // e.g. "index, follow", "noindex, follow", "index, nofollow", "noindex, nofollow"
-}
-
-func resolveAbsoluteAssetURL(siteURL, raw string) string {
-	val := strings.TrimSpace(raw)
-	if val == "" {
-		return ""
-	}
-	if strings.HasPrefix(val, "http://") || strings.HasPrefix(val, "https://") {
-		return val
-	}
-	base := strings.TrimRight(strings.TrimSpace(siteURL), "/")
-	if base == "" {
-		return val
-	}
-	if !strings.HasPrefix(val, "/") {
-		val = "/" + val
-	}
-	return base + val
-}
-
-func buildSEOMeta(settings content.SiteSettings, pageTitle, currentLang string, translations map[string]string, entity *content.Entity) SEOMeta {
-	var eSEO content.SEOData
-	if entity != nil {
-		eSEO = entity.SEO()
-	}
-
-	title := strings.TrimSpace(eSEO.MetaTitle)
-	if title == "" {
-		if strings.TrimSpace(pageTitle) != "" {
-			title = fmt.Sprintf("%s — %s", strings.TrimSpace(pageTitle), settings.SiteTitle)
-		} else if strings.TrimSpace(settings.SEOMetaTitle) != "" {
-			title = strings.TrimSpace(settings.SEOMetaTitle)
-		} else {
-			title = settings.SiteTitle
-		}
-	}
-
-	desc := strings.TrimSpace(eSEO.MetaDescription)
-	if desc == "" && entity != nil {
-		desc = strings.TrimSpace(entity.Field("summary"))
-	}
-	if desc == "" {
-		desc = strings.TrimSpace(settings.SEOMetaDescription)
-	}
-
-	keywords := strings.TrimSpace(eSEO.Keywords)
-	if keywords == "" {
-		keywords = strings.TrimSpace(settings.SEOKeywords)
-	}
-
-	ogImage := strings.TrimSpace(eSEO.OGImage)
-	if ogImage == "" {
-		ogImage = strings.TrimSpace(settings.SEOOGImage)
-	}
-	ogImage = resolveAbsoluteAssetURL(settings.SiteURL, ogImage)
-
-	baseURL := strings.TrimRight(strings.TrimSpace(settings.SiteURL), "/")
-	canonical := strings.TrimSpace(eSEO.CanonicalURL)
-	if canonical != "" {
-		canonical = resolveAbsoluteAssetURL(baseURL, canonical)
-	} else if entity != nil && strings.TrimSpace(entity.Route) != "" && baseURL != "" {
-		canonical = baseURL + content.NormalizeRoute(entity.Route)
-	} else if route, ok := translations[currentLang]; ok && strings.TrimSpace(route) != "" && baseURL != "" {
-		canonical = baseURL + content.NormalizeRoute(route)
-	} else if baseURL != "" {
-		canonical = baseURL + homeURLForLang(settings, currentLang)
-	}
-
-	var alternates []SEOAlternateLink
-	if len(translations) > 0 && baseURL != "" {
-		langs := make([]string, 0, len(translations))
-		for l := range translations {
-			if strings.TrimSpace(translations[l]) != "" {
-				langs = append(langs, l)
-			}
-		}
-		sort.Strings(langs)
-		for _, l := range langs {
-			alternates = append(alternates, SEOAlternateLink{
-				Hreflang: l,
-				Href:     baseURL + content.NormalizeRoute(translations[l]),
-			})
-		}
-	}
-
-	indexDir := "index"
-	if eSEO.NoIndex {
-		indexDir = "noindex"
-	}
-	followDir := "follow"
-	if eSEO.NoFollow {
-		followDir = "nofollow"
-	}
-
-	return SEOMeta{
-		Title:       title,
-		Description: desc,
-		Keywords:    keywords,
-		OGImage:     ogImage,
-		Canonical:   canonical,
-		Alternates:  alternates,
-		Robots:      indexDir + ", " + followDir,
-	}
-}
-
-// ImagePreloadLink represents a responsive <link rel="preload" as="image" imagesrcset="..." media="..." fetchpriority="high"> tag.
-type ImagePreloadLink struct {
-	ImageSrcSet string
-	Media       string
-}
-
-var imagePreloadBreakpoints = []struct {
-	TargetWidth int
-	Media       string
-}{
-	{TargetWidth: 2560, Media: "(min-width: 1920px)"},
-	{TargetWidth: 1920, Media: "(min-width: 1000px) and (max-width: 1919px)"},
-	{TargetWidth: 1000, Media: "(min-width: 769px) and (max-width: 999px)"},
-	{TargetWidth: 768, Media: "(min-width: 64px) and (max-width: 768px)"},
-	{TargetWidth: 64, Media: "(max-width: 64px)"},
-}
-
-func pickWidthForTarget(widths []int, target int) int {
-	if len(widths) == 0 {
-		return 0
-	}
-	sorted := make([]int, len(widths))
-	copy(sorted, widths)
-	sort.Ints(sorted)
-	for _, w := range sorted {
-		if w == target {
-			return w
-		}
-	}
-	// Prefer the smallest available width >= target; otherwise fall back to the largest available width.
-	for _, w := range sorted {
-		if w >= target {
-			return w
-		}
-	}
-	return sorted[len(sorted)-1]
-}
-
-// buildEntityImagePreloads builds responsive <link rel="preload" as="image"> tags for every
-// schema-defined image field populated on entity.
-func buildEntityImagePreloads(entity *content.Entity, schema *content.Schema) []ImagePreloadLink {
-	if entity == nil || len(entity.Images) == 0 {
-		return nil
-	}
-	var fieldNames []string
-	if schema != nil {
-		for _, f := range schema.Fields {
-			if f.Type == "image" {
-				fieldNames = append(fieldNames, f.Name)
-			}
-		}
-	} else {
-		for name := range entity.Images {
-			fieldNames = append(fieldNames, name)
-		}
-		sort.Strings(fieldNames)
-	}
-
-	var out []ImagePreloadLink
-	for _, name := range fieldNames {
-		img := entity.Image(name)
-		if img == nil || strings.TrimSpace(img.Base) == "" || len(img.Widths) == 0 {
-			continue
-		}
-		base := strings.TrimRight(strings.TrimSpace(img.Base), "/")
-		for _, bp := range imagePreloadBreakpoints {
-			w := pickWidthForTarget(img.Widths, bp.TargetWidth)
-			if w <= 0 {
-				continue
-			}
-			out = append(out, ImagePreloadLink{
-				ImageSrcSet: fmt.Sprintf("%s/%dw.webp", base, w),
-				Media:       bp.Media,
-			})
-		}
-	}
-	return out
-}
-
-type layoutData struct {
-	PageTitle           string
-	SEO                 SEOMeta
-	HeaderHTML          template.HTML
-	BodyHTML            template.HTML
-	FooterHTML          template.HTML
-	IsDraft             bool
-	Settings            content.SiteSettings
-	CurrentLang         string
-	HomeURL             string
-	NavLinks            []NavLink
-	LangLinks           []LangLink
-	Breadcrumbs         []Breadcrumb
-	Labels              UILabels
-	LangScript          template.JS
-	LazySearchScript    template.JS
-	MainCSS             string
-	DarkCSS             string
-	ScopedCSS           template.CSS
-	MainJS              string
-	ImportMapHTML       template.HTML
-	PreloadJS           []string
-	PreloadImages       []ImagePreloadLink
-	ExtraCSS            []string
-	ExtraJS             []string
-	ChatbotCSS          string
-	AIBotEnabled        bool
-	ClientRouterEnabled bool
-}
-
-func buildLazySearchScript(siteSearchURL, fontToggleURL, shareBarURL, lightboxURL, lightboxCSSURL, chatbotURL string) template.JS {
-	sURL, err := json.Marshal(siteSearchURL)
-	if err != nil {
-		return ""
-	}
-	fURL, _ := json.Marshal(fontToggleURL)
-	shURL, _ := json.Marshal(shareBarURL)
-	lbURL, _ := json.Marshal(lightboxURL)
-	lbCSS, _ := json.Marshal(lightboxCSSURL)
-	cbURL, _ := json.Marshal(chatbotURL)
-	return template.JS(fmt.Sprintf(
-		`(()=>{try{const sc=localStorage.getItem("cms_font_scale");if(sc==="large"||sc==="xlarge")document.documentElement.dataset.fontScale=sc}catch{}const bind=(sel,u)=>{const el=document.querySelector(sel);if(!el)return;const l=()=>import(u);for(const e of["focusin","pointerdown","input","click"])el.addEventListener(e,l,{once:true})};bind('cms-search[mode="header"]',%s);bind("cms-font-size-toggle",%s);bind("cms-share-bar",%s);bind("site-chatbot",%s);const lb=document.querySelector("cms-lightbox");if(lb){const loadLb=e=>{if(e.target?.closest?.(".entity-media img,.markdown-body img,img[data-lightbox]")){document.removeEventListener("click",loadLb);const c=%s;if(c&&!document.querySelector('link[href="'+c+'"]')){const k=document.createElement("link");k.rel="stylesheet";k.href=c;document.head.appendChild(k)}void import(%s)}};document.addEventListener("click",loadLb)}})();`,
-		sURL, fURL, shURL, cbURL, lbCSS, lbURL,
-	))
-}
-
-func buildLangScript(languages []string) template.JS {
-	langsJSON, err := json.Marshal(languages)
-	if err != nil {
-		langsJSON = []byte("[]")
-	}
-	return template.JS(fmt.Sprintf(
-		`try{const k="cms_preferred_lang",c=document.documentElement.lang,s=localStorage.getItem(k),a=%s;location.pathname==="/"&&s&&s!==c&&a.includes(s)&&location.replace("/"+s+"/");document.addEventListener("click",e=>{const l=e.target?.closest?.(".lang-link[data-lang]");l&&localStorage.setItem(k,l.getAttribute("data-lang"))})}catch{}`,
-		langsJSON,
-	))
-}
-
-func buildLangLinks(settings content.SiteSettings, currentLang string, translations map[string]string) []LangLink {
-	seen := make(map[string]bool, len(settings.Languages)+len(translations))
-	links := make([]LangLink, 0, len(settings.Languages)+len(translations))
-	for _, code := range settings.Languages {
-		seen[code] = true
-		u := fmt.Sprintf("/%s/", code)
-		if code == settings.DefaultLanguage && translations == nil {
-			u = "/"
-		}
-		if translations != nil {
-			if trURL, ok := translations[code]; ok && trURL != "" {
-				u = trURL
-			}
-		}
-		links = append(links, LangLink{
-			Code:   code,
-			Label:  strings.ToUpper(code),
-			URL:    u,
-			Active: code == currentLang,
-		})
-	}
-	if len(translations) > 0 {
-		var extra []string
-		for code, trURL := range translations {
-			if trURL != "" && !seen[code] {
-				extra = append(extra, code)
-			}
-		}
-		sort.Strings(extra)
-		for _, code := range extra {
-			links = append(links, LangLink{
-				Code:   code,
-				Label:  strings.ToUpper(code),
-				URL:    translations[code],
-				Active: code == currentLang,
-			})
-		}
-	}
-	return links
-}
-
-func (r *Renderer) buildNavLinks(lang string) []NavLink {
-	var links []NavLink
-	for _, sc := range r.registeredSchemas() {
-		if sc == nil || sc.IsSingleton() || !sc.Overview.Enabled {
-			continue
-		}
-		links = append(links, NavLink{
-			Label: sc.OverviewTitle(lang),
-			URL:   sc.OverviewRoute(lang),
-		})
-	}
-	return links
-}
-
-func (r *Renderer) buildSearchTabs(lang, activeScope string) []NavLink {
-	labels := labelsForLang(lang)
-	tabs := []NavLink{
-		{Label: labels.AllResults, URL: SearchRoute(lang), Active: activeScope == "" || activeScope == "global"},
-	}
-	for _, sc := range r.registeredSchemas() {
-		if sc == nil || sc.IsSingleton() || !sc.Search.ScopedIndex {
-			continue
-		}
-		tabs = append(tabs, NavLink{
-			Label:  sc.OverviewTitle(lang),
-			URL:    sc.SearchRoute(lang),
-			Active: activeScope == sc.Name,
-		})
-	}
-	return tabs
-}
-
-func homeURLForLang(settings content.SiteSettings, lang string) string {
-	if lang == "" || lang == settings.DefaultLanguage {
-		return "/"
-	}
-	return fmt.Sprintf("/%s/", lang)
-}
-
-func isHomeRoute(entity *content.Entity) bool {
-	if entity == nil {
-		return false
-	}
-	norm := content.NormalizeRoute(entity.Route)
-	return norm == "/" || (entity.Lang != "" && norm == "/"+entity.Lang+"/")
-}
-
-func findHomePageEntity(site *content.SiteData, lang string) *content.Entity {
-	if site == nil || len(site.Routes) == 0 {
-		return nil
-	}
-	resolvedLang := strings.TrimSpace(lang)
-	if resolvedLang == "" {
-		resolvedLang = site.Settings.DefaultLanguage
-	}
-	var candidates []string
-	if resolvedLang == "" || resolvedLang == site.Settings.DefaultLanguage {
-		candidates = append(candidates, "/")
-		if resolvedLang != "" {
-			candidates = append(candidates, "/"+resolvedLang+"/")
-		}
-	} else {
-		candidates = append(candidates, "/"+resolvedLang+"/")
-	}
-	for _, c := range candidates {
-		if e := site.Routes[c]; e != nil && e.Type == "page" {
-			return e
-		}
-	}
-	return nil
-}
-
-// buildEntityBreadcrumbs constructs the navigation trail for any entity.
-// When the entity's schema has an overview route (e.g. doctors, specialisms, news), it links
-// to that overview; otherwise it walks URL path prefixes to resolve ancestor pages in site.
-func buildEntityBreadcrumbs(site *content.SiteData, entity *content.Entity, schema *content.Schema, settings content.SiteSettings, labels UILabels) []Breadcrumb {
-	if isHomeRoute(entity) {
-		return nil
-	}
-	crumbs := []Breadcrumb{
-		{Label: labels.Overview, URL: homeURLForLang(settings, entity.Lang), IsHome: true},
-	}
-	if schema != nil && schema.Overview.Enabled {
-		crumbs = append(crumbs, Breadcrumb{
-			Label: schema.OverviewTitle(entity.Lang),
-			URL:   schema.OverviewRoute(entity.Lang),
-		})
-	} else if site != nil && entity != nil {
-		// Index same-language entities by normalized route for ancestor lookup
-		byRoute := make(map[string]*content.Entity)
-		var topLevel []*content.Entity
-		for _, list := range site.EntityLists {
-			for _, e := range list {
-				if e == nil || e.Lang != entity.Lang {
-					continue
-				}
-				norm := content.NormalizeRoute(e.Route)
-				byRoute[norm] = e
-				if trimmed := strings.Trim(norm, "/"); trimmed != "" && !strings.Contains(trimmed, "/") {
-					topLevel = append(topLevel, e)
-				}
-			}
-		}
-
-		trimmed := strings.Trim(content.NormalizeRoute(entity.Route), "/")
-		parts := strings.Split(trimmed, "/")
-		// Skip language prefix segment if present (e.g. /fr/...)
-		startIdx := 0
-		prefix := ""
-		if len(parts) > 1 && entity.Lang != "" && entity.Lang != settings.DefaultLanguage && parts[0] == entity.Lang {
-			prefix = "/" + parts[0]
-			startIdx = 1
-		}
-		for i := startIdx; i < len(parts)-1; i++ {
-			prefix += "/" + parts[i]
-			candidate := prefix + "/"
-			parent := byRoute[candidate]
-			// If a first-level prefix like /bezoeker/ has no direct page, match a single-segment landing page ending in -bezoeker/ (e.g. /ik-ben-bezoeker/)
-			if parent == nil && i == startIdx {
-				suffix := "-" + parts[i] + "/"
-				for _, tl := range topLevel {
-					if strings.HasSuffix(content.NormalizeRoute(tl.Route), suffix) {
-						parent = tl
-						break
-					}
-				}
-			}
-			if parent != nil && parent.Route != entity.Route {
-				crumbs = append(crumbs, Breadcrumb{
-					Label: parent.Title,
-					URL:   parent.Route,
-				})
-			}
-		}
-	}
-	crumbs = append(crumbs, Breadcrumb{Label: entity.Title, Current: true})
-	return crumbs
-}
-
-func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settings content.SiteSettings, currentLang string, translations map[string]string, breadcrumbs []Breadcrumb, isDraft bool, seoEntity ...*content.Entity) ([]byte, error) {
-	pageTmpl, ok := r.pages[pageName]
-	if !ok {
-		return nil, fmt.Errorf("renderer: unknown template %q", pageName)
-	}
-
-	var bodyBuf bytes.Buffer
-	if err := pageTmpl.Execute(&bodyBuf, data); err != nil {
-		return nil, fmt.Errorf("renderer: execute %s: %w", pageName, err)
-	}
-
-	if currentLang == "" {
-		currentLang = settings.DefaultLanguage
-	}
-
-	bodyStr, scopedCSS := collectScopedStyles(pageName, bodyBuf.String(), r.templateCSS[pageName])
-
-	mainCSS := r.mergedMainCSSURL
-	darkCSS := ""
-	if mainCSS == "" {
-		mainCSS = "/styles/themes/light.css"
-		darkCSS = "/styles/themes/dark.css"
-	}
-
-	// Detect whether this page requires any eager client-side islands on initial load.
-	// Pure static pages without islands ship 0 KB of external JS until the user interacts with header search.
-	var eagerIslandKeys []string
-	seenEager := make(map[string]bool)
-	addEagerIsland := func(tag string) {
-		if tag == "" || seenEager[tag] {
-			return
-		}
-		seenEager[tag] = true
-		eagerIslandKeys = append(eagerIslandKeys, tag)
-	}
-	if strings.Contains(bodyStr, `<cms-search`) && strings.Contains(bodyStr, `mode="page"`) {
-		addEagerIsland("cms-search")
-	}
-	for _, tag := range []string{
-		"cms-public-form",
-		"cms-search-results",
-		"cms-pagination",
-		"cms-markdown-renderer",
-		"cms-map",
-		"cms-video",
-		"cms-podcast",
-		"cms-accordion",
-		"cms-content-list",
-	} {
-		if strings.Contains(bodyStr, "<"+tag) {
-			addEagerIsland(tag)
-		}
-	}
-	if len(r.litComponentTags) > 0 {
-		discoveredTags := make([]string, 0, len(r.litComponentTags))
-		seenTag := make(map[string]bool, len(r.litComponentTags))
-		for _, tagName := range r.litComponentTags {
-			switch tagName {
-			case "", "cms-search", "site-chatbot", "cms-font-size-toggle", "cms-share-bar", "cms-lightbox":
-				continue
-			}
-			if !seenTag[tagName] {
-				seenTag[tagName] = true
-				discoveredTags = append(discoveredTags, tagName)
-			}
-		}
-		sort.Strings(discoveredTags)
-		for _, tagName := range discoveredTags {
-			if strings.Contains(bodyStr, "<"+tagName) {
-				addEagerIsland(tagName)
-			}
-		}
-	}
-
-	var mainJS string
-	var preloadJS []string
-	var lazySearchScript template.JS
-	if len(eagerIslandKeys) > 0 || pageName == "admin.html" || r.clientRouterEnabled {
-		mainJS = r.assets.EntryJS("src/main.ts", "/static/assets/main.js")
-		preloadKeys := append([]string{"src/main.ts"}, eagerIslandKeys...)
-		preloadJS = r.assets.ModulePreloads([]string{mainJS}, preloadKeys...)
-	} else {
-		siteSearchJS := r.assets.EntryJS("cms-search", "/static/assets/cms-search.js")
-		fontToggleJS := r.assets.EntryJS("cms-font-size-toggle", "/static/assets/cms-font-size-toggle.js")
-		shareBarJS := r.assets.EntryJS("cms-share-bar", "/static/assets/cms-share-bar.js")
-		lightboxJS := r.assets.EntryJS("cms-lightbox", "/static/assets/cms-lightbox.js")
-		lightboxCSS := ""
-		if r.hasComponentStyle("cms-lightbox") {
-			lightboxCSS = r.componentCSSURL("cms-lightbox")
-		}
-		chatbotJS := r.assets.EntryJS("site-chatbot", "/static/assets/site-chatbot.js")
-		lazySearchScript = buildLazySearchScript(siteSearchJS, fontToggleJS, shareBarJS, lightboxJS, lightboxCSS, chatbotJS)
-	}
-
-	var extraCSS, extraJS []string
-	if pageName == "admin.html" {
-		extraCSS = []string{r.assets.EntryCSS("src/admin.ts", "/static/assets/admin.css")}
-		extraJS = []string{r.assets.EntryJS("src/admin.ts", "/static/assets/admin.js")}
-	}
-
-	var importMapHTML template.HTML
-	if mainJS != "" || len(extraJS) > 0 {
-		roots := []string{"src/main.ts", "cms-search", "cms-font-size-toggle", "cms-share-bar", "cms-lightbox", "site-chatbot"}
-		if pageName == "admin.html" {
-			roots = append(roots, "src/admin.ts")
-		}
-		importMapHTML = r.assets.ImportMapTag(roots...)
-	} else if lazySearchScript != "" {
-		importMapHTML = r.assets.ImportMapTag("cms-search", "cms-font-size-toggle", "cms-share-bar", "cms-lightbox", "site-chatbot")
-	}
-
-	// Dynamically include per-component stylesheets from styles/components/<name>.css
-	// ONLY when that component tag or class appears in the rendered page body.
-	// On pure static pages, cms-lightbox CSS is lazy-loaded on image click alongside cms-lightbox.js.
-	// Small component stylesheets registered via SetComponentInlineCSS are inlined into <style data-scoped>
-	// on Live renders to eliminate extra render-blocking requests while keeping router.ts swaps working.
-	var inlineCompCSS []string
-	for _, compName := range r.componentStyles {
-		if compName == "cms-lightbox" && lazySearchScript != "" {
-			continue
-		}
-		if bodyUsesComponentStyle(bodyStr, compName) {
-			if !isDraft && r.componentInlineCSS != nil {
-				if cssText := strings.TrimSpace(r.componentInlineCSS[compName]); cssText != "" {
-					inlineCompCSS = append(inlineCompCSS, sanitizeScopedCSS(cssText))
-					continue
-				}
-			}
-			extraCSS = append(extraCSS, r.componentCSSURL(compName))
-		}
-	}
-
-	chatbotCSS := ""
-	if r.hasComponentStyle("site-chatbot") {
-		chatbotCSS = r.componentCSSURL("site-chatbot")
-	}
-
-
-
-	var targetEntity *content.Entity
-	var targetSchema *content.Schema
-	if len(seoEntity) > 0 && seoEntity[0] != nil {
-		targetEntity = seoEntity[0]
-		targetSchema = r.schemaByName(targetEntity.Type)
-	}
-
-	// In Draft live preview, annotate the entity root element with Primo-style hover-edit metadata.
-	if isDraft && pageName != "admin.html" && targetEntity != nil {
-		if editBase := entityEditBaseURL(targetEntity); editBase != "" {
-			lbl := formatVisualLabel(targetEntity.Type)
-			if targetSchema != nil {
-				if sl := strings.TrimSpace(targetSchema.LabelForLang(currentLang)); sl != "" {
-					lbl = sl
-				}
-			}
-			sep := "?"
-			if strings.Contains(editBase, "?") {
-				sep = "&"
-			}
-			bodyStr = injectCMSAttrs(bodyStr, map[string]string{
-				"data-cms-label":        lbl,
-				"data-cms-edit":         editBase + sep + "tab=content",
-				"data-cms-meta-url":     editBase + sep + "tab=metadata",
-				"data-cms-seo-url":      editBase + sep + "tab=seo",
-				"data-cms-template-url": templateEditURL(pageName),
-			})
-		}
-	}
-
-	ld := layoutData{
-		PageTitle:           pageTitle,
-		SEO:                 buildSEOMeta(settings, pageTitle, currentLang, translations, targetEntity),
-		BodyHTML:            template.HTML(bodyStr),
-		IsDraft:             isDraft,
-		Settings:            settings,
-		CurrentLang:         currentLang,
-		HomeURL:             homeURLForLang(settings, currentLang),
-		NavLinks:            r.buildNavLinks(currentLang),
-		LangLinks:           buildLangLinks(settings, currentLang, translations),
-		Breadcrumbs:         breadcrumbs,
-		Labels:              labelsForLang(currentLang),
-		LangScript:          buildLangScript(settings.Languages),
-		LazySearchScript:    lazySearchScript,
-		MainCSS:             mainCSS,
-		DarkCSS:             darkCSS,
-		MainJS:              mainJS,
-		ImportMapHTML:       importMapHTML,
-		PreloadJS:           preloadJS,
-		PreloadImages:       buildEntityImagePreloads(targetEntity, targetSchema),
-		ExtraCSS:            extraCSS,
-		ExtraJS:             extraJS,
-		ChatbotCSS:          chatbotCSS,
-		AIBotEnabled:        !r.aiBotDisabled,
-		ClientRouterEnabled: r.clientRouterEnabled && pageName != "admin.html",
-	}
-
-	var allScoped []string
-	if layoutCSS := strings.TrimSpace(r.templateCSS["layout.html"]); layoutCSS != "" {
-		allScoped = append(allScoped, sanitizeScopedCSS(layoutCSS))
-	}
-	if r.headerTmpl != nil {
-		var hBuf bytes.Buffer
-		if err := r.headerTmpl.ExecuteTemplate(&hBuf, "site_header", ld); err != nil {
-			return nil, fmt.Errorf("renderer: execute header.html for %s: %w", pageName, err)
-		}
-		hHTML, hCSS := scopeFragmentWithExternalCSS("header.html", hBuf.String(), r.templateCSS["header.html"])
-		ld.HeaderHTML = template.HTML(hHTML)
-		if hCSS != "" {
-			allScoped = append(allScoped, hCSS)
-		}
-	}
-	if r.footerTmpl != nil {
-		var fBuf bytes.Buffer
-		if err := r.footerTmpl.ExecuteTemplate(&fBuf, "site_footer", ld); err != nil {
-			return nil, fmt.Errorf("renderer: execute footer.html for %s: %w", pageName, err)
-		}
-		fHTML, fCSS := scopeFragmentWithExternalCSS("footer.html", fBuf.String(), r.templateCSS["footer.html"])
-		ld.FooterHTML = template.HTML(fHTML)
-		if fCSS != "" {
-			allScoped = append(allScoped, fCSS)
-		}
-	}
-	if strings.TrimSpace(scopedCSS) != "" {
-		allScoped = append(allScoped, scopedCSS)
-	}
-	if len(inlineCompCSS) > 0 {
-		allScoped = append(allScoped, inlineCompCSS...)
-	}
-	ld.ScopedCSS = template.CSS(sanitizeScopedCSS(strings.Join(allScoped, "\n")))
-
-	var out bytes.Buffer
-	err := r.layout.Execute(&out, ld)
-	if err != nil {
-		return nil, fmt.Errorf("renderer: execute layout for %s: %w", pageName, err)
-	}
-	res := injectGeneratorMeta(out.Bytes())
-	if isDraft && pageName != "admin.html" {
-		snippet := visualEditOverlaySnippet(currentLang)
-		if idx := bytes.LastIndex(res, []byte("</body>")); idx >= 0 {
-			var withOverlay bytes.Buffer
-			withOverlay.Grow(len(res) + len(snippet))
-			withOverlay.Write(res[:idx])
-			withOverlay.WriteString(snippet)
-			withOverlay.Write(res[idx:])
-			res = withOverlay.Bytes()
-		}
-	}
-	return res, nil
-}
-
-// RenderEntity renders any schema-driven entity detail page using schema.DetailTemplate().
-func (r *Renderer) RenderEntity(site *content.SiteData, entity *content.Entity, schema *content.Schema, isDraft bool) ([]byte, error) {
-	if schema == nil && site != nil {
-		schema = site.SchemasByName[entity.Type]
-	}
-	if schema == nil {
-		schema = r.schemaByName(entity.Type)
-	}
-	tmplName := entity.Type + ".html"
-	if schema != nil {
-		tmplName = schema.DetailTemplate()
-	}
-
-	compEditURL := ""
-	if isDraft {
-		if editBase := entityEditBaseURL(entity); editBase != "" {
-			sep := "?"
-			if strings.Contains(editBase, "?") {
-				sep = "&"
-			}
-			compEditURL = editBase + sep + "tab=content"
-		}
-	}
-	htmlContent, err := r.RenderMarkdownForSiteWithEdit(site, entity.Lang, entity.Markdown, compEditURL)
-	if err != nil {
-		return nil, err
-	}
-	entity.ContentHTML = htmlContent
-
-	settings := content.DefaultSettings()
-	if site != nil {
-		settings = site.Settings
-	}
-	labels := labelsForLang(entity.Lang)
-	crumbs := buildEntityBreadcrumbs(site, entity, schema, settings, labels)
-	pageTitle := entity.Title
-	if isHomeRoute(entity) {
-		pageTitle = ""
-	}
-
-	return r.renderWithLayout(tmplName, pageTitle, struct {
-		Current  *content.Entity
-		Schema   *content.Schema
-		Settings content.SiteSettings
-		Labels   UILabels
-		IsDraft  bool
-	}{
-		Current:  entity,
-		Schema:   schema,
-		Settings: settings,
-		Labels:   labels,
-		IsDraft:  isDraft,
-	}, settings, entity.Lang, entity.Translations, crumbs, isDraft, entity)
-}
-
-// RenderOverview renders the localized overview page for any schema with overview.enabled: true.
-func (r *Renderer) RenderOverview(site *content.SiteData, schema *content.Schema, lang string, isDraft bool) ([]byte, error) {
-	if schema == nil {
-		return nil, fmt.Errorf("renderer: nil schema for overview")
-	}
-	if lang == "" {
-		lang = site.Settings.DefaultLanguage
-	}
-	labels := labelsForLang(lang)
-	title := schema.OverviewTitle(lang)
-	crumbs := []Breadcrumb{
-		{Label: labels.Overview, URL: homeURLForLang(site.Settings, lang), IsHome: true},
-		{Label: title, Current: true},
-	}
-	var searchURL, searchTitle string
-	if schema.Search.ScopedIndex {
-		searchURL = schema.SearchRoute(lang)
-		searchTitle = schema.SearchTitle(lang)
-	}
-	view := struct {
-		Site        *content.SiteData
-		Schema      *content.Schema
-		Items       []*content.Entity
-		Title       string
-		SearchURL   string
-		SearchTitle string
-		Lang        string
-		Labels      UILabels
-		IsDraft     bool
-	}{
-		Site:        site,
-		Schema:      schema,
-		Items:       site.EntitiesByTypeAndLang(schema.Name, lang),
-		Title:       title,
-		SearchURL:   searchURL,
-		SearchTitle: searchTitle,
-		Lang:        lang,
-		Labels:      labels,
-		IsDraft:     isDraft,
-	}
-	return r.renderWithLayout(
-		schema.OverviewTemplate(),
-		title,
-		view,
-		site.Settings,
-		lang,
-		schema.OverviewTranslations(site.Settings.Languages),
-		crumbs,
-		isDraft,
-	)
-}
-
-// RenderIndex renders the home directory page for the default language.
-func (r *Renderer) RenderIndex(site *content.SiteData, isDraft bool) ([]byte, error) {
-	return r.RenderIndexForLang(site, site.Settings.DefaultLanguage, isDraft)
-}
-
-// RenderIndexForLang renders the home page from a matching Page entity (e.g. home-nl.md at "/")
-// when present, falling back to legacy index.html + SiteSettings.HomeBlocks.
-func (r *Renderer) RenderIndexForLang(site *content.SiteData, lang string, isDraft bool) ([]byte, error) {
-	if lang == "" {
-		lang = site.Settings.DefaultLanguage
-	}
-	if homePage := findHomePageEntity(site, lang); homePage != nil {
-		return r.RenderEntity(site, homePage, site.SchemasByName[homePage.Type], isDraft)
-	}
-	for i := range site.Settings.HomeBlocks {
-		if strings.TrimSpace(site.Settings.HomeBlocks[i].Body) != "" {
-			rendered, err := r.RenderMarkdownForSite(site, lang, site.Settings.HomeBlocks[i].Body)
-			if err != nil {
-				return nil, err
-			}
-			site.Settings.HomeBlocks[i].BodyHTML = rendered
-		}
-	}
-
-	view := struct {
-		Site     *content.SiteData
-		Entities map[string][]*content.Entity
-		Lang     string
-		Labels   UILabels
-		IsDraft  bool
-	}{
-		Site:     site,
-		Entities: site.EntitiesByLangMap(lang),
-		Lang:     lang,
-		Labels:   labelsForLang(lang),
-		IsDraft:  isDraft,
-	}
-
-	return r.renderWithLayout("index.html", "", view, site.Settings, lang, nil, nil, isDraft)
-}
-
-// RenderSearch renders the global search page for lang using templates/search/global.html.
-func (r *Renderer) RenderSearch(settings content.SiteSettings, lang string, isDraft bool) ([]byte, error) {
-	if lang == "" {
-		lang = settings.DefaultLanguage
-	}
-	labels := labelsForLang(lang)
-	crumbs := []Breadcrumb{
-		{Label: labels.Overview, URL: homeURLForLang(settings, lang), IsHome: true},
-		{Label: labels.Search, Current: true},
-	}
-	view := struct {
-		Settings    content.SiteSettings
-		CurrentLang string
-		Labels      UILabels
-		SearchTabs  []NavLink
-	}{
-		Settings:    settings,
-		CurrentLang: lang,
-		Labels:      labels,
-		SearchTabs:  r.buildSearchTabs(lang, "global"),
-	}
-	tmplName := "search/global.html"
-	if _, ok := r.pages[tmplName]; !ok {
-		tmplName = "search.html"
-	}
-	return r.renderWithLayout(tmplName, labels.Search, view, settings, lang, SearchTranslations(), crumbs, isDraft)
-}
-
-// RenderScopedSearch renders a scoped search page for any schema with search.scoped_index: true.
-func (r *Renderer) RenderScopedSearch(settings content.SiteSettings, schema *content.Schema, lang string, isDraft bool) ([]byte, error) {
-	if schema == nil {
-		return nil, fmt.Errorf("renderer: nil schema for scoped search")
-	}
-	if lang == "" {
-		lang = settings.DefaultLanguage
-	}
-	labels := labelsForLang(lang)
-	heading := schema.SearchTitle(lang)
-	placeholder := schema.SearchPlaceholder(lang)
-	if placeholder == "" {
-		placeholder = labels.SearchPlaceholder
-	}
-
-	crumbs := []Breadcrumb{
-		{Label: labels.Overview, URL: homeURLForLang(settings, lang), IsHome: true},
-	}
-	if schema.Overview.Enabled {
-		crumbs = append(crumbs, Breadcrumb{
-			Label: schema.OverviewTitle(lang),
-			URL:   schema.OverviewRoute(lang),
-		})
-	}
-	crumbs = append(crumbs, Breadcrumb{Label: heading, Current: true})
-
-	tmplName := "search/" + schema.Name + ".html"
-	if _, ok := r.pages[tmplName]; !ok {
-		if _, hasScoped := r.pages["search/scoped.html"]; hasScoped {
-			tmplName = "search/scoped.html"
-		} else {
-			tmplName = "search/global.html"
-		}
-	}
-
-	view := struct {
-		Settings    content.SiteSettings
-		Schema      *content.Schema
-		CurrentLang string
-		Scope       string
-		Heading     string
-		Placeholder string
-		ActionURL   string
-		Badge       string
-		Labels      UILabels
-		SearchTabs  []NavLink
-	}{
-		Settings:    settings,
-		Schema:      schema,
-		CurrentLang: lang,
-		Scope:       schema.Name,
-		Heading:     heading,
-		Placeholder: placeholder,
-		ActionURL:   schema.SearchRoute(lang),
-		Badge:       schema.SearchBadge(lang),
-		Labels:      labels,
-		SearchTabs:  r.buildSearchTabs(lang, schema.Name),
-	}
-	return r.renderWithLayout(tmplName, heading, view, settings, lang, schema.SearchTranslations(settings.Languages), crumbs, isDraft)
-}
-
-// ContentTypeCard represents a content type summary card on the CMS Studio landing page.
-type ContentTypeCard struct {
-	Name        string
-	Label       string
-	Description string
-	Count       int
-}
-
-// AdminAccess controls which CMS Studio sections are visible to the signed-in user.
-type AdminAccess struct {
-	Media           bool
-	Forms           bool
-	Templates       bool
-	Schemas         bool
-	CSS             bool
-	Publish         bool
-	Settings        bool
-	NoRolesAssigned bool
-}
-
-// DefaultAdminAccess grants access to all admin sections (used when OIDC is disabled).
-func DefaultAdminAccess() AdminAccess {
-	return AdminAccess{
-		Media:     true,
-		Forms:     true,
-		Templates: true,
-		Schemas:   true,
-		CSS:       true,
-		Publish:   true,
-		Settings:  true,
-	}
-}
-
-func resolveAdminAccess(access []AdminAccess) AdminAccess {
-	if len(access) > 0 {
-		return access[0]
-	}
-	return DefaultAdminAccess()
-}
-
-// AdminLayoutData holds parameters passed to templates_admin/layout.html.
-type AdminLayoutData struct {
-	PageTitle     string
-	BodyHTML      template.HTML
-	Settings      content.SiteSettings
-	Schemas       []*content.Schema
-	UserEmail     string
-	AdminLang     string
-	AdminLangs    []AdminLangOption
-	AdminI18nJSON template.JS
-	Access        AdminAccess
-	Breadcrumbs   []Breadcrumb
-	MainCSS       string
-	AdminCSS      string
-	AdminJS       string
-	ImportMapHTML template.HTML
-	PreloadJS     []string
-}
-
-func (r *Renderer) resolveAdminLang(settings content.SiteSettings, adminLang string) string {
-	pref := strings.TrimSpace(adminLang)
-	if pref == "" {
-		if settings.DefaultLanguage != "" {
-			pref = settings.DefaultLanguage
-		} else {
-			pref = "nl"
-		}
-	}
-	return r.adminI18n.ResolveLang(pref)
-}
-
-func (r *Renderer) renderAdminPage(pageName, title string, data any, settings content.SiteSettings, schemas []*content.Schema, userEmail, adminLang string, access AdminAccess, breadcrumbs []Breadcrumb) ([]byte, error) {
-	if r.adminLayout == nil {
-		return nil, fmt.Errorf("renderer: admin layout not loaded from templates_admin/layout.html")
-	}
-	pageTmpl, ok := r.adminPages[pageName]
-	if !ok {
-		return nil, fmt.Errorf("renderer: unknown admin template %q in templates_admin/", pageName)
-	}
-
-	var bodyBuf bytes.Buffer
-	if err := pageTmpl.Execute(&bodyBuf, data); err != nil {
-		return nil, fmt.Errorf("renderer: execute admin page %s: %w", pageName, err)
-	}
-
-	resolvedLang := r.adminI18n.ResolveLang(adminLang)
-	adminJS := r.assets.EntryJS("src/admin.ts", "/static/assets/admin.js")
-	navSchemas := make([]*content.Schema, 0, len(schemas))
-	for _, sc := range schemas {
-		if sc != nil && !sc.IsSingleton() {
-			navSchemas = append(navSchemas, sc)
-		}
-	}
-	var out bytes.Buffer
-	err := r.adminLayout.ExecuteTemplate(&out, "layout.html", AdminLayoutData{
-		PageTitle:     title,
-		BodyHTML:      template.HTML(bodyBuf.String()),
-		Settings:      settings,
-		Schemas:       navSchemas,
-		UserEmail:     userEmail,
-		AdminLang:     resolvedLang,
-		AdminLangs:    r.adminI18n.Languages(),
-		AdminI18nJSON: r.adminI18n.BundleJSON(resolvedLang),
-		Access:        access,
-		Breadcrumbs:   breadcrumbs,
-		MainCSS:       "/styles/themes/light.css",
-		AdminCSS:      r.assets.EntryCSS("src/admin.ts", "/static/assets/admin.css"),
-		AdminJS:       adminJS,
-		ImportMapHTML: r.assets.ImportMapTag("src/admin.ts"),
-		PreloadJS:     r.assets.ModulePreloads([]string{adminJS}, "src/admin.ts"),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("renderer: execute admin layout for %s: %w", pageName, err)
-	}
-	return injectGeneratorMeta(out.Bytes()), nil
-}
-
-func countUniqueEntities(list []*content.Entity) int {
-	seen := make(map[string]struct{}, len(list))
-	for _, e := range list {
-		key := e.BaseID
-		if key == "" {
-			key = e.ID
-		}
-		seen[key] = struct{}{}
-	}
-	return len(seen)
-}
-
-func (r *Renderer) buildContentTypeCards(site *content.SiteData, schemas []*content.Schema, adminLang string) []ContentTypeCard {
-	cards := make([]ContentTypeCard, 0, len(schemas))
-	for _, sc := range schemas {
-		if sc == nil || sc.IsSingleton() {
-			continue
-		}
-		count := countUniqueEntities(site.EntityLists[sc.Name])
-
-		schemaLabel := sc.LabelForLang(adminLang)
-		desc := strings.TrimSpace(sc.DescriptionForLang(adminLang))
-		if desc == "" {
-			i18nKey := "content_types.desc_" + sc.Name
-			if tr := r.T(adminLang, i18nKey); tr != i18nKey {
-				desc = tr
-			} else {
-				desc = r.T(adminLang, "content_types.desc_default", "label", schemaLabel)
-			}
-		}
-
-		cards = append(cards, ContentTypeCard{
-			Name:        sc.Name,
-			Label:       schemaLabel,
-			Description: desc,
-			Count:       count,
-		})
-	}
-	return cards
-}
-
-// RenderAdminDashboard renders the CMS Studio landing page with a combined Content Types tile and review panel.
-func (r *Renderer) RenderAdminDashboard(site *content.SiteData, schemas []*content.Schema, userEmail, adminLang string, access ...AdminAccess) ([]byte, error) {
-	lang := r.resolveAdminLang(site.Settings, adminLang)
-	acc := resolveAdminAccess(access)
-	cards := r.buildContentTypeCards(site, schemas, lang)
-	labels := make([]string, 0, len(cards))
-	for _, c := range cards {
-		labels = append(labels, c.Label)
-	}
-
-	data := struct {
-		Settings         content.SiteSettings
-		Schemas          []*content.Schema
-		ContentCards     []ContentTypeCard
-		ContentTypeCount int
-		ContentTypeList  string
-		UserEmail        string
-		AdminLang        string
-		Access           AdminAccess
-	}{
-		Settings:         site.Settings,
-		Schemas:          schemas,
-		ContentCards:     cards,
-		ContentTypeCount: len(cards),
-		ContentTypeList:  strings.Join(labels, ", "),
-		UserEmail:        userEmail,
-		AdminLang:        lang,
-		Access:           acc,
-	}
-
-	return r.renderAdminPage("index.html", r.T(lang, "dashboard.title"), data, site.Settings, schemas, userEmail, lang, acc, nil)
-}
-
-// RenderAdminContentTypes renders the dedicated Content Types overview page listing all schemas and their item counts.
-func (r *Renderer) RenderAdminContentTypes(site *content.SiteData, schemas []*content.Schema, userEmail, adminLang string, access ...AdminAccess) ([]byte, error) {
-	lang := r.resolveAdminLang(site.Settings, adminLang)
-	acc := resolveAdminAccess(access)
-	cards := r.buildContentTypeCards(site, schemas, lang)
-	crumbs := []Breadcrumb{
-		{Label: r.T(lang, "nav.dashboard"), URL: "/admin/", IsHome: true},
-		{Label: r.T(lang, "content_types.title"), Current: true},
-	}
-
-	data := struct {
-		Settings     content.SiteSettings
-		Schemas      []*content.Schema
-		ContentCards []ContentTypeCard
-		UserEmail    string
-		AdminLang    string
-	}{
-		Settings:     site.Settings,
-		Schemas:      schemas,
-		ContentCards: cards,
-		UserEmail:    userEmail,
-		AdminLang:    lang,
-	}
-
-	return r.renderAdminPage("content_types.html", r.T(lang, "content_types.title"), data, site.Settings, schemas, userEmail, lang, acc, crumbs)
-}
-
-// AdminEntityRow represents an item in the admin entity list table.
-type AdminEntityRow struct {
-	ID           string
-	BaseID       string
-	Lang         string
-	Title        string
-	Route        string
-	ExtraInfo    string
-	Translations map[string]string
-}
-
-func dedupeAdminRowsByBaseID(rows []AdminEntityRow, defaultLang string) []AdminEntityRow {
-	order := make([]string, 0, len(rows))
-	byKey := make(map[string]AdminEntityRow, len(rows))
-	for _, row := range rows {
-		key := row.BaseID
-		if key == "" {
-			key = row.ID
-		}
-		existing, exists := byKey[key]
-		if !exists {
-			order = append(order, key)
-			byKey[key] = row
-			continue
-		}
-		if row.Lang == defaultLang && existing.Lang != defaultLang {
-			byKey[key] = row
-		}
-	}
-	out := make([]AdminEntityRow, 0, len(order))
-	for _, key := range order {
-		out = append(out, byKey[key])
-	}
-	return out
-}
-
-// AdminListOptions configures server-side filtering and pagination for RenderAdminEntityList.
-type AdminListOptions struct {
-	Query    string
-	Page     int
-	PageSize int
-}
-
-func (r *Renderer) formatEntityExtraInfo(schema *content.Schema, e *content.Entity) string {
-	if schema == nil || e == nil {
-		return ""
-	}
-	fields := schema.ListSummary
-	if len(fields) == 0 {
-		// Fall back to the first select/radio field that isn't lang
-		for _, f := range schema.Fields {
-			if (f.Type == "select" || f.Type == "radio") && f.Name != "lang" {
-				fields = []string{f.Name}
-				break
-			}
-		}
-	}
-	var parts []string
-	for _, fname := range fields {
-		val := e.Field(fname)
-		if val == "" {
-			continue
-		}
-		if f := schema.FieldByName(fname); f != nil && (f.Type == "select" || f.Type == "radio") {
-			val = r.OptionLabel(schema.Name, fname, val, e.Lang)
-		}
-		parts = append(parts, val)
-	}
-	return strings.Join(parts, " · ")
-}
-
-// RenderAdminEntityList renders a filtered, paginated list of unique items for any content type.
-func (r *Renderer) RenderAdminEntityList(site *content.SiteData, schema *content.Schema, schemas []*content.Schema, opts AdminListOptions, userEmail, adminLang string, access ...AdminAccess) ([]byte, error) {
-	lang := r.resolveAdminLang(site.Settings, adminLang)
-	acc := resolveAdminAccess(access)
-	var rows []AdminEntityRow
-	if schema.IsSingleton() {
-		extraInfo := fmt.Sprintf("Layout: %s", site.Settings.EntityLayout)
-		if len(site.Settings.HomeBlocks) > 0 {
-			extraInfo = fmt.Sprintf("%d home blocks", len(site.Settings.HomeBlocks))
-		}
-		rows = append(rows, AdminEntityRow{
-			ID:        schema.Name,
-			BaseID:    schema.Name,
-			Lang:      site.Settings.DefaultLanguage,
-			Title:     site.Settings.SiteTitle,
-			Route:     "/",
-			ExtraInfo: extraInfo,
-		})
-	} else {
-		for _, e := range site.EntityLists[schema.Name] {
-			rows = append(rows, AdminEntityRow{
-				ID:           e.ID,
-				BaseID:       e.BaseID,
-				Lang:         e.Lang,
-				Title:        e.Title,
-				Route:        e.Route,
-				ExtraInfo:    r.formatEntityExtraInfo(schema, e),
-				Translations: e.Translations,
-			})
-		}
-		rows = dedupeAdminRowsByBaseID(rows, site.Settings.DefaultLanguage)
-	}
-
-	query := strings.TrimSpace(opts.Query)
-	if query != "" {
-		qLower := strings.ToLower(query)
-		filtered := make([]AdminEntityRow, 0, len(rows))
-		for _, row := range rows {
-			if strings.Contains(strings.ToLower(row.Title), qLower) ||
-				strings.Contains(strings.ToLower(row.BaseID), qLower) ||
-				strings.Contains(strings.ToLower(row.ID), qLower) {
-				filtered = append(filtered, row)
-			}
-		}
-		rows = filtered
-	}
-
-	pageSize := opts.PageSize
-	if pageSize <= 0 {
-		pageSize = 20
-	}
-	totalItems := len(rows)
-	totalPages := 1
-	if totalItems > 0 {
-		totalPages = (totalItems + pageSize - 1) / pageSize
-	}
-	page := opts.Page
-	if page < 1 {
-		page = 1
-	}
-	if page > totalPages {
-		page = totalPages
-	}
-
-	startIdx := (page - 1) * pageSize
-	if startIdx > totalItems {
-		startIdx = totalItems
-	}
-	endIdx := startIdx + pageSize
-	if endIdx > totalItems {
-		endIdx = totalItems
-	}
-	pagedRows := rows[startIdx:endIdx]
-
-	startItem := 0
-	if totalItems > 0 {
-		startItem = startIdx + 1
-	}
-	pageNumbers := make([]int, 0, totalPages)
-	for p := 1; p <= totalPages; p++ {
-		pageNumbers = append(pageNumbers, p)
-	}
-
-	data := struct {
-		Settings    content.SiteSettings
-		Schema      *content.Schema
-		Schemas     []*content.Schema
-		Items       []AdminEntityRow
-		Query       string
-		Page        int
-		PageSize    int
-		TotalItems  int
-		TotalPages  int
-		StartItem   int
-		EndItem     int
-		HasPrev     bool
-		HasNext     bool
-		PrevPage    int
-		NextPage    int
-		PageNumbers []int
-		UserEmail   string
-		AdminLang   string
-	}{
-		Settings:    site.Settings,
-		Schema:      schema,
-		Schemas:     schemas,
-		Items:       pagedRows,
-		Query:       query,
-		Page:        page,
-		PageSize:    pageSize,
-		TotalItems:  totalItems,
-		TotalPages:  totalPages,
-		StartItem:   startItem,
-		EndItem:     endIdx,
-		HasPrev:     page > 1,
-		HasNext:     page < totalPages,
-		PrevPage:    page - 1,
-		NextPage:    page + 1,
-		PageNumbers: pageNumbers,
-		UserEmail:   userEmail,
-		AdminLang:   lang,
-	}
-
-	schemaLabel := schema.LabelForLang(lang)
-	crumbs := []Breadcrumb{
-		{Label: r.T(lang, "nav.dashboard"), URL: "/admin/", IsHome: true},
-		{Label: r.T(lang, "nav.content_types"), URL: "/admin/content-types/"},
-		{Label: schemaLabel, Current: true},
-	}
-
-	return r.renderAdminPage("list.html", r.T(lang, "list.title", "label", schemaLabel), data, site.Settings, schemas, userEmail, lang, acc, crumbs)
-}
-
-// RenderAdminEntityEdit renders the dedicated edit or create page for a content type.
-func (r *Renderer) RenderAdminEntityEdit(site *content.SiteData, schema *content.Schema, schemas []*content.Schema, slug, lang, userEmail, adminLang string, access ...AdminAccess) ([]byte, error) {
-	uiLang := r.resolveAdminLang(site.Settings, adminLang)
-	acc := resolveAdminAccess(access)
-	if lang == "" {
-		lang = site.Settings.DefaultLanguage
-	}
-	isNew := slug == "" || slug == "new"
-	if isNew {
-		slug = ""
-	}
-	if schema.IsSingleton() {
-		isNew = false
-		if slug == "" {
-			slug = "site"
-		}
-	}
-
-	schemaLabel := schema.LabelForLang(uiLang)
-	title := r.T(uiLang, "edit.title_existing", "label", schemaLabel, "slug", slug)
-	leafLabel := slug
-	if isNew {
-		title = r.T(uiLang, "edit.title_new", "label", schemaLabel)
-		leafLabel = strings.TrimPrefix(r.T(uiLang, "common.new"), "+ ")
-	}
-	crumbs := []Breadcrumb{
-		{Label: r.T(uiLang, "nav.dashboard"), URL: "/admin/", IsHome: true},
-		{Label: r.T(uiLang, "nav.content_types"), URL: "/admin/content-types/"},
-		{Label: schemaLabel, URL: "/admin/entities/" + schema.Name + "/"},
-		{Label: leafLabel, Current: true},
-	}
-	if schema.IsSingleton() {
-		title = schemaLabel
-		crumbs = []Breadcrumb{
-			{Label: r.T(uiLang, "nav.dashboard"), URL: "/admin/", IsHome: true},
-			{Label: schemaLabel, Current: true},
-		}
-	}
-
-	data := struct {
-		Settings  content.SiteSettings
-		Schema    *content.Schema
-		Schemas   []*content.Schema
-		Slug      string
-		Lang      string
-		IsNew     bool
-		UserEmail string
-		AdminLang string
-	}{
-		Settings:  site.Settings,
-		Schema:    schema,
-		Schemas:   schemas,
-		Slug:      slug,
-		Lang:      lang,
-		IsNew:     isNew,
-		UserEmail: userEmail,
-		AdminLang: uiLang,
-	}
-
-	return r.renderAdminPage("edit.html", title, data, site.Settings, schemas, userEmail, uiLang, acc, crumbs)
-}
-
-// RenderAdminMedia renders the dedicated Media Library admin page.
-func (r *Renderer) RenderAdminMedia(site *content.SiteData, schemas []*content.Schema, userEmail, adminLang string, access ...AdminAccess) ([]byte, error) {
-	lang := r.resolveAdminLang(site.Settings, adminLang)
-	acc := resolveAdminAccess(access)
-	crumbs := []Breadcrumb{
-		{Label: r.T(lang, "nav.dashboard"), URL: "/admin/", IsHome: true},
-		{Label: r.T(lang, "media.title"), Current: true},
-	}
-	data := struct {
-		Site      *content.SiteData
-		Schemas   []*content.Schema
-		UserEmail string
-		AdminLang string
-	}{
-		Site:      site,
-		Schemas:   schemas,
-		UserEmail: userEmail,
-		AdminLang: lang,
-	}
-	return r.renderAdminPage("media.html", r.T(lang, "media.title"), data, site.Settings, schemas, userEmail, lang, acc, crumbs)
-}
-
-// RenderAdminForms renders the dedicated Form Builder & Live Results admin page.
-func (r *Renderer) RenderAdminForms(site *content.SiteData, schemas []*content.Schema, userEmail, adminLang string, access ...AdminAccess) ([]byte, error) {
-	lang := r.resolveAdminLang(site.Settings, adminLang)
-	acc := resolveAdminAccess(access)
-	crumbs := []Breadcrumb{
-		{Label: r.T(lang, "nav.dashboard"), URL: "/admin/", IsHome: true},
-		{Label: r.T(lang, "forms.title"), Current: true},
-	}
-	data := struct {
-		Site      *content.SiteData
-		Schemas   []*content.Schema
-		UserEmail string
-		AdminLang string
-	}{
-		Site:      site,
-		Schemas:   schemas,
-		UserEmail: userEmail,
-		AdminLang: lang,
-	}
-	return r.renderAdminPage("forms.html", r.T(lang, "forms.title"), data, site.Settings, schemas, userEmail, lang, acc, crumbs)
-}
-
-// RenderAdminStudioSection renders a dedicated Templates, Schema's, or Site CSS admin page.
-func (r *Renderer) RenderAdminStudioSection(site *content.SiteData, schemas []*content.Schema, section, heading, subtitle, userEmail, adminLang string, access ...AdminAccess) ([]byte, error) {
-	lang := r.resolveAdminLang(site.Settings, adminLang)
-	acc := resolveAdminAccess(access)
-	crumbs := []Breadcrumb{
-		{Label: r.T(lang, "nav.dashboard"), URL: "/admin/", IsHome: true},
-		{Label: heading, Current: true},
-	}
-	data := struct {
-		Site      *content.SiteData
-		Schemas   []*content.Schema
-		Section   string
-		Heading   string
-		Subtitle  string
-		UserEmail string
-		AdminLang string
-	}{
-		Site:      site,
-		Schemas:   schemas,
-		Section:   section,
-		Heading:   heading,
-		Subtitle:  subtitle,
-		UserEmail: userEmail,
-		AdminLang: lang,
-	}
-	return r.renderAdminPage("studio.html", heading, data, site.Settings, schemas, userEmail, lang, acc, crumbs)
-}
-
 // ComponentTemplateSources returns a copy of the raw component template HTML strings.
 func (r *Renderer) ComponentTemplateSources() map[string]string {
 	if r.componentTemplateSources == nil {
@@ -2486,11 +961,3 @@ func (r *Renderer) ComponentTemplateSources() map[string]string {
 	}
 	return res
 }
-
-// RenderAdmin renders the CMS Studio workspace (legacy fallback).
-func (r *Renderer) RenderAdmin(settings content.SiteSettings) ([]byte, error) {
-	return r.renderWithLayout("admin.html", "CMS Studio", nil, settings, settings.DefaultLanguage, nil, nil, true)
-}
-
-// Ensure sort import is used if needed in future.
-var _ = sort.Strings

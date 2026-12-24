@@ -47,16 +47,78 @@ jobs:
         working-directory: frontend
         run: |
           npm ci
+          npm run typecheck
+          npm run test:coverage
           npm run build
+          npm run verify:bundle
+
+      - name: Publish frontend coverage summary
+        if: always()
+        run: node frontend/scripts/coverage-summary.mjs
 
       - name: Validate starter site kits (prerender)
         run: |
           go run ./cmd/prerender -site ./starters/company -frontend ./frontend/dist -out /tmp/dist-company
           go run ./cmd/prerender -site ./starters/docs -frontend ./frontend/dist -out /tmp/dist-docs
 
+      - name: Upload built frontend bundle for E2E
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 1
+
+  e2e:
+    name: Playwright E2E (Chromium)
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Download built frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('e2e/package-lock.json') }}
+
+      - name: Install Playwright & run E2E tests
+        working-directory: e2e
+        run: |
+          npm ci
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install chromium
+          fi
+          npx playwright install-deps chromium
+          npm test
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+
   containers:
     name: Build & Push ghcr.io (${{ matrix.service }})
-    needs: [test]
+    needs: [test, e2e]
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_containers == true)
     runs-on: ubuntu-latest
     permissions:

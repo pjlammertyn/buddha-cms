@@ -138,6 +138,11 @@ GIT_DRAFT_BRANCH=draft
 GIT_LIVE_BRANCH=live
 GIT_SYNC_INTERVAL_SEC=30
 
+# Local disposable SQLite WAL + FTS5 Draft index (lazy body loading & fast FTS5 lists).
+# Defaults to /tmp/buddha-cms-draft-index.db; point to a persistent volume path for
+# zero-crawl restarts with diff-based GIT_SYNC_INTERVAL_SEC resume, or set 'off' to disable.
+# DRAFT_INDEX_DB=/data/draft-index.db
+
 # OIDC PKCE login & RBAC
 OIDC_ENABLED=true
 OIDC_ISSUER=https://login.microsoftonline.com/<TENANT_ID>/v2.0

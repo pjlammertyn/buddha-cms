@@ -16,6 +16,13 @@ templates:
     roles: [cms.admin, cms.developer]
   deny: {}
 
+# Custom LitJS widgets (site/widgets/* and *.ts files): triggers node/vite build on Draft.
+# Treat as full developer/code-execution trust on Draft; kept separate from `templates`.
+widgets:
+  allow:
+    roles: [cms.admin, cms.developer]
+  deny: {}
+
 schemas:
   allow:
     roles: [cms.admin, cms.developer]

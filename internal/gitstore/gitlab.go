@@ -53,28 +53,34 @@ func (g *GitLabProvider) projectURL(suffix string) string {
 	return fmt.Sprintf("%s/api/v4/projects/%s%s", g.baseURL, url.PathEscape(g.projectPath), suffix)
 }
 
-func (g *GitLabProvider) GetFile(ctx context.Context, branch, path string) (*FileContent, error) {
+func (g *GitLabProvider) getFileWithMeta(ctx context.Context, branch, path string) (*FileContent, string, error) {
 	cleanPath := strings.TrimLeft(path, "/")
 	endpoint := g.projectURL(fmt.Sprintf("/repository/files/%s?ref=%s", url.PathEscape(cleanPath), url.QueryEscape(branch)))
 
 	var resp struct {
-		FilePath string `json:"file_path"`
-		BlobID   string `json:"blob_id"`
-		Content  string `json:"content"`
+		FilePath     string `json:"file_path"`
+		BlobID       string `json:"blob_id"`
+		LastCommitID string `json:"last_commit_id"`
+		Content      string `json:"content"`
 	}
 	if err := doJSON(ctx, g.client, http.MethodGet, endpoint, g.headers(), nil, &resp); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	decoded, err := base64.StdEncoding.DecodeString(resp.Content)
 	if err != nil {
-		return nil, fmt.Errorf("gitstore/gitlab: decode base64 for %s: %w", path, err)
+		return nil, "", fmt.Errorf("gitstore/gitlab: decode base64 for %s: %w", path, err)
 	}
 	return &FileContent{
 		Path:    resp.FilePath,
 		Content: decoded,
 		SHA:     resp.BlobID,
-	}, nil
+	}, resp.LastCommitID, nil
+}
+
+func (g *GitLabProvider) GetFile(ctx context.Context, branch, path string) (*FileContent, error) {
+	fc, _, err := g.getFileWithMeta(ctx, branch, path)
+	return fc, err
 }
 
 func (g *GitLabProvider) ListFiles(ctx context.Context, branch, dir string) ([]string, error) {
@@ -108,11 +114,32 @@ func (g *GitLabProvider) ListFiles(ctx context.Context, branch, dir string) ([]s
 
 func (g *GitLabProvider) SaveFile(ctx context.Context, branch, path string, content []byte, message string) error {
 	cleanPath := strings.TrimLeft(path, "/")
+	expected, hasExpected := ExpectedSHAFromContext(ctx)
+	createOnly := !hasExpected && CreateOnlyFromContext(ctx)
+
 	method := http.MethodPut
-	if _, err := g.GetFile(ctx, branch, cleanPath); errors.Is(err, ErrNotFound) {
+	lastCommitID := ""
+	switch {
+	case hasExpected:
+		existing, commitID, err := g.getFileWithMeta(ctx, branch, cleanPath)
+		if errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("%w: file was deleted concurrently", ErrConflict)
+		}
+		if err != nil {
+			return err
+		}
+		if existing.SHA != expected {
+			return fmt.Errorf("%w: remote blob_id %s does not match expected %s", ErrConflict, existing.SHA, expected)
+		}
+		lastCommitID = commitID
+	case createOnly:
 		method = http.MethodPost
-	} else if err != nil {
-		return err
+	default:
+		if _, err := g.GetFile(ctx, branch, cleanPath); errors.Is(err, ErrNotFound) {
+			method = http.MethodPost
+		} else if err != nil {
+			return err
+		}
 	}
 
 	author := AuthorFromContext(ctx, g.authorName, g.authorEmail)
@@ -124,8 +151,29 @@ func (g *GitLabProvider) SaveFile(ctx context.Context, branch, path string, cont
 		"author_name":    author.Name,
 		"author_email":   author.Email,
 	}
+	if lastCommitID != "" {
+		payload["last_commit_id"] = lastCommitID
+	}
 	endpoint := g.projectURL("/repository/files/" + url.PathEscape(cleanPath))
-	return doJSON(ctx, g.client, method, endpoint, g.headers(), payload, nil)
+	err := doJSON(ctx, g.client, method, endpoint, g.headers(), payload, nil)
+	if err != nil && (hasExpected || createOnly) {
+		var apiErr *apiError
+		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode == http.StatusConflict {
+				return fmt.Errorf("%w: %v", ErrConflict, err)
+			}
+			if apiErr.StatusCode == http.StatusBadRequest {
+				lowerBody := strings.ToLower(apiErr.Body)
+				if strings.Contains(lowerBody, "already exists") ||
+					strings.Contains(lowerBody, "last_commit_id") ||
+					strings.Contains(lowerBody, "doesn't match") ||
+					strings.Contains(lowerBody, "conflict") {
+					return fmt.Errorf("%w: %v", ErrConflict, err)
+				}
+			}
+		}
+	}
+	return err
 }
 
 func (g *GitLabProvider) CommitBatch(ctx context.Context, branch string, files []BatchFile, message string) error {
@@ -202,16 +250,21 @@ func (g *GitLabProvider) CompareBranches(ctx context.Context, base, head string)
 	for _, d := range resp.Diffs {
 		status := "modified"
 		path := d.NewPath
+		prevPath := ""
 		if d.NewFile {
 			status = "added"
 		} else if d.DeletedFile {
 			status = "removed"
 			path = d.OldPath
+		} else if d.OldPath != "" && d.OldPath != d.NewPath {
+			status = "renamed"
+			prevPath = d.OldPath
 		}
 		diff.Files = append(diff.Files, DiffFile{
-			Path:   path,
-			Status: status,
-			Patch:  d.Diff,
+			Path:         path,
+			PreviousPath: prevPath,
+			Status:       status,
+			Patch:        d.Diff,
 		})
 	}
 	return diff, nil

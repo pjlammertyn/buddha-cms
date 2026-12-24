@@ -10,22 +10,23 @@ import (
 // ClaimRule defines allow and deny (disallow) JWT claim rules for a CMS section or content type.
 // Each map key is a JWT claim name (e.g. "roles", "groups", "email", "preferred_username")
 // and the value is a list of matching claim values.
-// Evaluation order:
+// Evaluation order (fail-closed):
 //  1. If any claim matches Deny, access is denied.
-//  2. If Allow is non-empty, access is granted only if at least one claim matches Allow.
-//  3. If both Allow and Deny are empty, access is allowed for any authenticated user.
+//  2. If Allow is empty, access is denied.
+//  3. Access is granted only if at least one claim matches Allow.
 type ClaimRule struct {
 	Allow map[string][]string `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Deny  map[string][]string `yaml:"deny,omitempty" json:"deny,omitempty"`
 }
 
 // Allowed reports whether claims satisfy this ClaimRule.
+// Fails closed when Allow is empty or Deny matches.
 func (r ClaimRule) Allowed(claims map[string]any) bool {
 	if len(r.Deny) > 0 && matchesAnyClaim(r.Deny, claims) {
 		return false
 	}
 	if len(r.Allow) == 0 {
-		return true
+		return false
 	}
 	return matchesAnyClaim(r.Allow, claims)
 }
@@ -36,6 +37,7 @@ type AdminPermissions struct {
 	Media        ClaimRule            `yaml:"media,omitempty" json:"media,omitempty"`
 	Forms        ClaimRule            `yaml:"forms,omitempty" json:"forms,omitempty"`
 	Templates    ClaimRule            `yaml:"templates,omitempty" json:"templates,omitempty"`
+	Widgets      ClaimRule            `yaml:"widgets,omitempty" json:"widgets,omitempty"`
 	Schemas      ClaimRule            `yaml:"schemas,omitempty" json:"schemas,omitempty"`
 	CSS          ClaimRule            `yaml:"css,omitempty" json:"css,omitempty"`
 	Publish      ClaimRule            `yaml:"publish,omitempty" json:"publish,omitempty"`
@@ -53,10 +55,11 @@ func ParseAdminPermissions(data []byte) (*AdminPermissions, error) {
 }
 
 // AllowSection checks whether claims grant access to an admin section:
-// "media", "templates", "schemas", "css", or "publish".
+// "media", "forms", "templates", "widgets", "schemas", "css", "publish", or "mcp".
+// Fails closed when p is nil, the section's allow map is empty/omitted, or the section is unknown.
 func (p *AdminPermissions) AllowSection(section string, claims map[string]any) bool {
 	if p == nil {
-		return true
+		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(section)) {
 	case "media":
@@ -65,6 +68,8 @@ func (p *AdminPermissions) AllowSection(section string, claims map[string]any) b
 		return p.Forms.Allowed(claims)
 	case "templates":
 		return p.Templates.Allowed(claims)
+	case "widgets":
+		return p.Widgets.Allowed(claims)
 	case "schemas":
 		return p.Schemas.Allowed(claims)
 	case "css":
@@ -74,7 +79,7 @@ func (p *AdminPermissions) AllowSection(section string, claims map[string]any) b
 	case "mcp":
 		return p.MCP.Allowed(claims)
 	default:
-		return true
+		return false
 	}
 }
 

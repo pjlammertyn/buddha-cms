@@ -48,8 +48,11 @@ go vet ./...
 # Run full Go test suite
 go test -race -count=1 ./...
 
-# Type-check and build the frontend bundle
-cd frontend && npm run build && cd ..
+# Type-check, run unit tests with coverage thresholds, build, and verify the frontend bundle
+cd frontend && npm run typecheck && npm run test:coverage && npm run build && npm run verify:bundle && cd ..
+
+# Run Playwright E2E tests against real cmd/cms, cmd/api, and cmd/prerender (first time: npx playwright install --with-deps chromium)
+cd e2e && npm ci && npm test && cd ..
 ```
 
 If `./site` is linked locally, also verify static prerendering:
@@ -63,5 +66,6 @@ go run ./cmd/prerender -site ./site -frontend ./frontend/dist -out ./dist -pagef
 ## 4. Pull Request Guidelines
 
 - Keep PRs focused and include unit tests (`*_test.go`) covering new behavior, edge cases, and security boundaries.
+- **Frontend test-on-touch coverage ratchet:** PRs modifying `frontend/src/` (especially the large components `cms-form.ts`, `cms-studio-editor.ts`, `cms-media-library.ts`, `cms-form-builder.ts`, `cms-public-form.ts`, or `router.ts`) should add Vitest unit/component tests (extracting pure helpers where helpful) or Playwright E2E coverage for the changed behavior, and must keep the per-file coverage thresholds in `frontend/vitest.config.ts` green.
 - Do not commit plaintext secrets, local `.env.*` files, `dist/`, or site-specific customer content into `buddha-cms`.
 - Update relevant documentation ([README.md](README.md), [DEVELOPMENT.md](DEVELOPMENT.md), [DEPLOY.md](DEPLOY.md), [SITE_AUTHORING.md](SITE_AUTHORING.md), [ARCHITECTURE.md](ARCHITECTURE.md)) when behavior or environment variables change.

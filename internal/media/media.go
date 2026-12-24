@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -32,28 +34,293 @@ var ResponsiveWidths = []int{64, 200, 400, 768, 1000, 1920, 2560}
 const defaultWebPQuality = 82
 
 var (
-	nonSlugChars        = regexp.MustCompile(`[^a-z0-9]+`)
-	svgInlineEventRegex = regexp.MustCompile(`(?i)\bon[a-z]+\s*=`)
+	nonSlugChars       = regexp.MustCompile(`[^a-z0-9]+`)
+	svgFragmentIDRegex = regexp.MustCompile(`^#[A-Za-z0-9_.:-]+$`)
+	svgURLOpenRegex    = regexp.MustCompile(`(?is)url\s*\(`)
+	svgCSSCommentRegex = regexp.MustCompile(`(?s)/\*.*?\*/`)
 )
 
 const (
 	maxImageDimension = 20000
 	maxImagePixels    = 100_000_000
 	maxMediaWidth     = 8192
+	maxSVGDepth       = 128
 )
 
-// ValidateSVG rejects SVG uploads containing active script constructs or entity declarations.
+var allowedSVGElements = map[string]bool{
+	// Structure & metadata
+	"svg":      true,
+	"g":        true,
+	"defs":     true,
+	"symbol":   true,
+	"use":      true,
+	"switch":   true,
+	"title":    true,
+	"desc":     true,
+	"metadata": true,
+	"view":     true,
+	// Shapes
+	"path":     true,
+	"circle":   true,
+	"ellipse":  true,
+	"rect":     true,
+	"line":     true,
+	"polyline": true,
+	"polygon":  true,
+	// Text
+	"text":     true,
+	"tspan":    true,
+	"textpath": true,
+	// Paint servers, clipping, masking, markers
+	"lineargradient": true,
+	"radialgradient": true,
+	"stop":           true,
+	"pattern":        true,
+	"clippath":       true,
+	"mask":           true,
+	"marker":         true,
+	// Styling (validated strictly)
+	"style": true,
+	// Graphical filters (no feImage)
+	"filter":              true,
+	"feblend":             true,
+	"fecolormatrix":       true,
+	"fecomponenttransfer": true,
+	"fecomposite":         true,
+	"feconvolvematrix":    true,
+	"fediffuselighting":   true,
+	"fedisplacementmap":   true,
+	"fedistantlight":      true,
+	"fedropshadow":        true,
+	"feflood":             true,
+	"fefunca":             true,
+	"fefuncb":             true,
+	"fefuncg":             true,
+	"fefuncr":             true,
+	"fegaussianblur":      true,
+	"femerge":             true,
+	"femergenode":         true,
+	"femorphology":        true,
+	"feoffset":            true,
+	"fepointlight":        true,
+	"fespecularlighting":  true,
+	"fespotlight":         true,
+	"fetile":              true,
+	"feturbulence":        true,
+}
+
+var blockedSVGAttrs = map[string]bool{
+	"src":        true,
+	"srcdoc":     true,
+	"action":     true,
+	"formaction": true,
+	"data":       true,
+	"codebase":   true,
+	"dynsrc":     true,
+	"lowsrc":     true,
+	"ping":       true,
+	"poster":     true,
+	"background": true,
+}
+
+// ValidateSVG parses data as strict XML and enforces an allowlist of safe static SVG elements,
+// namespaces, attributes, fragment-only references, and restricted inline CSS.
 func ValidateSVG(data []byte) error {
-	low := strings.ToLower(string(data))
-	for _, needle := range []string{"<script", "</script", "<foreignobject", "<!entity", "javascript:", "data:text/html"} {
-		if strings.Contains(low, needle) {
-			return fmt.Errorf("media: unsafe SVG content (%s not allowed)", needle)
+	if len(bytes.TrimSpace(data)) == 0 {
+		return fmt.Errorf("media: empty SVG upload")
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return fmt.Errorf("media: unsafe SVG content (NUL byte not allowed)")
+	}
+
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var (
+		seenRoot   bool
+		depth      int
+		styleDepth int
+		styleBuf   strings.Builder
+	)
+
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("media: invalid SVG XML: %w", err)
+		}
+
+		switch t := tok.(type) {
+		case xml.Directive:
+			return fmt.Errorf("media: unsafe SVG content (XML directives not allowed)")
+		case xml.ProcInst:
+			if !strings.EqualFold(t.Target, "xml") {
+				return fmt.Errorf("media: unsafe SVG content (processing instruction %q not allowed)", t.Target)
+			}
+		case xml.StartElement:
+			depth++
+			if depth > maxSVGDepth {
+				return fmt.Errorf("media: unsafe SVG content (nesting depth exceeds %d)", maxSVGDepth)
+			}
+			local := strings.ToLower(strings.TrimSpace(t.Name.Local))
+			space := strings.ToLower(strings.TrimSpace(t.Name.Space))
+			if !seenRoot {
+				if local != "svg" {
+					return fmt.Errorf("media: invalid SVG (root element must be <svg>, got <%s>)", t.Name.Local)
+				}
+				seenRoot = true
+			}
+			if space != "" && space != "http://www.w3.org/2000/svg" {
+				return fmt.Errorf("media: unsafe SVG namespace %q on <%s> not allowed", t.Name.Space, t.Name.Local)
+			}
+			if !allowedSVGElements[local] {
+				return fmt.Errorf("media: unsafe SVG element <%s> not allowed", t.Name.Local)
+			}
+			for _, attr := range t.Attr {
+				if err := validateSVGAttr(attr); err != nil {
+					return err
+				}
+			}
+			if local == "style" {
+				if styleDepth == 0 {
+					styleBuf.Reset()
+				}
+				styleDepth++
+			}
+		case xml.CharData:
+			if styleDepth > 0 {
+				styleBuf.Write(t)
+			}
+		case xml.EndElement:
+			if depth > 0 {
+				depth--
+			}
+			if strings.ToLower(strings.TrimSpace(t.Name.Local)) == "style" && styleDepth > 0 {
+				styleDepth--
+				if styleDepth == 0 {
+					if err := validateSVGCSS(styleBuf.String()); err != nil {
+						return err
+					}
+					styleBuf.Reset()
+				}
+			}
 		}
 	}
-	if svgInlineEventRegex.MatchString(low) {
-		return fmt.Errorf("media: unsafe SVG content (inline event handlers not allowed)")
+
+	if !seenRoot {
+		return fmt.Errorf("media: invalid SVG (missing <svg> root element)")
 	}
 	return nil
+}
+
+func validateSVGAttr(attr xml.Attr) error {
+	attrLocal := strings.ToLower(strings.TrimSpace(attr.Name.Local))
+	attrSpace := strings.ToLower(strings.TrimSpace(attr.Name.Space))
+
+	if attrLocal == "xmlns" || attrSpace == "xmlns" {
+		low := strings.ToLower(strings.TrimSpace(attr.Value))
+		for _, bad := range []string{"xhtml", "javascript:", "vbscript:", "data:"} {
+			if strings.Contains(low, bad) {
+				return fmt.Errorf("media: unsafe SVG content (disallowed xmlns %q)", attr.Value)
+			}
+		}
+		return nil
+	}
+	if strings.HasPrefix(attrLocal, "on") {
+		return fmt.Errorf("media: unsafe SVG content (event handler attribute %q not allowed)", attr.Name.Local)
+	}
+	if blockedSVGAttrs[attrLocal] {
+		return fmt.Errorf("media: unsafe SVG content (attribute %q not allowed)", attr.Name.Local)
+	}
+	if attrLocal == "href" {
+		if !svgFragmentIDRegex.MatchString(strings.TrimSpace(attr.Value)) {
+			return fmt.Errorf("media: unsafe SVG content (href %q must be a same-document #fragment)", attr.Value)
+		}
+		return nil
+	}
+	if attrLocal == "style" {
+		return validateSVGCSS(attr.Value)
+	}
+	return validateSVGAttrValue(attr.Value)
+}
+
+func compactLowerNoCtrl(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c == 0x7f {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func validateSVGURLRefs(s string) error {
+	for _, idx := range svgURLOpenRegex.FindAllStringIndex(s, -1) {
+		rest := s[idx[1]:]
+		end := strings.IndexByte(rest, ')')
+		if end < 0 {
+			return fmt.Errorf("media: unsafe SVG content (unclosed url() reference)")
+		}
+		inner := strings.TrimSpace(rest[:end])
+		if len(inner) >= 2 && ((inner[0] == '\'' && inner[len(inner)-1] == '\'') || (inner[0] == '"' && inner[len(inner)-1] == '"')) {
+			inner = strings.TrimSpace(inner[1 : len(inner)-1])
+		}
+		if !svgFragmentIDRegex.MatchString(inner) {
+			return fmt.Errorf("media: unsafe SVG content (url(%s) must reference a local #fragment)", inner)
+		}
+	}
+	return nil
+}
+
+func validateSVGCSS(css string) error {
+	if strings.Contains(css, `\`) {
+		return fmt.Errorf("media: unsafe SVG content (CSS escapes not allowed)")
+	}
+	stripped := svgCSSCommentRegex.ReplaceAllString(css, "")
+	if strings.Contains(stripped, "/*") {
+		return fmt.Errorf("media: unsafe SVG content (unclosed CSS comment)")
+	}
+	compact := compactLowerNoCtrl(stripped)
+	for _, needle := range []string{
+		"@import",
+		"expression(",
+		"-moz-binding",
+		"behavior:",
+		"javascript:",
+		"vbscript:",
+		"data:",
+		"image-set(",
+		"<script",
+		"</style",
+	} {
+		if strings.Contains(compact, needle) {
+			return fmt.Errorf("media: unsafe SVG content (CSS construct %q not allowed)", needle)
+		}
+	}
+	return validateSVGURLRefs(stripped)
+}
+
+func validateSVGAttrValue(val string) error {
+	compact := compactLowerNoCtrl(val)
+	for _, needle := range []string{
+		"javascript:",
+		"vbscript:",
+		"data:text/html",
+		"data:image/svg",
+		"data:application/",
+		"expression(",
+	} {
+		if strings.Contains(compact, needle) {
+			return fmt.Errorf("media: unsafe SVG content (value containing %q not allowed)", needle)
+		}
+	}
+	return validateSVGURLRefs(val)
 }
 
 func isValidWebPHeader(data []byte) bool {

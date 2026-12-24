@@ -1,0 +1,258 @@
+package main
+
+import (
+	"buddha-cms/internal/gitstore"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// isCMSManagedPath reports whether a repository path belongs to CMS-editable
+// site content/assets (excluding application Go code, frontend build sources,
+// admin templates, CI/CD pipelines, and docs).
+func isCMSManagedPath(p string) bool {
+	clean := strings.TrimPrefix(path.Clean("/"+p), "/")
+	for _, prefix := range []string{"site/", "static/", "content/", "schemas/", "templates/", "styles/", "media_lib/"} {
+		if strings.HasPrefix(clean, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *cmsServer) handleReviewDiff(w http.ResponseWriter, r *http.Request) {
+	diff, err := s.store.CompareBranches(r.Context(), s.liveBranch, s.draftBranch)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	filtered := *diff
+	filtered.Files = make([]gitstore.DiffFile, 0, len(diff.Files))
+	for _, f := range diff.Files {
+		if isCMSManagedPath(f.Path) {
+			filtered.Files = append(filtered.Files, f)
+		}
+	}
+	if len(filtered.Files) == 0 {
+		filtered.AheadBy = 0
+	}
+	writeJSON(w, http.StatusOK, &filtered)
+}
+
+func (s *cmsServer) handleReviewPublish(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	defer r.Body.Close()
+
+	var req struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if strings.TrimSpace(req.Title) == "" {
+		req.Title = fmt.Sprintf("CMS Publish: %s -> %s", s.draftBranch, s.liveBranch)
+	}
+
+	if email := s.currentUserEmail(r); email != "" {
+		attribution := fmt.Sprintf("Published by %s", email)
+		if strings.TrimSpace(req.Body) == "" {
+			req.Body = attribution
+		} else {
+			req.Body = strings.TrimSpace(req.Body) + "\n\n" + attribution
+		}
+	}
+
+	pr, err := s.store.CreateAndMergePR(s.commitContext(r), s.draftBranch, s.liveBranch, req.Title, req.Body)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, pr)
+}
+
+func isPermissionsFile(cleanPath string) bool {
+	low := strings.ToLower(strings.TrimSpace(cleanPath))
+	return low == "site/content/permissions.yaml" || low == "content/permissions.yaml"
+}
+
+func (s *cmsServer) handleReviewRevert(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	defer r.Body.Close()
+
+	var req struct {
+		Paths []string `json:"paths"`
+		All   bool     `json:"all"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
+		return
+	}
+	if !req.All && len(req.Paths) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "paths or all=true is required"})
+		return
+	}
+
+	diff, err := s.store.CompareBranches(r.Context(), s.liveBranch, s.draftBranch)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	pendingSet := make(map[string]bool, len(diff.Files))
+	pendingOrder := make([]string, 0, len(diff.Files))
+	for _, f := range diff.Files {
+		clean := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(f.Path)), "/")
+		if clean == "" || clean == "." || !isCMSManagedPath(clean) || isPermissionsFile(clean) {
+			continue
+		}
+		if !pendingSet[clean] {
+			pendingSet[clean] = true
+			pendingOrder = append(pendingOrder, clean)
+		}
+	}
+
+	var targetPaths []string
+	if req.All {
+		targetPaths = pendingOrder
+		if len(targetPaths) == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":       true,
+				"reverted": []string{},
+				"count":    0,
+			})
+			return
+		}
+	} else {
+		seen := make(map[string]bool, len(req.Paths))
+		targetPaths = make([]string, 0, len(req.Paths))
+		for _, raw := range req.Paths {
+			if strings.Contains(raw, "\\") || strings.Contains(raw, "..") {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid file path"})
+				return
+			}
+			clean := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(raw)), "/")
+			if clean == "" || clean == "." || !isCMSManagedPath(clean) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or unmanaged file path"})
+				return
+			}
+			if isPermissionsFile(clean) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "permissions.yaml cannot be reverted via review API"})
+				return
+			}
+			if !pendingSet[clean] {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "path is not in pending Draft changes"})
+				return
+			}
+			if !seen[clean] {
+				seen[clean] = true
+				targetPaths = append(targetPaths, clean)
+			}
+		}
+	}
+
+	batch := make([]gitstore.BatchFile, 0, len(targetPaths))
+	for _, cleanPath := range targetPaths {
+		liveFC, err := s.store.GetFile(r.Context(), s.liveBranch, cleanPath)
+		if errors.Is(err, gitstore.ErrNotFound) {
+			batch = append(batch, gitstore.BatchFile{Path: cleanPath, Delete: true})
+			continue
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		batch = append(batch, gitstore.BatchFile{Path: cleanPath, Content: liveFC.Content})
+	}
+
+	msg := fmt.Sprintf("revert: %d file(s) to %s", len(targetPaths), s.liveBranch)
+	if len(targetPaths) == 1 {
+		msg = fmt.Sprintf("revert: %s to %s", targetPaths[0], s.liveBranch)
+	}
+	if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	s.applyRevertedBatchEffects(r.Context(), batch)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"reverted": targetPaths,
+		"count":    len(targetPaths),
+	})
+}
+
+func (s *cmsServer) applyRevertedBatchEffects(ctx context.Context, batch []gitstore.BatchFile) {
+	var needsSearchRebuild, needsRendererReload, needsFrontendRebuild, needsSchemaReload bool
+
+	for _, bf := range batch {
+		isAsset := isHydratedAssetPath(bf.Path)
+		dir := path.Dir(bf.Path)
+		isSchema := (dir == "site/schemas" || dir == "schemas") && (strings.HasSuffix(bf.Path, ".yaml") || strings.HasSuffix(bf.Path, ".yml"))
+		isMediaManifest := strings.EqualFold(bf.Path, "site/content/media.yaml") || strings.EqualFold(bf.Path, "content/media.yaml")
+		isContent := strings.HasPrefix(bf.Path, "site/content/") || strings.HasPrefix(bf.Path, "content/")
+		isComponentTS := (strings.HasPrefix(bf.Path, "site/components/") || strings.HasPrefix(bf.Path, "site/widgets/")) && strings.HasSuffix(strings.ToLower(bf.Path), ".ts")
+
+		if bf.Delete {
+			if isAsset {
+				if isRemoteGitStore(s.store) {
+					_ = os.Remove(filepath.Join(s.assetRootDir(), filepath.FromSlash(bf.Path)))
+				}
+				needsRendererReload = true
+				if isComponentTS {
+					needsFrontendRebuild = true
+				}
+			}
+			if isMediaManifest {
+				s.invalidateMediaCache()
+				needsSearchRebuild = true
+			} else if isSchema {
+				s.deleteDraftCacheFile(bf.Path)
+				needsSchemaReload = true
+				needsSearchRebuild = true
+			} else if isContent {
+				s.deleteDraftCacheFile(bf.Path)
+				needsSearchRebuild = true
+			}
+			continue
+		}
+
+		if isAsset {
+			s.syncLocalAssetAndReload(ctx, bf.Path, bf.Content)
+			if isComponentTS {
+				needsFrontendRebuild = true
+			}
+		}
+		if isMediaManifest {
+			s.invalidateMediaCache()
+			needsSearchRebuild = true
+		} else if isSchema {
+			s.patchDraftCacheFile(bf.Path, bf.Content)
+			needsSchemaReload = true
+			needsSearchRebuild = true
+		} else if isContent {
+			s.patchDraftCacheFile(bf.Path, bf.Content)
+			needsSearchRebuild = true
+		}
+	}
+
+	if needsSchemaReload {
+		if schemas, err := s.loadDraftSchemas(ctx); err == nil {
+			s.getRenderer().SetSchemas(schemas)
+		}
+	}
+	if needsRendererReload {
+		_ = s.reloadRenderer(ctx)
+	}
+	if needsFrontendRebuild {
+		s.triggerFrontendRebuild()
+	}
+	if needsSearchRebuild {
+		s.scheduleSearchRebuild("*")
+	}
+}

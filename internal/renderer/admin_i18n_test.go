@@ -65,3 +65,107 @@ func TestRenderAdminDashboardMultiLanguage(t *testing.T) {
 		t.Fatalf("expected Buddha-CMS logo mark and wordmark in admin layout and dashboard")
 	}
 }
+
+func TestPluggableLocaleVisualEditLabelsAndSearchRoutes(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "en.json"), []byte(`{
+		"_label": "English",
+		"visual_edit.edit_content": "Edit content",
+		"visual_edit.hide_overlay": "Hide edit overlay",
+		"site.search": "Search",
+		"site.search_route": "/en/search/",
+		"site.all_results": "All results"
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "de.json"), []byte(`{
+		"_label": "Deutsch",
+		"visual_edit.edit_content": "Inhalt bearbeiten",
+		"visual_edit.hide_overlay": "Overlay ausblenden",
+		"site.search": "Suche",
+		"site.search_route": "/de/suche/",
+		"site.all_results": "Alle Ergebnisse"
+	}`), 0o644)
+
+	reg, err := LoadAdminI18n(dir)
+	if err != nil {
+		t.Fatalf("LoadAdminI18n failed: %v", err)
+	}
+
+	// Visual edit labels use de.json and fall back to English (never Dutch) for missing keys or unknown locales.
+	deVE := visualEditLabelsForLang(reg, "de")
+	if deVE.EditContent != "Inhalt bearbeiten" || deVE.HideOverlay != "Overlay ausblenden" {
+		t.Fatalf("unexpected German visual edit labels: %+v", deVE)
+	}
+	if deVE.EditMetadata != "Edit metadata" {
+		t.Fatalf("expected English fallback for missing key in de.json, got %q", deVE.EditMetadata)
+	}
+	esVE := visualEditLabelsForLang(reg, "es")
+	if esVE.EditContent != "Edit content" || esVE.HideOverlay != "Hide edit overlay" {
+		t.Fatalf("expected English fallback for unknown locale es, got %+v", esVE)
+	}
+
+	// Renderer searchRoute, searchTranslations, and labelsForLang respect locale JSON and SiteSettings.SearchRoutes.
+	r := &Renderer{adminI18n: reg}
+	settings := content.SiteSettings{
+		DefaultLanguage: "de",
+		Languages:       []string{"de", "es"},
+	}
+	if got := r.searchRoute(settings, "de"); got != "/de/suche/" {
+		t.Fatalf("searchRoute(de) = %q, want /de/suche/", got)
+	}
+	if got := r.searchRoute(settings, "es"); got != "/es/search/" {
+		t.Fatalf("searchRoute(es) = %q, want /es/search/ (generic fallback, not /en/search/ or /zoeken/)", got)
+	}
+	settings.SearchRoutes = map[string]string{"de": "/suche/"}
+	if got := r.searchRoute(settings, "de"); got != "/suche/" {
+		t.Fatalf("searchRoute(de) with settings override = %q, want /suche/", got)
+	}
+	trans := r.searchTranslations(settings)
+	if len(trans) != 2 || trans["de"] != "/suche/" || trans["es"] != "/es/search/" {
+		t.Fatalf("unexpected searchTranslations: %+v", trans)
+	}
+	deLabels := r.labelsForLang(settings, "de")
+	if deLabels.Search != "Suche" || deLabels.AllResults != "Alle Ergebnisse" || deLabels.SearchURL != "/suche/" {
+		t.Fatalf("unexpected German UILabels: %+v", deLabels)
+	}
+}
+
+func TestSiteLocalesDirectoryMergesCustomLanguage(t *testing.T) {
+	siteRoot := t.TempDir()
+	tmplDir := filepath.Join(siteRoot, "templates")
+	localesDir := filepath.Join(siteRoot, "locales")
+	if err := os.MkdirAll(tmplDir, 0o755); err != nil {
+		t.Fatalf("mkdir templates: %v", err)
+	}
+	if err := os.MkdirAll(localesDir, 0o755); err != nil {
+		t.Fatalf("mkdir locales: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(tmplDir, "layout.html"), []byte(`<!doctype html><html lang="{{.CurrentLang}}"><body>{{.BodyHTML}}</body></html>`), 0o644)
+	_ = os.WriteFile(filepath.Join(tmplDir, "page.html"), []byte(`<main data-cms-edit="/admin/entities/page/edit/home">{{.Current.Title}}</main>`), 0o644)
+	_ = os.WriteFile(filepath.Join(localesDir, "de.json"), []byte(`{
+		"_label": "Deutsch",
+		"visual_edit.edit_content": "Seite bearbeiten",
+		"site.search_route": "/de/suche/"
+	}`), 0o644)
+
+	r, err := New(tmplDir)
+	if err != nil {
+		t.Fatalf("New renderer failed: %v", err)
+	}
+	settings := content.SiteSettings{
+		SiteTitle:       "Demo",
+		DefaultLanguage: "de",
+		Languages:       []string{"de"},
+	}
+	if got := r.searchRoute(settings, "de"); got != "/de/suche/" {
+		t.Fatalf("expected /de/suche/ from <site>/locales/de.json, got %q", got)
+	}
+	site := &content.SiteData{Settings: settings}
+	entity := &content.Entity{Type: "page", ID: "home", Lang: "de", Title: "Startseite", Route: "/"}
+	out, err := r.RenderEntity(site, entity, nil, true)
+	if err != nil {
+		t.Fatalf("RenderEntity draft failed: %v", err)
+	}
+	if !strings.Contains(string(out), `"Seite bearbeiten"`) {
+		t.Fatalf("expected German visual edit label from <site>/locales/de.json in Draft HTML, got:\n%s", string(out))
+	}
+}

@@ -751,8 +751,8 @@ func TestGeneratorMetaInjectedInLiveAndDraftWithoutDuplication(t *testing.T) {
 	r.SetSchemas(schemas)
 
 	site, err := content.LoadFromFilesWithSchemas(map[string][]byte{
-		"content/settings.yaml":    []byte("site_title: Test\nlanguages: [en]\ndefault_language: en\n"),
-		"content/pages/hello.md":   []byte("---\nlang: en\nurl: /hello/\ntitle: Hello\n---\n\nHi\n"),
+		"content/settings.yaml":  []byte("site_title: Test\nlanguages: [en]\ndefault_language: en\n"),
+		"content/pages/hello.md": []byte("---\nlang: en\nurl: /hello/\ntitle: Hello\n---\n\nHi\n"),
 	}, schemas)
 	if err != nil {
 		t.Fatalf("LoadFromFilesWithSchemas failed: %v", err)

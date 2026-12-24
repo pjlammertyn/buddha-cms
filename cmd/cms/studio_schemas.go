@@ -1,0 +1,447 @@
+package main
+
+import (
+	"buddha-cms/internal/content"
+	"buddha-cms/internal/gitstore"
+	"buddha-cms/internal/media"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+var yamlLineErrRegex = regexp.MustCompile(`line (\d+):`)
+
+func extractYAMLErrorLine(err error) int {
+	if err == nil {
+		return 0
+	}
+	m := yamlLineErrRegex.FindStringSubmatch(err.Error())
+	if len(m) >= 2 {
+		if n, convErr := strconv.Atoi(m[1]); convErr == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func (s *cmsServer) renderAdminStudioPage(w http.ResponseWriter, r *http.Request, section, headingKey, subtitleKey string) {
+	site, err := s.loadDraftSiteOnly(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	schemas, err := s.loadDraftSchemas(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	uiLang := s.adminLang(w, r)
+	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
+	rend := s.getRenderer()
+	html, err := rend.RenderAdminStudioSection(site, visible, section, rend.T(uiLang, headingKey), rend.T(uiLang, subtitleKey), s.currentUserEmail(r), uiLang, s.adminAccess(r.Context(), r))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(html)
+}
+
+func (s *cmsServer) handleAdminTemplatesPage(w http.ResponseWriter, r *http.Request) {
+	s.renderAdminStudioPage(w, r, "templates", "studio.templates_title", "studio.templates_subtitle")
+}
+
+func (s *cmsServer) handleAdminComponentsPage(w http.ResponseWriter, r *http.Request) {
+	s.renderAdminStudioPage(w, r, "components", "studio.components_title", "studio.components_subtitle")
+}
+
+func (s *cmsServer) handleAdminSchemasPage(w http.ResponseWriter, r *http.Request) {
+	s.renderAdminStudioPage(w, r, "schemas", "studio.schemas_title", "studio.schemas_subtitle")
+}
+
+func (s *cmsServer) handleAdminCSSPage(w http.ResponseWriter, r *http.Request) {
+	s.renderAdminStudioPage(w, r, "css", "studio.css_title", "studio.css_subtitle")
+}
+
+type adminFileItem struct {
+	Name             string            `json:"name"`
+	Path             string            `json:"path"`
+	CSSPath          string            `json:"css_path,omitempty"`
+	Label            string            `json:"label,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty"`
+	DetailTemplate   string            `json:"detail_template,omitempty"`
+	OverviewTemplate string            `json:"overview_template,omitempty"`
+	Content          string            `json:"content"`
+	CSSContent       string            `json:"css_content,omitempty"`
+	ReadOnly         bool              `json:"read_only,omitempty"`
+}
+
+func (s *cmsServer) handleAdminListSchemas(w http.ResponseWriter, r *http.Request) {
+	schemaDir := "site/schemas"
+	paths, err := s.store.ListFiles(r.Context(), s.draftBranch, schemaDir)
+	if (err != nil && errors.Is(err, gitstore.ErrNotFound)) || len(paths) == 0 {
+		if legacyPaths, legacyErr := s.store.ListFiles(r.Context(), s.draftBranch, "schemas"); legacyErr == nil && len(legacyPaths) > 0 {
+			schemaDir = "schemas"
+			paths = legacyPaths
+			err = nil
+		}
+	}
+	if err != nil && !errors.Is(err, gitstore.ErrNotFound) {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	sort.Strings(paths)
+	items := make([]adminFileItem, 0, len(paths))
+	for _, p := range paths {
+		if path.Dir(p) != schemaDir {
+			continue
+		}
+		if !strings.HasSuffix(p, ".yaml") && !strings.HasSuffix(p, ".yml") {
+			continue
+		}
+		fc, err := s.store.GetFile(r.Context(), s.draftBranch, p)
+		if err != nil {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimSuffix(path.Base(p), ".yaml"), ".yml")
+		if strings.EqualFold(name, "settings") {
+			continue
+		}
+		label := name
+		var labelsMap map[string]string
+		var detailTmpl, overviewTmpl string
+		if sc, err := content.ParseSchema(fc.Content); err == nil {
+			if strings.EqualFold(sc.Name, "settings") {
+				continue
+			}
+			if l := sc.LabelForLang(""); l != "" {
+				label = l
+			}
+			labelsMap = sc.Labels
+			if !sc.Singleton {
+				detailTmpl = sc.DetailTemplate()
+				if sc.Overview.Enabled {
+					overviewTmpl = sc.OverviewTemplate()
+				}
+			}
+		}
+		items = append(items, adminFileItem{
+			Name:             name,
+			Path:             p,
+			Label:            label,
+			Labels:           labelsMap,
+			DetailTemplate:   detailTmpl,
+			OverviewTemplate: overviewTmpl,
+			Content:          string(fc.Content),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schemas": items})
+}
+
+func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	name := media.Slugify(r.PathValue("name"))
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid schema name"})
+		return
+	}
+	if strings.EqualFold(name, "settings") {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "settings schema is built-in and cannot be modified in CMS Studio",
+		})
+		return
+	}
+	var payload struct {
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
+		return
+	}
+	sc, err := content.ParseSchema([]byte(payload.Content))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+			"line":  extractYAMLErrorLine(err),
+		})
+		return
+	}
+	if sc.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "schema YAML must define a non-empty 'name' field",
+			"line":  1,
+		})
+		return
+	}
+	if strings.EqualFold(sc.Name, "settings") {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "settings schema is built-in and cannot be modified in CMS Studio",
+		})
+		return
+	}
+
+	repoPath := fmt.Sprintf("site/schemas/%s.yaml", name)
+	msg := fmt.Sprintf("schema: update %s", repoPath)
+	if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, repoPath, []byte(payload.Content), msg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.patchDraftCacheFile(repoPath, []byte(payload.Content))
+
+	// Auto-create starter detail (and optional overview) templates for non-singleton schemas if they don't exist yet.
+	var createdTemplates []string
+	if !sc.IsSingleton() {
+		tmplDir := s.templatesDir
+		if tmplDir == "" {
+			tmplDir = "./site/templates"
+		}
+		templateExists := func(rel string) bool {
+			if rel == "" {
+				return true
+			}
+			if _, err := s.store.GetFile(r.Context(), s.draftBranch, "site/templates/"+rel); err == nil {
+				return true
+			}
+			if _, err := s.store.GetFile(r.Context(), s.draftBranch, "templates/"+rel); err == nil {
+				return true
+			}
+			if _, err := os.Stat(filepath.Join(tmplDir, filepath.FromSlash(rel))); err == nil {
+				return true
+			}
+			return false
+		}
+
+		if detailRel, ok := sanitizePublicTemplateRelPath(sc.DetailTemplate()); ok {
+			if !templateExists(detailRel) {
+				starter := generateDetailTemplateStarter(sc)
+				tPath := "site/templates/" + detailRel
+				if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, tPath, []byte(starter), fmt.Sprintf("templates: scaffold %s for schema %s", tPath, sc.Name)); err == nil {
+					s.syncLocalAssetAndReload(r.Context(), tPath, []byte(starter))
+					createdTemplates = append(createdTemplates, tPath)
+				}
+			}
+			cssRel := strings.TrimSuffix(detailRel, ".html") + ".css"
+			if !templateExists(cssRel) {
+				starterCSS := generateDetailTemplateCSSStarter()
+				cPath := "site/templates/" + cssRel
+				if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cPath, []byte(starterCSS), fmt.Sprintf("templates: scaffold %s for schema %s", cPath, sc.Name)); err == nil {
+					s.syncLocalAssetAndReload(r.Context(), cPath, []byte(starterCSS))
+					createdTemplates = append(createdTemplates, cPath)
+				}
+			}
+		}
+
+		if sc.Overview.Enabled {
+			if ovRel, ok := sanitizePublicTemplateRelPath(sc.OverviewTemplate()); ok {
+				if !templateExists(ovRel) {
+					starter := generateOverviewTemplateStarter(sc)
+					tPath := "site/templates/" + ovRel
+					if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, tPath, []byte(starter), fmt.Sprintf("templates: scaffold %s for schema %s", tPath, sc.Name)); err == nil {
+						s.syncLocalAssetAndReload(r.Context(), tPath, []byte(starter))
+						createdTemplates = append(createdTemplates, tPath)
+					}
+				}
+				cssRel := strings.TrimSuffix(ovRel, ".html") + ".css"
+				if !templateExists(cssRel) {
+					starterCSS := generateOverviewTemplateCSSStarter()
+					cPath := "site/templates/" + cssRel
+					if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cPath, []byte(starterCSS), fmt.Sprintf("templates: scaffold %s for schema %s", cPath, sc.Name)); err == nil {
+						s.syncLocalAssetAndReload(r.Context(), cPath, []byte(starterCSS))
+						createdTemplates = append(createdTemplates, cPath)
+					}
+				}
+			}
+		}
+	}
+
+	if schemas, err := s.loadDraftSchemas(r.Context()); err == nil {
+		s.getRenderer().SetSchemas(schemas)
+	}
+	s.scheduleSearchRebuild("*")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"path":              repoPath,
+		"schema":            sc,
+		"created_templates": createdTemplates,
+	})
+}
+
+func safeGoTemplateVar(name string) string {
+	return strings.ReplaceAll(name, "-", "_")
+}
+
+func generateDetailTemplateCSSStarter() string {
+	return `.entity-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.75rem;
+  margin-bottom: 2rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.5rem;
+}
+.layout-centered {
+  max-width: 760px;
+  margin: 0 auto;
+}
+.layout-centered .entity-header {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+:global(.entity-featured-image) {
+  max-width: 360px;
+  border-radius: var(--radius);
+  display: block;
+}
+.entity-content {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.5rem;
+  margin-bottom: 2rem;
+}
+`
+}
+
+func generateDetailTemplateStarter(sc *content.Schema) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "<article class=\"entity-page %s-page layout-{{.Settings.EntityLayout}}\">\n", sc.Name)
+	b.WriteString("  <header class=\"entity-header\">\n")
+
+	// Render first image field (if any) in header media area
+	for _, f := range sc.Fields {
+		if f.Type == "image" {
+			v := safeGoTemplateVar(f.Name)
+			fmt.Fprintf(&b, "    {{$img_%s := .Current.Image %q}}\n", v, f.Name)
+			fmt.Fprintf(&b, "    {{if and $img_%s (gt (len $img_%s.Widths) 0)}}\n", v, v)
+			b.WriteString("    <div class=\"entity-media\">\n")
+			fmt.Fprintf(&b, "      {{component \"image\" $img_%s \"class\" \"entity-featured-image\" \"alt_fallback\" .Current.Title}}\n", v)
+			b.WriteString("    </div>\n")
+			b.WriteString("    {{end}}\n")
+		}
+	}
+
+	b.WriteString("    <div class=\"entity-meta\">\n")
+	b.WriteString("      <h1>{{.Current.Title}}</h1>\n")
+
+	hasMarkdown := false
+	for _, f := range sc.Fields {
+		v := safeGoTemplateVar(f.Name)
+		switch f.Type {
+		case "markdown":
+			hasMarkdown = true
+		case "select", "radio":
+			if f.Name == "lang" {
+				continue
+			}
+			fmt.Fprintf(&b, "      {{$val_%s := .Current.Field %q}}\n", v, f.Name)
+			fmt.Fprintf(&b, "      {{if $val_%s}}\n", v)
+			fmt.Fprintf(&b, "      <p class=\"badge\">{{optionLabel %q %q $val_%s .Current.Lang}}</p>\n", sc.Name, f.Name, v)
+			b.WriteString("      {{end}}\n")
+		case "text":
+			if f.Name == "title" || f.Name == "url" {
+				continue
+			}
+			fmt.Fprintf(&b, "      {{$val_%s := .Current.Field %q}}\n", v, f.Name)
+			fmt.Fprintf(&b, "      {{if $val_%s}}\n", v)
+			fmt.Fprintf(&b, "      <p>{{$val_%s}}</p>\n", v)
+			b.WriteString("      {{end}}\n")
+		case "multiselect":
+			if strings.TrimSpace(f.Relation) != "" {
+				fmt.Fprintf(&b, "      {{$rel_%s := .Current.Related %q}}\n", v, f.Name)
+				fmt.Fprintf(&b, "      {{if $rel_%s}}\n", v)
+				b.WriteString("      <ul class=\"tag-list\">\n")
+				fmt.Fprintf(&b, "        {{range $rel_%s}}\n", v)
+				b.WriteString("        <li><a href=\"{{.Route}}\">{{.Title}}</a></li>\n")
+				b.WriteString("        {{end}}\n")
+				b.WriteString("      </ul>\n")
+				b.WriteString("      {{end}}\n")
+			}
+		}
+	}
+
+	b.WriteString("    </div>\n")
+	b.WriteString("  </header>\n")
+
+	if hasMarkdown {
+		b.WriteString(`
+  <section class="entity-content">
+    {{if .IsDraft}}
+    <cms-markdown-renderer><div class="markdown-body">{{.Current.ContentHTML}}</div></cms-markdown-renderer>
+    {{else}}
+    <div class="markdown-body">{{.Current.ContentHTML}}</div>
+    {{end}}
+  </section>
+`)
+	}
+
+	b.WriteString("</article>\n")
+	return b.String()
+}
+
+func generateOverviewTemplateCSSStarter() string {
+	return `.directory-section {
+  margin-bottom: 2.5rem;
+}
+.section-heading-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+.section-search-link {
+  color: var(--primary);
+  font-weight: 600;
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+.section-search-link:hover {
+  text-decoration: underline;
+}
+`
+}
+
+func generateOverviewTemplateStarter(sc *content.Schema) string {
+	var b strings.Builder
+	b.WriteString(`<section class="directory-section">
+  <div class="section-heading-row">
+    <h1>{{.Title}}</h1>
+    {{if .SearchURL}}
+    <a class="section-search-link" href="{{.SearchURL}}">{{.SearchTitle}} &rarr;</a>
+    {{end}}
+  </div>
+  <ul class="card-grid">
+    {{range .Items}}
+    <li class="card">
+      <h2><a href="{{.Route}}">{{.Title}}</a></h2>
+`)
+	for _, f := range sc.Fields {
+		if f.Name == "summary" && f.Type == "text" {
+			b.WriteString("      {{$summary := .Field \"summary\"}}\n")
+			b.WriteString("      {{if $summary}}<p>{{$summary}}</p>{{end}}\n")
+			break
+		}
+	}
+	b.WriteString(`    </li>
+    {{end}}
+  </ul>
+</section>
+`)
+	return b.String()
+}

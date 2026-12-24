@@ -123,7 +123,7 @@ func (p *LocalFSProvider) GetFile(_ context.Context, branch, path string) (*File
 		return &FileContent{
 			Path:    clean,
 			Content: append([]byte(nil), raw...),
-			SHA:     "local-live",
+			SHA:     ContentSHA(raw),
 		}, nil
 	}
 
@@ -137,7 +137,7 @@ func (p *LocalFSProvider) GetFile(_ context.Context, branch, path string) (*File
 	return &FileContent{
 		Path:    clean,
 		Content: raw,
-		SHA:     "local-fs",
+		SHA:     ContentSHA(raw),
 	}, nil
 }
 
@@ -189,7 +189,7 @@ func (p *LocalFSProvider) ListFiles(_ context.Context, branch, dir string) ([]st
 	return files, nil
 }
 
-func (p *LocalFSProvider) SaveFile(_ context.Context, branch, path string, content []byte, _ string) error {
+func (p *LocalFSProvider) SaveFile(ctx context.Context, branch, path string, content []byte, _ string) error {
 	clean, fullPath, err := p.resolvePath(path)
 	if err != nil {
 		return err
@@ -198,9 +198,33 @@ func (p *LocalFSProvider) SaveFile(_ context.Context, branch, path string, conte
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	expected, hasExpected := ExpectedSHAFromContext(ctx)
+	createOnly := !hasExpected && CreateOnlyFromContext(ctx)
+
 	if branch == p.liveBranch {
+		cur, exists := p.liveSnapshot[clean]
+		if hasExpected && (!exists || ContentSHA(cur) != expected) {
+			return ErrConflict
+		}
+		if createOnly && exists {
+			return ErrConflict
+		}
 		p.liveSnapshot[clean] = append([]byte(nil), content...)
 		return nil
+	}
+
+	if hasExpected || createOnly {
+		cur, readErr := os.ReadFile(fullPath)
+		exists := readErr == nil
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return readErr
+		}
+		if hasExpected && (!exists || ContentSHA(cur) != expected) {
+			return ErrConflict
+		}
+		if createOnly && exists {
+			return ErrConflict
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {

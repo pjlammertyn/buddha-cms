@@ -7,7 +7,7 @@ import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:z
 const COMPRESSIBLE_EXTS = new Set(['.js', '.css', '.wasm', '.svg', '.html', '.json']);
 const IMPORT_SPECIFIER_RE = /(from\s*|import\s*\(\s*|import\s*)(['"`])\.\/([^'"`/]+\.js)\2/g;
 
-async function applyStableImportMap(outDir: string, base: string): Promise<void> {
+export async function applyStableImportMap(outDir: string, base: string): Promise<void> {
   const targetDir = path.resolve(outDir);
   const manifestPath = path.join(targetDir, '.vite', 'manifest.json');
   let rawManifest: string;

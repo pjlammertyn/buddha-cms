@@ -12,7 +12,8 @@ Buddha-CMS is engineered to minimize the production attack surface:
 - **Dual-Origin Draft Isolation (Optional):** Setting `CMS_ADMIN_HOST` and `CMS_PREVIEW_HOST` enforces origin separation between the authenticated Admin UI (`cms_session`) and editable Draft preview HTML.
 - **Authentication & Fail-Closed RBAC (`internal/auth`, `internal/content/permissions.go`):**
   - OIDC PKCE + JWKS RS256 verification with `HttpOnly`, `SameSite=Lax`, and HTTPS `Secure` cookies, canonical redirect origins (ignoring spoofable `X-Forwarded-Host`), `POST /auth/logout`, and `Sec-Fetch-Site` / `Origin` CSRF validation on mutations.
-  - Section and schema permissions (`content/permissions.yaml` + `schemas/*.yaml`) fail closed when unauthenticated or lacking matching allow rules (explicit deny always wins).
+  - Section and schema permissions (`content/permissions.yaml` + `schemas/*.yaml`) **fail closed** when unauthenticated, when `permissions.yaml` is missing, or when a section omits an `allow:` map (explicit `deny` always wins).
+  - A dedicated **`widgets`** permission (separate from `templates`) gates editing custom `.ts` Lit widgets under `site/widgets/*/*.ts` (and related widget builds) because saving triggers `node vite build` inside `cmd/cms` on Draft. Treat `widgets` as full developer/code-execution trust on Draft.
 - **XSS-Safe Rendering & Visual Editing (`internal/renderer`):**
   - Markdown passes through Goldmark and `bluemonday`, stripping author-injected scripts, `on*` handlers, `style`, `srcdoc`, and forged `data-cms-*` attributes before visual-edit metadata is injected using per-render random nonces.
   - Custom site Lit components discovered under `site/widgets/*/*.ts` and `site/components/*/*.ts` allowlist only validated HTML attribute names from YAML/TypeScript decorators and block event handlers (`on*`), `style`, and `srcdoc`.
@@ -21,7 +22,7 @@ Buddha-CMS is engineered to minimize the production attack surface:
   - Public submissions (`POST /api/forms/{id}`) enforce ALTCHA proof-of-work (`ALTCHA_HMAC_SECRET`), `ReplayStore` nonce single-use checks, field validation, size limits, honeypot filtering, and `TRUSTED_PROXIES`-aware rate limiting.
   - Reading/deleting stored submissions (`/api/form-results*`) **fails closed** unless both `FORM_RESULTS_ALLOWED_IPS` and `FORM_RESULTS_SECRET` match.
 - **Media, Document Parsing & Container Hardening:**
-  - Media uploads enforce server-derived MIME sniffing, pixel/megapixel decompression bounds (`<= 20,000` px / `<= 100 MP`), SVG sanitization, and sandboxed `/static/media_lib/` CSP headers (`default-src 'none'; sandbox`, `nosniff`).
+  - Media uploads enforce server-derived MIME sniffing, pixel/megapixel decompression bounds (`<= 20,000` px / `<= 100 MP`), strict `encoding/xml` allowlist SVG validation (`ValidateSVG`), and sandboxed `/static/media_lib/` CSP headers (`default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`) enforced on **both Draft (`cmd/cms` + Draft reverse proxies) and Live reverse proxies** (`nginx.live.conf`, `Caddyfile.live`, `haproxy.live.cfg`, `nginx.draft.conf`, `Caddyfile.draft`, `haproxy.draft.cfg`).
   - Document extraction in `internal/rag` bounds ZIP/OOXML entry counts and uncompressed sizes.
   - SFTP transfers require verified host keys (`SFTP_KNOWN_HOSTS` / `SFTP_HOST_KEY`) by default, and `cmd/bot` isolates LLM calls over an internal network with zero host ports plus a deterministic phone/URL answer verifier.
   - **Immutable Container Digest Pinning (Levels 2–3):** Level 2 and Level 3 deployments must pin all engine and third-party container images to immutable `@sha256:<digest>` hashes (never `:latest`) in Compose files, Podman Quadlets, and CI pipelines to prevent unreviewed supply-chain drift.

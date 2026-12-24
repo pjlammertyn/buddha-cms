@@ -113,12 +113,22 @@ func (g *GitHubProvider) ListFiles(ctx context.Context, branch, dir string) ([]s
 
 func (g *GitHubProvider) SaveFile(ctx context.Context, branch, path string, content []byte, message string) error {
 	cleanPath := strings.TrimLeft(path, "/")
+	expected, hasExpected := ExpectedSHAFromContext(ctx)
+	createOnly := !hasExpected && CreateOnlyFromContext(ctx)
+
 	var sha string
-	existing, err := g.GetFile(ctx, branch, cleanPath)
-	if err == nil {
-		sha = existing.SHA
-	} else if !errors.Is(err, ErrNotFound) {
-		return err
+	switch {
+	case hasExpected:
+		sha = expected
+	case createOnly:
+		// Omit sha so GitHub rejects creation if the file already exists.
+	default:
+		existing, err := g.GetFile(ctx, branch, cleanPath)
+		if err == nil {
+			sha = existing.SHA
+		} else if !errors.Is(err, ErrNotFound) {
+			return err
+		}
 	}
 
 	author := AuthorFromContext(ctx, g.authorName, g.authorEmail)
@@ -138,7 +148,25 @@ func (g *GitHubProvider) SaveFile(ctx context.Context, branch, path string, cont
 	}
 
 	endpoint := g.repoURL("/contents/" + escapeGitPath(cleanPath))
-	return doJSON(ctx, g.client, http.MethodPut, endpoint, g.headers(), payload, nil)
+	err := doJSON(ctx, g.client, http.MethodPut, endpoint, g.headers(), payload, nil)
+	if err != nil && (hasExpected || createOnly) {
+		var apiErr *apiError
+		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode == http.StatusConflict {
+				return fmt.Errorf("%w: %v", ErrConflict, err)
+			}
+			if apiErr.StatusCode == http.StatusUnprocessableEntity {
+				lowerBody := strings.ToLower(apiErr.Body)
+				if strings.Contains(lowerBody, "sha") ||
+					strings.Contains(lowerBody, "does not match") ||
+					strings.Contains(lowerBody, "conflict") ||
+					strings.Contains(lowerBody, "already exists") {
+					return fmt.Errorf("%w: %v", ErrConflict, err)
+				}
+			}
+		}
+	}
+	return err
 }
 
 func (g *GitHubProvider) CommitBatch(ctx context.Context, branch string, files []BatchFile, message string) error {
@@ -254,11 +282,12 @@ func (g *GitHubProvider) CompareBranches(ctx context.Context, base, head string)
 		AheadBy  int `json:"ahead_by"`
 		BehindBy int `json:"behind_by"`
 		Files    []struct {
-			Filename  string `json:"filename"`
-			Status    string `json:"status"`
-			Additions int    `json:"additions"`
-			Deletions int    `json:"deletions"`
-			Patch     string `json:"patch"`
+			Filename         string `json:"filename"`
+			PreviousFilename string `json:"previous_filename"`
+			Status           string `json:"status"`
+			Additions        int    `json:"additions"`
+			Deletions        int    `json:"deletions"`
+			Patch            string `json:"patch"`
 		} `json:"files"`
 	}
 	if err := doJSON(ctx, g.client, http.MethodGet, endpoint, g.headers(), nil, &resp); err != nil {
@@ -274,11 +303,12 @@ func (g *GitHubProvider) CompareBranches(ctx context.Context, base, head string)
 	}
 	for _, f := range resp.Files {
 		diff.Files = append(diff.Files, DiffFile{
-			Path:      f.Filename,
-			Status:    f.Status,
-			Additions: f.Additions,
-			Deletions: f.Deletions,
-			Patch:     f.Patch,
+			Path:         f.Filename,
+			PreviousPath: f.PreviousFilename,
+			Status:       f.Status,
+			Additions:    f.Additions,
+			Deletions:    f.Deletions,
+			Patch:        f.Patch,
 		})
 	}
 	return diff, nil

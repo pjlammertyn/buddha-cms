@@ -30,6 +30,7 @@ type searchRebuilder struct {
 
 	// runMu serializes Pagefind Node.js runs so concurrent rebuilds never race on dist/pagefind/.
 	runMu sync.Mutex
+	wg    sync.WaitGroup
 }
 
 func newSearchRebuilder(outDir string, debounce time.Duration, rebuildFn func(ctx context.Context, scopeKeys []string) error) *searchRebuilder {
@@ -82,7 +83,10 @@ func (r *searchRebuilder) flush() {
 	}
 	r.pending = make(map[string]bool)
 	r.timer = nil
+	// Register with wg while holding r.mu so Shutdown sees this flush before wg.Wait().
+	r.wg.Add(1)
 	r.mu.Unlock()
+	defer r.wg.Done()
 
 	sort.Strings(keys)
 
@@ -119,6 +123,46 @@ func (r *searchRebuilder) Stop() {
 		r.timer = nil
 	}
 	r.mu.Unlock()
+}
+
+// Shutdown stops scheduling new debounced rebuilds, waits for any in-flight flush
+// to finish, and immediately flushes any pending scopes that were still waiting on
+// the debounce timer before returning (bounded by ctx).
+func (r *searchRebuilder) Shutdown(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	r.stopped = true
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	var pendingKeys []string
+	if len(r.pending) > 0 {
+		pendingKeys = make([]string, 0, len(r.pending))
+		for k := range r.pending {
+			pendingKeys = append(pendingKeys, k)
+		}
+		r.pending = make(map[string]bool)
+	}
+	r.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	if len(pendingKeys) > 0 {
+		return r.FlushNow(ctx, pendingKeys...)
+	}
+	return nil
 }
 
 func langFromFrontmatter(fm map[string]any) string {
@@ -188,7 +232,7 @@ func (s *cmsServer) rebuildSearchScopes(ctx context.Context, keys []string) erro
 		outDir = "./dist"
 	}
 
-	site, _, err := s.loadDraftSite(ctx)
+	site, err := s.loadDraftSiteOnly(ctx)
 	if err != nil {
 		return err
 	}
@@ -220,9 +264,83 @@ func (s *cmsServer) rebuildSearchScopes(ctx context.Context, keys []string) erro
 		}
 	}
 
+	if s.draftIndex != nil && isRemoteGitStore(s.store) {
+		site = s.hydrateSiteBodiesForScopes(ctx, site, scopes)
+	}
+
 	rend := s.getRenderer()
 	rend.SetSchemas(schemas)
 	return searchindex.RunPagefind(scopes, site, mediaItems, searchBySchema, rend, outDir)
+}
+
+func (s *cmsServer) hydrateSiteBodiesForScopes(ctx context.Context, site *content.SiteData, scopes []searchindex.Scope) *content.SiteData {
+	if site == nil || s.draftIndex == nil {
+		return site
+	}
+	needKeys := make([][2]string, 0)
+	seen := make(map[[2]string]struct{})
+	for _, sc := range scopes {
+		if sc.Type == "media" {
+			continue
+		}
+		if sc.Type == "global" {
+			for typ, list := range site.EntityLists {
+				for _, e := range list {
+					if e == nil || e.Lang != sc.Lang || e.Markdown != "" {
+						continue
+					}
+					k := [2]string{typ, e.ID}
+					if _, ok := seen[k]; !ok {
+						seen[k] = struct{}{}
+						needKeys = append(needKeys, k)
+					}
+				}
+			}
+			continue
+		}
+		for _, e := range site.EntityLists[sc.Type] {
+			if e == nil || e.Lang != sc.Lang || e.Markdown != "" {
+				continue
+			}
+			k := [2]string{sc.Type, e.ID}
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				needKeys = append(needKeys, k)
+			}
+		}
+	}
+	if len(needKeys) == 0 {
+		return site
+	}
+	bodies, err := s.draftIndex.GetMarkdownBodies(ctx, needKeys)
+	if err != nil || len(bodies) == 0 {
+		return site
+	}
+	cp := *site
+	cp.EntityLists = make(map[string][]*content.Entity, len(site.EntityLists))
+	for typ, list := range site.EntityLists {
+		var cloned []*content.Entity
+		for i, e := range list {
+			if e == nil {
+				continue
+			}
+			if md, ok := bodies[[2]string{typ, e.ID}]; ok && md != "" {
+				if cloned == nil {
+					cloned = make([]*content.Entity, len(list))
+					copy(cloned, list)
+				}
+				ec := *e
+				ec.Markdown = md
+				cloned[i] = &ec
+			}
+		}
+		if cloned != nil {
+			cp.EntityLists[typ] = cloned
+		} else {
+			cp.EntityLists[typ] = list
+		}
+	}
+	return &cp
 }
 
 func (s *cmsServer) seedMissingPagefindIndexes() {

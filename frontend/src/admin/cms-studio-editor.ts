@@ -1,114 +1,25 @@
 import { LitElement, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
-import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { signal, SignalWatcher } from '@lit-labs/signals';
-import { schemasSignal, componentsSignal, refreshSchemas, refreshDiff, type Schema, type SchemaField } from '../stores/cms-store';
+import { schemasSignal, componentsSignal, refreshSchemas, refreshDiff, type Schema } from '../stores/cms-store';
 import { t, localized } from '../stores/admin-i18n';
-import { highlightCode, type CodeLanguage } from '../utils/code-highlight';
 import './cms-file-history';
 import './cms-dialog';
-
-interface AdminFileItem {
-  name: string;
-  path: string;
-  css_path?: string;
-  label?: string;
-  labels?: Record<string, string>;
-  detail_template?: string;
-  overview_template?: string;
-  content: string;
-  css_content?: string;
-  read_only?: boolean;
-}
-
-interface AdminComponentBundle {
-  name: string;
-  scope: 'site' | 'widget' | 'builtin';
-  root_dir?: string;
-  has_override?: boolean;
-  files: AdminFileItem[];
-}
-
-interface ValidationIssue {
-  line: number;
-  message: string;
-  schema?: string;
-  field?: string;
-}
-
-interface ValidationState {
-  ok: boolean;
-  error?: string;
-  line?: number;
-  phase?: string;
-  issues?: ValidationIssue[];
-}
-
-interface DraggableSnippet {
-  label: string;
-  type: string;
-  snippet: string;
-}
-
-function toPascalCase(name: string): string {
-  return name
-    .split(/[_-]+/)
-    .filter(Boolean)
-    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-    .join('');
-}
-
-function buildBlockSnippet(blockName: string): string {
-  switch (blockName) {
-    case 'hero':
-      return '{{template "block_hero" (dict "Block" $blk "Site" $.Site)}}';
-    case 'rich_text':
-      return '{{template "block_rich_text" (dict "Block" $blk "Site" $.Site "IsDraft" $.IsDraft)}}';
-    default:
-      return `{{template "block_${blockName}" .}}`;
-  }
-}
-
-function buildComponentSnippet(compName: string): string {
-  return `{{component "${compName}" .${compName}}}`;
-}
-
-function buildFieldSnippet(field: SchemaField, schemaName: string, isComponentTemplate: boolean): string {
-  if (isComponentTemplate) {
-    return `{{.${field.name}}}`;
-  }
-  if (field.name === 'title') {
-    return '{{.Current.Title}}';
-  }
-  if (field.name === 'lang') {
-    return '{{.Current.Lang}}';
-  }
-  if (field.name === 'url') {
-    return '{{.Current.Route}}';
-  }
-  switch (field.type) {
-    case 'select':
-    case 'radio':
-      if (schemaName) {
-        return `{{optionLabel "${schemaName}" "${field.name}" (.Current.Field "${field.name}") .Current.Lang}}`;
-      }
-      return `{{.Current.Field "${field.name}"}}`;
-    case 'image':
-      return `{{$img := .Current.Image "${field.name}"}}{{if $img}}{{component "image" $img "alt_fallback" .Current.Title}}{{end}}`;
-    case 'file':
-    case 'media':
-      return `{{$file := .Current.Field "${field.name}"}}{{if $file}}<a href="{{$file}}" target="_blank" rel="noopener">{{$file}}</a>{{end}}`;
-    case 'markdown':
-      return `<div class="markdown-body">{{.Current.ContentHTML}}</div>`;
-    case 'multiselect':
-      if (field.relation) {
-        return `{{$rel := .Current.Related "${field.name}"}}\n{{if $rel}}\n<ul>\n  {{range $rel}}\n  <li><a href="{{.Route}}">{{.Title}}</a></li>\n  {{end}}\n</ul>\n{{end}}`;
-      }
-      return `{{.Current.Field "${field.name}"}}`;
-    default:
-      return `{{.Current.Field "${field.name}"}}`;
-  }
-}
+import type {
+  AdminComponentBundle,
+  AdminFileItem,
+  DraggableSnippet,
+  ValidationState,
+} from './studio/studio-types';
+import {
+  buildDraggableBlocks,
+  buildDraggableComponents,
+  buildDraggableSnippets,
+  toPascalCase,
+} from './studio/studio-snippets';
+import { renderComponentsTab } from './studio/studio-components-view';
+import { renderTemplatesTab } from './studio/studio-templates-view';
+import { renderCSSTab, renderSchemasTab } from './studio/studio-schemas-css-view';
 
 @customElement('cms-studio-editor')
 export class CmsStudioEditor extends SignalWatcher(LitElement) {
@@ -121,43 +32,43 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
 
   private activeTab = signal<'templates' | 'components' | 'schemas' | 'css'>('templates');
   private loading = signal(false);
-  private saving = signal(false);
-  private feedback = signal<{ ok: boolean; text: string; line?: number } | null>(null);
+  saving = signal(false);
+  feedback = signal<{ ok: boolean; text: string; line?: number } | null>(null);
 
   // Templates state
-  private templates = signal<AdminFileItem[]>([]);
-  private selectedTemplatePath = signal('');
-  private templateHtmlPart = signal('');
-  private templateCssPart = signal('');
-  private templateSubTab = signal<'html' | 'css'>('html');
-  private paletteSchemaName = signal('');
-  private templateValidation = signal<ValidationState | null>(null);
-  private validating = signal(false);
-  private dragOver = signal(false);
+  templates = signal<AdminFileItem[]>([]);
+  selectedTemplatePath = signal('');
+  templateHtmlPart = signal('');
+  templateCssPart = signal('');
+  templateSubTab = signal<'html' | 'css'>('html');
+  paletteSchemaName = signal('');
+  templateValidation = signal<ValidationState | null>(null);
+  validating = signal(false);
+  dragOver = signal(false);
   private validateTimer: number | null = null;
 
   // Schemas state
-  private schemaFiles = signal<AdminFileItem[]>([]);
-  private selectedSchemaName = signal('');
-  private schemaContent = signal('');
-  private schemaSubTab = signal<'schema' | 'detail' | 'detail-css' | 'overview' | 'overview-css'>('schema');
-  private newSchemaName = signal('');
+  schemaFiles = signal<AdminFileItem[]>([]);
+  selectedSchemaName = signal('');
+  schemaContent = signal('');
+  schemaSubTab = signal<'schema' | 'detail' | 'detail-css' | 'overview' | 'overview-css'>('schema');
+  newSchemaName = signal('');
 
   // CSS state
-  private cssFiles = signal<AdminFileItem[]>([]);
-  private selectedCSSPath = signal('site/styles/themes/light.css');
-  private cssContent = signal('');
+  cssFiles = signal<AdminFileItem[]>([]);
+  selectedCSSPath = signal('site/styles/themes/light.css');
+  cssContent = signal('');
 
   // Components & Widgets state
-  private siteComponents = signal<AdminComponentBundle[]>([]);
-  private siteWidgets = signal<AdminComponentBundle[]>([]);
-  private builtinComponents = signal<AdminComponentBundle[]>([]);
-  private selectedComponentScope = signal<'site' | 'widget' | 'builtin'>('site');
-  private selectedComponentName = signal('');
-  private selectedComponentFilePath = signal('');
-  private componentFileContent = signal('');
-  private deleteConfirmComponent = signal<AdminComponentBundle | null>(null);
-  private deletingComponent = signal(false);
+  siteComponents = signal<AdminComponentBundle[]>([]);
+  siteWidgets = signal<AdminComponentBundle[]>([]);
+  builtinComponents = signal<AdminComponentBundle[]>([]);
+  selectedComponentScope = signal<'site' | 'widget' | 'builtin'>('site');
+  selectedComponentName = signal('');
+  selectedComponentFilePath = signal('');
+  componentFileContent = signal('');
+  deleteConfirmComponent = signal<AdminComponentBundle | null>(null);
+  deletingComponent = signal(false);
   private showNewComponentModal = signal(false);
   private newCompName = signal('');
   private newCompLabel = signal('');
@@ -167,10 +78,10 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
   private creatingComponent = signal(false);
 
   // Section Blocks create/delete state
-  private showNewBlockModal = signal(false);
-  private newBlockName = signal('');
+  showNewBlockModal = signal(false);
+  newBlockName = signal('');
   private creatingBlock = signal(false);
-  private deleteConfirmBlock = signal<string | null>(null);
+  deleteConfirmBlock = signal<string | null>(null);
   private deletingBlock = signal(false);
 
   override connectedCallback() {
@@ -307,12 +218,12 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     return owned;
   }
 
-  private getNonSchemaTemplates(): AdminFileItem[] {
+  getNonSchemaTemplates(): AdminFileItem[] {
     const owned = this.getSchemaOwnedTemplates();
     return this.templates.get().filter((item) => !owned.has(item.name));
   }
 
-  private selectSchema(item: AdminFileItem) {
+  selectSchema(item: AdminFileItem) {
     this.selectedSchemaName.set(item.name);
     this.schemaContent.set(item.content);
     this.schemaSubTab.set('schema');
@@ -320,7 +231,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     this.feedback.set(null);
   }
 
-  private selectTemplate(item: AdminFileItem, paletteSchema?: string) {
+  selectTemplate(item: AdminFileItem, paletteSchema?: string) {
     this.selectedTemplatePath.set(item.name);
     this.templateHtmlPart.set(item.content ?? '');
     this.templateCssPart.set(item.css_content ?? '');
@@ -342,7 +253,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     void this.validateCurrentTemplate();
   }
 
-  private scheduleValidateTemplate() {
+  scheduleValidateTemplate() {
     if (this.validateTimer) {
       window.clearTimeout(this.validateTimer);
     }
@@ -351,7 +262,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     }, 450);
   }
 
-  private async validateCurrentTemplate(): Promise<ValidationState | null> {
+  async validateCurrentTemplate(): Promise<ValidationState | null> {
     const path = this.selectedTemplatePath.get();
     if (!path) return null;
     this.validating.set(true);
@@ -377,7 +288,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     }
   }
 
-  private async saveTemplate() {
+  async saveTemplate() {
     const path = this.selectedTemplatePath.get();
     if (!path) return;
     this.saving.set(true);
@@ -424,7 +335,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     }
   }
 
-  private async saveSchema() {
+  async saveSchema() {
     const name = this.selectedSchemaName.get().trim();
     if (!name) return;
     this.saving.set(true);
@@ -487,7 +398,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     }
   }
 
-  private createNewSchema() {
+  createNewSchema() {
     const clean = this.newSchemaName
       .get()
       .trim()
@@ -602,7 +513,7 @@ fields:
     this.feedback.set({ ok: true, text: `Nieuw schema "${clean}" klaargezet — klik op Opslaan om naar Draft te committen.` });
   }
 
-  private async saveCSS() {
+  async saveCSS() {
     const path = this.selectedCSSPath.get();
     if (!path) return;
     const current = this.cssFiles.get().find((f) => f.path === path);
@@ -638,7 +549,7 @@ fields:
     }
   }
 
-  private insertIntoTemplate(snippet: string) {
+  insertIntoTemplate(snippet: string) {
     this.templateSubTab.set('html');
     const ta = this.querySelector('#studio-template-textarea') as HTMLTextAreaElement | null;
     const current = this.templateHtmlPart.get();
@@ -658,199 +569,24 @@ fields:
     this.scheduleValidateTemplate();
   }
 
-  private getDraggableSnippets(): DraggableSnippet[] {
+  getDraggableSnippets(): DraggableSnippet[] {
     const schemas = schemasSignal.get();
     const activeSchema: Schema | undefined =
       schemas.find((s) => s.name === this.paletteSchemaName.get()) || schemas[0];
-    const isComp = this.selectedTemplatePath.get().startsWith('components/');
-    const items: DraggableSnippet[] = [];
-
-    if (activeSchema) {
-      for (const f of activeSchema.fields) {
-        items.push({
-          label: `${localized(f.label, f.labels) || f.name} (${f.name})`,
-          type: f.type,
-          snippet: buildFieldSnippet(f, activeSchema.name, isComp),
-        });
-      }
-    }
-
-    if (!isComp) {
-      items.push(
-        { label: 'Route URL', type: 'meta', snippet: '{{.Current.Route}}' },
-        { label: 'Site Title', type: 'settings', snippet: '{{.Settings.SiteTitle}}' },
-        { label: 'Conditional Block', type: 'logic', snippet: '{{if .Current.Title}}\n  ...\n{{end}}' }
-      );
-    }
-    return items;
+    return buildDraggableSnippets(activeSchema, this.selectedTemplatePath.get().startsWith('components/'));
   }
 
-  private getDraggableComponents(): DraggableSnippet[] {
+  getDraggableComponents(): DraggableSnippet[] {
     const comps = componentsSignal.get();
     const fromSchemas = new Map(comps.map((c) => [c.name.replace(/_/g, '-'), localized(c.label, c.labels) || c.name]));
-    const seen = new Set<string>();
-    const items: DraggableSnippet[] = [];
-
-    for (const bundle of [...this.siteComponents.get(), ...this.siteWidgets.get()]) {
-      const hasHtml = bundle.files.some((f) => f.name.endsWith('.html'));
-      if (!hasHtml || seen.has(bundle.name)) continue;
-      seen.add(bundle.name);
-      items.push({
-        label: `${fromSchemas.get(bundle.name) || toPascalCase(bundle.name)} (${bundle.name})`,
-        type: 'component',
-        snippet: buildComponentSnippet(bundle.name),
-      });
-    }
-    return items;
+    return buildDraggableComponents(fromSchemas, this.siteComponents.get(), this.siteWidgets.get());
   }
 
-  private getDraggableBlocks(): DraggableSnippet[] {
-    const items: DraggableSnippet[] = [];
-    for (const tmpl of this.templates.get()) {
-      if (!tmpl.name.startsWith('blocks/')) continue;
-      const name = tmpl.name.slice('blocks/'.length).replace(/\.html$/i, '');
-      if (!name) continue;
-      items.push({
-        label: `${toPascalCase(name)} (block_${name})`,
-        type: 'block',
-        snippet: buildBlockSnippet(name),
-      });
-    }
-    return items;
+  getDraggableBlocks(): DraggableSnippet[] {
+    return buildDraggableBlocks(this.templates.get());
   }
 
-  private dragSnippetForTemplate(relName: string): string | null {
-    if (relName.startsWith('components/')) {
-      const name = relName.replace(/^.*\//, '').replace(/\.html$/i, '');
-      return name ? buildComponentSnippet(name) : null;
-    }
-    if (relName.startsWith('blocks/')) {
-      const name = relName.slice('blocks/'.length).replace(/\.html$/i, '');
-      return name ? buildBlockSnippet(name) : null;
-    }
-    return null;
-  }
-
-  private renderCodeEditor(
-    id: string,
-    lang: CodeLanguage,
-    value: string,
-    errorLine: number | number[] | undefined,
-    onInput: (val: string) => void,
-    dropHandlers?: {
-      onDragOver: (e: DragEvent) => void;
-      onDragLeave: () => void;
-      onDrop: (e: DragEvent) => void;
-      isDragOver: boolean;
-    },
-    readOnly = false
-  ) {
-    const lines = value.split('\n');
-    const lineCount = Math.max(lines.length, 15);
-    const highlighted = highlightCode(value, lang);
-    const errorLines = new Set<number>(
-      Array.isArray(errorLine) ? errorLine : typeof errorLine === 'number' && errorLine > 0 ? [errorLine] : []
-    );
-    return html`
-      <div class="studio-code-editor ${dropHandlers?.isDragOver ? 'drag-over' : ''} ${readOnly ? 'is-readonly' : ''}">
-        <div class="studio-line-gutter" aria-hidden="true">
-          ${Array.from({ length: lineCount }, (_, i) => {
-            const num = i + 1;
-            const isErr = errorLines.has(num);
-            return html`<div class="studio-line-num ${isErr ? 'error-line' : ''}">${num}</div>`;
-          })}
-        </div>
-        <div class="studio-code-stage">
-          <pre class="studio-code-highlight" aria-hidden="true"><code>${unsafeHTML(highlighted)}</code></pre>
-          <textarea
-            id=${id}
-            class="studio-code-textarea"
-            aria-label=${`${lang.toUpperCase()} editor`}
-            spellcheck="false"
-            autocapitalize="off"
-            autocomplete="off"
-            ?readonly=${readOnly}
-            aria-readonly=${readOnly ? 'true' : 'false'}
-            .value=${value}
-            @scroll=${(e: Event) => {
-              const ta = e.target as HTMLTextAreaElement;
-              const stage = ta.parentElement;
-              const gutter = stage?.previousElementSibling as HTMLElement | null;
-              const pre = stage?.querySelector('.studio-code-highlight') as HTMLElement | null;
-              if (gutter) gutter.scrollTop = ta.scrollTop;
-              if (pre) {
-                pre.scrollTop = ta.scrollTop;
-                pre.scrollLeft = ta.scrollLeft;
-              }
-            }}
-            @blur=${(e: Event) => {
-              delete (e.target as HTMLElement).dataset.tabReleased;
-            }}
-            @keydown=${(e: KeyboardEvent) => {
-              if (readOnly) return;
-              const ta = e.target as HTMLTextAreaElement;
-              if (e.key === 'Escape') {
-                ta.dataset.tabReleased = 'true';
-                return;
-              }
-              if (e.key === 'Tab') {
-                if (ta.dataset.tabReleased === 'true') {
-                  delete ta.dataset.tabReleased;
-                  return;
-                }
-                e.preventDefault();
-                const start = ta.selectionStart ?? 0;
-                const end = ta.selectionEnd ?? start;
-                const next = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
-                onInput(next);
-                requestAnimationFrame(() => {
-                  ta.setSelectionRange(start + 2, start + 2);
-                });
-              } else if (ta.dataset.tabReleased) {
-                delete ta.dataset.tabReleased;
-              }
-            }}
-            @input=${(e: Event) => {
-              if (readOnly) return;
-              onInput((e.target as HTMLTextAreaElement).value);
-            }}
-            @dragover=${dropHandlers?.onDragOver}
-            @dragleave=${dropHandlers?.onDragLeave}
-            @drop=${dropHandlers?.onDrop}
-          ></textarea>
-        </div>
-      </div>
-    `;
-  }
-
-  private groupTemplates(list: AdminFileItem[]): Array<{ title: string; items: Array<{ item: AdminFileItem; displayName: string }> }> {
-    const pagesAndLayout: Array<{ item: AdminFileItem; displayName: string }> = [];
-    const blocks: Array<{ item: AdminFileItem; displayName: string }> = [];
-    const components: Array<{ item: AdminFileItem; displayName: string }> = [];
-    const search: Array<{ item: AdminFileItem; displayName: string }> = [];
-
-    for (const item of list) {
-      if (item.name.startsWith('blocks/')) {
-        blocks.push({ item, displayName: item.name.slice('blocks/'.length) });
-      } else if (item.name.startsWith('components/')) {
-        components.push({ item, displayName: item.name.slice('components/'.length) });
-      } else if (item.name.startsWith('search/')) {
-        search.push({ item, displayName: item.name.slice('search/'.length) });
-      } else {
-        pagesAndLayout.push({ item, displayName: item.name });
-      }
-    }
-
-    const groups = [
-      { title: t('studio.group_layout_pages'), items: pagesAndLayout },
-      { title: t('studio.group_blocks'), items: blocks },
-      { title: t('studio.group_search'), items: search },
-      { title: t('studio.group_components'), items: components },
-    ];
-    return groups.filter((g) => g.items.length > 0);
-  }
-
-  private selectComponent(bundle: AdminComponentBundle) {
+  selectComponent(bundle: AdminComponentBundle) {
     this.selectedComponentScope.set(bundle.scope);
     this.selectedComponentName.set(bundle.name);
     this.feedback.set(null);
@@ -872,7 +608,7 @@ fields:
     }
   }
 
-  private getSelectedComponentBundle(): AdminComponentBundle | undefined {
+  getSelectedComponentBundle(): AdminComponentBundle | undefined {
     const scope = this.selectedComponentScope.get();
     const name = this.selectedComponentName.get();
     const list =
@@ -930,7 +666,7 @@ fields:
       .catch(() => {});
   }
 
-  private async saveComponentFile() {
+  async saveComponentFile() {
     const filePath = this.selectedComponentFilePath.get();
     if (!filePath) return;
     const bundle = this.getSelectedComponentBundle();
@@ -985,7 +721,7 @@ fields:
     }
   }
 
-  private async createCSSOverrideForBuiltin(compName: string) {
+  async createCSSOverrideForBuiltin(compName: string) {
     const builtinBundle = this.builtinComponents.get().find((b) => b.name === compName);
     const isWidget = Boolean(builtinBundle?.files.some((f) => f.name.endsWith('.ts')));
     const targetScope: 'site' | 'widget' = isWidget ? 'widget' : 'site';
@@ -1029,7 +765,7 @@ fields:
     }
   }
 
-  private openCSSOverrideForBuiltin(compName: string) {
+  openCSSOverrideForBuiltin(compName: string) {
     const siteBundle = [...this.siteComponents.get(), ...this.siteWidgets.get()].find((b) => b.name === compName);
     if (!siteBundle) return;
     const cssFile =
@@ -1045,7 +781,7 @@ fields:
     }
   }
 
-  private async confirmDeleteComponent() {
+  async confirmDeleteComponent() {
     const target = this.deleteConfirmComponent.get();
     if (!target) return;
     this.deletingComponent.set(true);
@@ -1103,7 +839,7 @@ fields:
     }
   }
 
-  private openNewComponentModal(asWidget = false) {
+  openNewComponentModal(asWidget = false) {
     this.newCompName.set('');
     this.newCompLabel.set('');
     this.newCompDesc.set('');
@@ -1164,7 +900,7 @@ fields:
     }
   }
 
-  private async addFileToSiteComponent(bundle: AdminComponentBundle, ext: 'css' | 'ts') {
+  async addFileToSiteComponent(bundle: AdminComponentBundle, ext: 'css' | 'ts') {
     const compName = bundle.name;
     const rootDir = bundle.root_dir || (bundle.scope === 'widget' ? 'site/widgets' : 'site/components');
     const targetScope: 'site' | 'widget' = bundle.scope === 'widget' ? 'widget' : 'site';
@@ -1220,284 +956,6 @@ fields:
     } finally {
       this.saving.set(false);
     }
-  }
-
-  private langForFilePath(p: string): CodeLanguage {
-    if (p.endsWith('.css')) return 'css';
-    if (p.endsWith('.yaml') || p.endsWith('.yml')) return 'yaml';
-    if (p.endsWith('.ts')) return 'ts';
-    return 'html-go';
-  }
-
-  private renderComponentsTab() {
-    const siteList = this.siteComponents.get();
-    const widgetList = this.siteWidgets.get();
-    const builtinList = this.builtinComponents.get();
-    const selectedScope = this.selectedComponentScope.get();
-    const selectedName = this.selectedComponentName.get();
-    const bundle = this.getSelectedComponentBundle();
-    const selectedFilePath = this.selectedComponentFilePath.get();
-    const currentFile = bundle?.files.find((f) => f.path === selectedFilePath);
-    const isReadOnly = Boolean(currentFile?.read_only);
-    const fb = this.feedback.get();
-    const pendingDelete = this.deleteConfirmComponent.get();
-
-    const renderBundleButton = (comp: AdminComponentBundle, scope: 'site' | 'widget') => html`
-      <button
-        type="button"
-        class="studio-file-btn ${selectedScope === scope && selectedName === comp.name ? 'active' : ''}"
-        title=${comp.name}
-        @click=${() => this.selectComponent(comp)}
-      >
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;min-width:0;">
-          <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${comp.name}</strong>
-          <span class="muted" style="font-size:0.7rem;white-space:nowrap;flex-shrink:0;">${comp.files.map((f) => f.name.split('.').pop()).join(' · ')}</span>
-        </div>
-      </button>
-    `;
-
-    return html`
-      <div class="studio-layout studio-layout-2col">
-        <aside class="studio-sidebar">
-          <h4>${t('studio.site_components')}</h4>
-          <button
-            type="button"
-            class="btn btn-sm btn-secondary"
-            style="width:100%;margin-bottom:0.6rem;justify-content:center;"
-            @click=${() => this.openNewComponentModal(false)}
-          >
-            ${t('studio.new_component_btn')}
-          </button>
-          <div class="studio-file-list" style="margin-bottom:1.25rem;">
-            ${siteList.map((comp) => renderBundleButton(comp, 'site'))}
-          </div>
-
-          <h4>${t('studio.site_widgets')}</h4>
-          <button
-            type="button"
-            class="btn btn-sm btn-secondary"
-            style="width:100%;margin-bottom:0.6rem;justify-content:center;"
-            @click=${() => this.openNewComponentModal(true)}
-          >
-            ${t('studio.new_widget_btn')}
-          </button>
-          <div class="studio-file-list" style="margin-bottom:1.25rem;">
-            ${widgetList.map((comp) => renderBundleButton(comp, 'widget'))}
-          </div>
-
-          <h4>${t('studio.builtin_components')}</h4>
-          <div class="studio-file-list">
-            ${builtinList.map(
-              (comp) => html`
-                <button
-                  type="button"
-                  class="studio-file-btn ${selectedScope === 'builtin' && selectedName === comp.name ? 'active' : ''}"
-                  title=${comp.name}
-                  @click=${() => this.selectComponent(comp)}
-                >
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;min-width:0;">
-                    <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${comp.name}</strong>
-                    ${comp.has_override
-                      ? html`<span
-                          class="badge badge-ok"
-                          style="font-size:0.65rem;padding:0.1rem 0.4rem;white-space:nowrap;flex-shrink:0;cursor:pointer;"
-                          title=${t('studio.open_css_override')}
-                          @click=${(e: Event) => {
-                            e.stopPropagation();
-                            this.openCSSOverrideForBuiltin(comp.name);
-                          }}
-                        >${t('studio.override_badge')} ↗</span>`
-                      : html`<span class="badge" style="font-size:0.65rem;padding:0.1rem 0.4rem;white-space:nowrap;flex-shrink:0;">${t('studio.read_only')}</span>`}
-                  </div>
-                </button>
-              `
-            )}
-          </div>
-        </aside>
-
-        <section class="studio-main-editor">
-          ${bundle
-            ? html`
-                <div class="studio-toolbar" style="flex-wrap:wrap;gap:0.5rem;">
-                  <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                    <strong>${selectedFilePath || bundle.name}</strong>
-                    ${isReadOnly ? html`<span class="badge">${t('studio.read_only')}</span>` : nothing}
-                  </div>
-                  <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-                    ${selectedScope === 'builtin' &&
-                    bundle.files.some((f) => f.name.endsWith('.css') || f.name.endsWith('.html') || f.name.endsWith('.ts'))
-                      ? bundle.has_override
-                        ? html`
-                            <button
-                              type="button"
-                              class="btn btn-sm btn-primary"
-                              @click=${() => this.openCSSOverrideForBuiltin(bundle.name)}
-                            >
-                              ${t('studio.open_css_override')}
-                            </button>
-                          `
-                        : html`
-                            <button
-                              type="button"
-                              class="btn btn-sm btn-secondary"
-                              ?disabled=${this.saving.get()}
-                              @click=${() => this.createCSSOverrideForBuiltin(bundle.name)}
-                            >
-                              ${t('studio.create_css_override')}
-                            </button>
-                          `
-                      : nothing}
-                    ${selectedScope === 'site' || selectedScope === 'widget'
-                      ? html`
-                          <button
-                            type="button"
-                            class="btn btn-sm btn-secondary"
-                            style="color:var(--danger);border-color:var(--danger-border);"
-                            ?disabled=${this.saving.get() || this.deletingComponent.get()}
-                            @click=${() => this.deleteConfirmComponent.set(bundle)}
-                          >
-                            ${t('studio.delete_component')}
-                          </button>
-                        `
-                      : nothing}
-                    ${selectedFilePath && (selectedScope === 'site' || selectedScope === 'widget') && !isReadOnly
-                      ? html`<cms-file-history
-                          path=${selectedFilePath}
-                          @file-restored=${(e: CustomEvent) => {
-                            const restored = String(e.detail?.content ?? '');
-                            this.componentFileContent.set(restored);
-                            this.feedback.set({
-                              ok: true,
-                              text: t('history.restored_ok', { path: selectedFilePath, ref: e.detail?.short || '' }),
-                            });
-                          }}
-                        ></cms-file-history>`
-                      : nothing}
-                    ${!isReadOnly && selectedFilePath
-                      ? html`
-                          <button
-                            type="button"
-                            class="btn btn-sm btn-primary"
-                            ?disabled=${this.saving.get()}
-                            @click=${() => this.saveComponentFile()}
-                          >
-                            ${this.saving.get() ? t('common.saving') : t('studio.save_to_draft')}
-                          </button>
-                        `
-                      : nothing}
-                  </div>
-                </div>
-
-                <div class="admin-lang-tabs" style="margin-bottom:0.75rem;">
-                  ${bundle.files.map(
-                    (f) => html`
-                      <button
-                        type="button"
-                        class="admin-lang-tab ${selectedFilePath === f.path ? 'active' : ''}"
-                        style="border:none;cursor:pointer;"
-                        @click=${() => {
-                          this.selectedComponentFilePath.set(f.path);
-                          this.componentFileContent.set(f.content);
-                          this.feedback.set(null);
-                        }}
-                      >
-                        ${f.name}${f.read_only ? ' 🔒' : ''}
-                      </button>
-                    `
-                  )}
-                  ${(selectedScope === 'site' || selectedScope === 'widget') && !isReadOnly
-                    ? html`
-                        ${!bundle.files.some((f) => f.name.endsWith('.css'))
-                          ? html`
-                              <button
-                                type="button"
-                                class="admin-lang-tab"
-                                style="border:1px dashed var(--border);cursor:pointer;color:var(--muted);opacity:${this.saving.get() ? '0.6' : '1'};"
-                                title=${t('studio.add_css_file')}
-                                ?disabled=${this.saving.get()}
-                                @click=${() => void this.addFileToSiteComponent(bundle, 'css')}
-                              >
-                                + .css
-                              </button>
-                            `
-                          : nothing}
-                        ${selectedScope === 'widget' && !bundle.files.some((f) => f.name.endsWith('.ts'))
-                          ? html`
-                              <button
-                                type="button"
-                                class="admin-lang-tab"
-                                style="border:1px dashed var(--border);cursor:pointer;color:var(--muted);opacity:${this.saving.get() ? '0.6' : '1'};"
-                                title=${t('studio.add_ts_file')}
-                                ?disabled=${this.saving.get()}
-                                @click=${() => void this.addFileToSiteComponent(bundle, 'ts')}
-                              >
-                                + .ts
-                              </button>
-                            `
-                          : nothing}
-                      `
-                    : nothing}
-                </div>
-
-                ${isReadOnly
-                  ? html`
-                      <div class="alert" role="status" style="margin-bottom:0.75rem;background:var(--surface);border:1px solid var(--border);color:var(--muted);font-size:0.85rem;">
-                        ${t('studio.builtin_readonly_notice')}
-                      </div>
-                    `
-                  : nothing}
-
-                ${this.renderCodeEditor(
-                  'studio-component-textarea',
-                  this.langForFilePath(selectedFilePath),
-                  this.componentFileContent.get(),
-                  fb && !fb.ok ? fb.line : undefined,
-                  (val) => this.componentFileContent.set(val),
-                  undefined,
-                  isReadOnly
-                )}
-              `
-            : html`<p class="muted">${t('common.loading')}</p>`}
-        </section>
-      </div>
-
-      <cms-dialog
-        ?open=${Boolean(pendingDelete)}
-        heading=${t('studio.confirm_delete_component_title')}
-        size="sm"
-        @close-dialog=${() => this.deleteConfirmComponent.set(null)}
-      >
-        ${pendingDelete
-          ? html`
-              <p style="margin:0 0 0.75rem;">
-                ${t('studio.confirm_delete_component_body', { name: pendingDelete.name })}
-              </p>
-              <ul style="margin:0 0 1.25rem;padding-left:1.2rem;font-family:monospace;font-size:0.82rem;color:var(--muted);">
-                ${pendingDelete.files.map((f) => html`<li>${f.path}</li>`)}
-              </ul>
-              <div class="cms-dialog-actions">
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  ?disabled=${this.deletingComponent.get()}
-                  @click=${() => this.deleteConfirmComponent.set(null)}
-                >
-                  ${t('common.cancel')}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  style="background:var(--danger);color:#fff;border-color:var(--danger);"
-                  ?disabled=${this.deletingComponent.get()}
-                  @click=${() => this.confirmDeleteComponent()}
-                >
-                  ${this.deletingComponent.get() ? t('common.deleting') : t('common.delete')}
-                </button>
-              </div>
-            `
-          : nothing}
-      </cms-dialog>
-    `;
   }
 
   private async createSectionBlock(e: Event) {
@@ -1590,671 +1048,6 @@ fields:
     }
   }
 
-  private getTemplatePaneErrorLines(pane: 'html' | 'css', valState: ValidationState | null): number[] | undefined {
-    if (!valState || valState.ok) return undefined;
-    const isCSSPhase = valState.phase === 'css';
-    if ((pane === 'css') !== isCSSPhase) return undefined;
-    const rawLines =
-      valState.issues && valState.issues.length > 0
-        ? valState.issues.map((i) => i.line)
-        : valState.line
-          ? [valState.line]
-          : [];
-    const mapped = rawLines.filter((line) => line > 0);
-    return mapped.length > 0 ? mapped : undefined;
-  }
-
-  private renderTemplateEditorWorkspace(opts: { showDeleteBlock?: boolean; hideSubTabs?: boolean } = {}) {
-    const selected = this.selectedTemplatePath.get();
-    const valState = this.templateValidation.get();
-    const subTab = this.templateSubTab.get();
-    const htmlPart = this.templateHtmlPart.get();
-    const cssPart = this.templateCssPart.get();
-    const hasCSS = cssPart.trim().length > 0;
-    const baseFilePath = selected.startsWith('components/') ? `site/${selected}` : `site/templates/${selected}`;
-    const cssFilePath = baseFilePath.replace(/\.html$/i, '.css');
-    const activeFilePath = subTab === 'css' ? cssFilePath : baseFilePath;
-
-    return html`
-      <div class="studio-toolbar">
-        <div>
-          <strong>${activeFilePath}</strong>
-          ${this.validating.get()
-            ? html`<span class="badge" style="margin-left:0.5rem;">${t('studio.validating')}</span>`
-            : valState
-              ? valState.ok
-                ? html`<span class="badge badge-ok" style="margin-left:0.5rem;">✓ ${t('studio.render_ok')}</span>`
-                : html`<span class="badge badge-err" style="margin-left:0.5rem;">✕ ${valState.line ? t('studio.render_err_line', { line: valState.line }) : t('studio.render_err')}</span>`
-              : nothing}
-        </div>
-        <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-          ${selected
-            ? html`<cms-file-history
-                path=${activeFilePath}
-                @file-restored=${(e: CustomEvent) => {
-                  const restored = String(e.detail?.content ?? '');
-                  if (subTab === 'css') {
-                    this.templateCssPart.set(restored);
-                    this.templates.set(
-                      this.templates.get().map((item) =>
-                        item.name === selected ? { ...item, css_content: restored } : item
-                      )
-                    );
-                  } else {
-                    this.templateHtmlPart.set(restored);
-                    this.templates.set(
-                      this.templates.get().map((item) =>
-                        item.name === selected ? { ...item, content: restored } : item
-                      )
-                    );
-                  }
-                  this.feedback.set({
-                    ok: true,
-                    text: t('history.restored_ok', {
-                      path: activeFilePath,
-                      ref: e.detail?.short || '',
-                    }),
-                  });
-                  void this.validateCurrentTemplate();
-                }}
-              ></cms-file-history>`
-            : nothing}
-          <button type="button" class="btn btn-sm btn-secondary" @click=${() => this.validateCurrentTemplate()}>
-            ${t('studio.verify_template')}
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
-            ?disabled=${this.saving.get() || (valState !== null && !valState.ok)}
-            @click=${() => this.saveTemplate()}
-          >
-            ${this.saving.get() ? t('common.saving') : t('studio.save_to_draft')}
-          </button>
-          ${opts.showDeleteBlock && selected.startsWith('blocks/')
-            ? html`
-                <button
-                  type="button"
-                  class="btn btn-sm btn-danger"
-                  @click=${() => this.deleteConfirmBlock.set(selected)}
-                >
-                  ${t('studio.delete_block_btn')}
-                </button>
-              `
-            : nothing}
-        </div>
-      </div>
-
-      ${!opts.hideSubTabs
-        ? html`
-            <div class="admin-lang-tabs" style="margin-bottom:0.75rem;" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected=${subTab === 'html' ? 'true' : 'false'}
-                class="admin-lang-tab ${subTab === 'html' ? 'active' : ''}"
-                style="border:none;cursor:pointer;"
-                @click=${() => this.templateSubTab.set('html')}
-              >
-                ${t('studio.subtab_html')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected=${subTab === 'css' ? 'true' : 'false'}
-                class="admin-lang-tab ${subTab === 'css' ? 'active' : ''}"
-                style="border:none;cursor:pointer;"
-                @click=${() => this.templateSubTab.set('css')}
-              >
-                ${t('studio.subtab_scoped_css')}${hasCSS ? ' •' : ''}
-              </button>
-            </div>
-          `
-        : nothing}
-
-      ${valState && !valState.ok
-        ? html`
-            <div class="alert alert-error" role="alert" style="margin-bottom:0.75rem;">
-              <strong>${t('studio.template_error_heading')}${valState.line ? ` ${t('studio.on_line', { line: valState.line })}` : ''}${valState.phase ? ` (${valState.phase})` : ''}:</strong>
-              ${valState.issues && valState.issues.length > 1
-                ? html`
-                    <ul style="margin:0.35rem 0 0 1.2rem;padding:0;font-family:monospace;font-size:0.85rem;">
-                      ${valState.issues.map(
-                        (iss) => html`<li><strong>${t('studio.on_line', { line: iss.line })}:</strong> ${iss.message}</li>`
-                      )}
-                    </ul>
-                  `
-                : html`<div style="font-family:monospace;font-size:0.85rem;margin-top:0.25rem;">${valState.error}</div>`}
-            </div>
-          `
-        : nothing}
-
-      ${subTab === 'css'
-        ? this.renderCodeEditor(
-            'studio-template-css-textarea',
-            'css',
-            cssPart,
-            this.getTemplatePaneErrorLines('css', valState),
-            (val) => {
-              this.templateCssPart.set(val);
-              this.scheduleValidateTemplate();
-            }
-          )
-        : this.renderCodeEditor(
-            'studio-template-textarea',
-            'html-go',
-            htmlPart,
-            this.getTemplatePaneErrorLines('html', valState),
-            (val) => {
-              this.templateHtmlPart.set(val);
-              this.scheduleValidateTemplate();
-            },
-            {
-              isDragOver: this.dragOver.get(),
-              onDragOver: (e: DragEvent) => {
-                e.preventDefault();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-                this.dragOver.set(true);
-              },
-              onDragLeave: () => this.dragOver.set(false),
-              onDrop: (e: DragEvent) => {
-                e.preventDefault();
-                this.dragOver.set(false);
-                const snippet = e.dataTransfer?.getData('text/plain');
-                if (snippet) {
-                  this.insertIntoTemplate(snippet);
-                }
-              },
-            }
-          )}
-    `;
-  }
-
-  private renderTemplatePalette(lockedSchemaName?: string) {
-    const schemas = schemasSignal.get();
-    const snippets = this.getDraggableSnippets();
-    const componentSnippets = this.getDraggableComponents();
-    const blockSnippets = this.getDraggableBlocks();
-
-    return html`
-      <aside class="studio-palette">
-        <h4>${t('studio.palette_title')}</h4>
-        <p class="muted" style="font-size:0.8rem;margin:0 0 0.5rem;">${t('studio.palette_hint')}</p>
-        ${!lockedSchemaName
-          ? html`
-              <select
-                aria-label=${t('studio.palette_select_aria')}
-                style="width:100%;margin-bottom:0.75rem;font-size:0.85rem;"
-                .value=${this.paletteSchemaName.get() || (schemas[0]?.name ?? '')}
-                @change=${(e: Event) => this.paletteSchemaName.set((e.target as HTMLSelectElement).value)}
-              >
-                ${schemas.map((s) => html`<option value=${s.name}>${localized(s.label, s.labels) || s.name} (${s.name})</option>`)}
-              </select>
-            `
-          : nothing}
-
-        <div class="studio-chip-list">
-          ${snippets.map(
-            (item) => html`
-              <button
-                type="button"
-                class="studio-field-chip"
-                draggable="true"
-                title=${item.snippet}
-                @dragstart=${(e: DragEvent) => {
-                  e.dataTransfer?.setData('text/plain', item.snippet);
-                  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
-                }}
-                @click=${() => this.insertIntoTemplate(item.snippet)}
-              >
-                <span class="studio-chip-handle" aria-hidden="true">⠿</span>
-                <div class="studio-chip-body">
-                  <strong>${item.label}</strong>
-                  <small class="muted">${item.type}</small>
-                </div>
-              </button>
-            `
-          )}
-        </div>
-
-        ${componentSnippets.length > 0
-          ? html`
-              <details class="studio-file-group" style="margin-top:0.75rem;">
-                <summary class="studio-file-group-title">
-                  <span class="studio-file-group-label">
-                    <span class="studio-file-group-chevron" aria-hidden="true">▸</span>
-                    <span>${t('studio.palette_components')}</span>
-                  </span>
-                  <span class="studio-file-group-count">${componentSnippets.length}</span>
-                </summary>
-                <div class="studio-chip-list" style="margin-top:0.4rem;">
-                  ${componentSnippets.map(
-                    (item) => html`
-                      <button
-                        type="button"
-                        class="studio-field-chip"
-                        draggable="true"
-                        title=${item.snippet}
-                        @dragstart=${(e: DragEvent) => {
-                          e.dataTransfer?.setData('text/plain', item.snippet);
-                          if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
-                        }}
-                        @click=${() => this.insertIntoTemplate(item.snippet)}
-                      >
-                        <span class="studio-chip-handle" aria-hidden="true">⠿</span>
-                        <div class="studio-chip-body">
-                          <strong>${item.label}</strong>
-                          <small class="muted">${item.type}</small>
-                        </div>
-                      </button>
-                    `
-                  )}
-                </div>
-              </details>
-            `
-          : nothing}
-
-        ${blockSnippets.length > 0
-          ? html`
-              <details class="studio-file-group" style="margin-top:0.5rem;">
-                <summary class="studio-file-group-title">
-                  <span class="studio-file-group-label">
-                    <span class="studio-file-group-chevron" aria-hidden="true">▸</span>
-                    <span>${t('studio.palette_blocks')}</span>
-                  </span>
-                  <span class="studio-file-group-count">${blockSnippets.length}</span>
-                </summary>
-                <div class="studio-chip-list" style="margin-top:0.4rem;">
-                  ${blockSnippets.map(
-                    (item) => html`
-                      <button
-                        type="button"
-                        class="studio-field-chip"
-                        draggable="true"
-                        title=${item.snippet}
-                        @dragstart=${(e: DragEvent) => {
-                          e.dataTransfer?.setData('text/plain', item.snippet);
-                          if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
-                        }}
-                        @click=${() => this.insertIntoTemplate(item.snippet)}
-                      >
-                        <span class="studio-chip-handle" aria-hidden="true">⠿</span>
-                        <div class="studio-chip-body">
-                          <strong>${item.label}</strong>
-                          <small class="muted">${item.type}</small>
-                        </div>
-                      </button>
-                    `
-                  )}
-                </div>
-              </details>
-            `
-          : nothing}
-      </aside>
-    `;
-  }
-
-  private renderTemplatesTab() {
-    const list = this.getNonSchemaTemplates();
-    const selected = this.selectedTemplatePath.get();
-    const templateGroups = this.groupTemplates(list);
-    const showPalette = this.templateSubTab.get() === 'html';
-
-    return html`
-      <div class="studio-layout ${showPalette ? '' : 'studio-layout-2col'}">
-        <aside class="studio-sidebar">
-          <h4>${t('studio.templates_title')}</h4>
-          <p class="muted" style="font-size:0.8rem;margin:0 0 0.65rem;">${t('studio.sidebar_templates_hint')}</p>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
-            style="width:100%;margin-bottom:0.75rem;justify-content:center;"
-            @click=${() => {
-              this.newBlockName.set('');
-              this.showNewBlockModal.set(true);
-            }}
-          >
-            ${t('studio.new_block_btn')}
-          </button>
-          <div class="studio-file-groups">
-            ${templateGroups.map(
-              (group) => html`
-                <details
-                  class="studio-file-group"
-                  ?open=${group.items.some(({ item }) => item.name === selected)}
-                >
-                  <summary class="studio-file-group-title">
-                    <span class="studio-file-group-label">
-                      <span class="studio-file-group-chevron" aria-hidden="true">▸</span>
-                      <span>${group.title}</span>
-                    </span>
-                    <span class="studio-file-group-count">${group.items.length}</span>
-                  </summary>
-                  <div class="studio-file-list">
-                    ${group.items.map(({ item, displayName }) => {
-                      const dragSnippet = this.dragSnippetForTemplate(item.name);
-                      return html`
-                        <button
-                          type="button"
-                          class="studio-file-btn ${selected === item.name ? 'active' : ''}"
-                          title=${dragSnippet ? `templates/${item.name} — ${dragSnippet}` : `templates/${item.name}`}
-                          draggable=${dragSnippet ? 'true' : 'false'}
-                          @dragstart=${(e: DragEvent) => {
-                            if (!dragSnippet) return;
-                            e.dataTransfer?.setData('text/plain', dragSnippet);
-                            if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
-                          }}
-                          @click=${() => this.selectTemplate(item)}
-                        >
-                          ${dragSnippet ? html`<span class="studio-chip-handle" aria-hidden="true" style="margin-right:0.3rem;">⠿</span>` : nothing}${displayName}
-                        </button>
-                      `;
-                    })}
-                  </div>
-                </details>
-              `
-            )}
-          </div>
-        </aside>
-
-        <section class="studio-main-editor">
-          ${this.renderTemplateEditorWorkspace({ showDeleteBlock: true })}
-        </section>
-
-        ${showPalette ? this.renderTemplatePalette() : nothing}
-      </div>
-    `;
-  }
-
-  private renderSchemasTab() {
-    const list = this.schemaFiles.get();
-    const selected = this.selectedSchemaName.get();
-    const activeSchemaItem = list.find((s) => s.name === selected);
-    const allTemplates = this.templates.get();
-    const detailItem = activeSchemaItem?.detail_template
-      ? allTemplates.find((tm) => tm.name === activeSchemaItem.detail_template)
-      : undefined;
-    const overviewItem = activeSchemaItem?.overview_template
-      ? allTemplates.find((tm) => tm.name === activeSchemaItem.overview_template)
-      : undefined;
-
-    let activeSub = this.schemaSubTab.get();
-    if ((activeSub === 'detail' || activeSub === 'detail-css') && !detailItem) activeSub = 'schema';
-    if ((activeSub === 'overview' || activeSub === 'overview-css') && !overviewItem) activeSub = 'schema';
-
-    const showingTemplate = activeSub !== 'schema';
-    const showPalette = activeSub === 'detail' || activeSub === 'overview';
-    const fb = this.feedback.get();
-    const hasTemplateCSS = (item?: AdminFileItem): boolean => {
-      if (!item) return false;
-      const raw = this.selectedTemplatePath.get() === item.name ? this.templateCssPart.get() : (item.css_content ?? '');
-      return raw.trim().length > 0;
-    };
-    const openSchemaTemplate = (
-      item: AdminFileItem,
-      sub: 'detail' | 'detail-css' | 'overview' | 'overview-css',
-      pane: 'html' | 'css'
-    ) => {
-      this.schemaSubTab.set(sub);
-      if (this.selectedTemplatePath.get() !== item.name) {
-        this.selectTemplate(item, selected);
-      }
-      this.templateSubTab.set(pane);
-    };
-
-    return html`
-      <div class="studio-layout ${showPalette ? '' : 'studio-layout-2col'}">
-        <aside class="studio-sidebar">
-          <h4>${t('studio.schemas_title')}</h4>
-          <div class="studio-file-list">
-            ${list.map(
-              (item) => html`
-                <button
-                  type="button"
-                  class="studio-file-btn ${selected === item.name ? 'active' : ''}"
-                  @click=${() => this.selectSchema(item)}
-                >
-                  ${localized(item.label, item.labels) || item.name} <small class="muted">(${item.name}.yaml)</small>
-                </button>
-              `
-            )}
-          </div>
-
-          <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);">
-            <label for="studio-new-schema" style="font-size:0.8rem;font-weight:600;display:block;margin-bottom:0.3rem;">${t('studio.new_schema')}</label>
-            <div style="display:flex;gap:0.35rem;">
-              <input
-                id="studio-new-schema"
-                type="text"
-                placeholder=${t('studio.new_schema_placeholder')}
-                style="flex:1;min-width:0;font-size:0.85rem;padding:0.35rem 0.5rem;"
-                .value=${this.newSchemaName.get()}
-                @input=${(e: Event) => this.newSchemaName.set((e.target as HTMLInputElement).value)}
-              />
-              <button type="button" class="btn btn-sm btn-secondary" aria-label=${t('studio.new_schema')} @click=${() => this.createNewSchema()}>+</button>
-            </div>
-          </div>
-        </aside>
-
-        <section class="studio-main-editor">
-          ${selected
-            ? html`
-                <div class="admin-lang-tabs" style="margin-bottom:0.75rem;" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected=${activeSub === 'schema' ? 'true' : 'false'}
-                    class="admin-lang-tab ${activeSub === 'schema' ? 'active' : ''}"
-                    style="border:none;cursor:pointer;"
-                    @click=${() => {
-                      this.schemaSubTab.set('schema');
-                      this.feedback.set(null);
-                    }}
-                  >
-                    ${t('studio.tab_schema_yaml')}
-                  </button>
-                  ${detailItem
-                    ? html`
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected=${activeSub === 'detail' ? 'true' : 'false'}
-                          class="admin-lang-tab ${activeSub === 'detail' ? 'active' : ''}"
-                          style="border:none;cursor:pointer;"
-                          @click=${() => openSchemaTemplate(detailItem, 'detail', 'html')}
-                        >
-                          ${t('studio.tab_detail_template')}
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected=${activeSub === 'detail-css' ? 'true' : 'false'}
-                          class="admin-lang-tab ${activeSub === 'detail-css' ? 'active' : ''}"
-                          style="border:none;cursor:pointer;"
-                          @click=${() => openSchemaTemplate(detailItem, 'detail-css', 'css')}
-                        >
-                          ${t('studio.subtab_scoped_css')}${hasTemplateCSS(detailItem) ? ' •' : ''}
-                        </button>
-                      `
-                    : nothing}
-                  ${overviewItem
-                    ? html`
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected=${activeSub === 'overview' ? 'true' : 'false'}
-                          class="admin-lang-tab ${activeSub === 'overview' ? 'active' : ''}"
-                          style="border:none;cursor:pointer;"
-                          @click=${() => openSchemaTemplate(overviewItem, 'overview', 'html')}
-                        >
-                          ${t('studio.tab_overview_template')}
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected=${activeSub === 'overview-css' ? 'true' : 'false'}
-                          class="admin-lang-tab ${activeSub === 'overview-css' ? 'active' : ''}"
-                          style="border:none;cursor:pointer;"
-                          @click=${() => openSchemaTemplate(overviewItem, 'overview-css', 'css')}
-                        >
-                          ${t('studio.tab_overview_css')}${hasTemplateCSS(overviewItem) ? ' •' : ''}
-                        </button>
-                      `
-                    : nothing}
-                </div>
-              `
-            : nothing}
-
-          ${showingTemplate
-            ? this.renderTemplateEditorWorkspace({ showDeleteBlock: false, hideSubTabs: true })
-            : html`
-                <div class="studio-toolbar">
-                  <strong>site/schemas/${selected}.yaml</strong>
-                  <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-                    ${selected
-                      ? html`<cms-file-history
-                          path=${`site/schemas/${selected}.yaml`}
-                          @file-restored=${async (e: CustomEvent) => {
-                            const restored = String(e.detail?.content ?? '');
-                            this.schemaContent.set(restored);
-                            this.schemaFiles.set(
-                              this.schemaFiles.get().map((s) => (s.name === selected ? { ...s, content: restored } : s))
-                            );
-                            await refreshSchemas();
-                            this.feedback.set({
-                              ok: true,
-                              text: t('history.restored_ok', { path: `site/schemas/${selected}.yaml`, ref: e.detail?.short || '' }),
-                            });
-                          }}
-                        ></cms-file-history>`
-                      : nothing}
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-primary"
-                      ?disabled=${this.saving.get() || !selected}
-                      @click=${() => this.saveSchema()}
-                    >
-                      ${this.saving.get() ? t('common.saving') : t('studio.validate_and_save')}
-                    </button>
-                  </div>
-                </div>
-
-                ${this.renderCodeEditor(
-                  'studio-schema-textarea',
-                  'yaml',
-                  this.schemaContent.get(),
-                  fb && !fb.ok ? fb.line : undefined,
-                  (val) => this.schemaContent.set(val)
-                )}
-              `}
-        </section>
-
-        ${showPalette ? this.renderTemplatePalette(selected) : nothing}
-      </div>
-    `;
-  }
-
-  private renderCSSTab() {
-    const list = this.cssFiles.get();
-    const selected = this.selectedCSSPath.get();
-    const currentFile = list.find((f) => f.path === selected);
-    const isReadOnly = Boolean(currentFile?.read_only);
-    const fb = this.feedback.get();
-
-    return html`
-      <div class="studio-layout studio-layout-2col">
-        <aside class="studio-sidebar">
-          <h4>${t('studio.css_files')}</h4>
-          <p class="muted" style="font-size:0.8rem;margin:0 0 0.5rem;">
-            ${t('studio.css_hint')}
-          </p>
-          <div class="studio-file-list">
-            ${list.map(
-              (item) => html`
-                <button
-                  type="button"
-                  class="studio-file-btn ${selected === item.path ? 'active' : ''}"
-                  @click=${() => {
-                    this.selectedCSSPath.set(item.path);
-                    this.cssContent.set(item.content);
-                    this.feedback.set(null);
-                  }}
-                >
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.35rem;">
-                    <strong>${item.name}</strong>
-                    ${item.read_only
-                      ? html`<span class="badge" style="font-size:0.65rem;padding:0.1rem 0.4rem;">${t('studio.read_only')}</span>`
-                      : nothing}
-                  </div>
-                  <small class="muted" style="display:block;font-size:0.75rem;">${item.path}</small>
-                </button>
-              `
-            )}
-          </div>
-        </aside>
-
-        <section class="studio-main-editor">
-          <div class="studio-toolbar">
-            <div style="display:flex;align-items:center;gap:0.5rem;">
-              <strong>${selected}</strong>
-              ${isReadOnly
-                ? html`<span class="badge">${t('studio.read_only')}</span>`
-                : nothing}
-            </div>
-            <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-              ${selected
-                ? html`<cms-file-history
-                    path=${selected}
-                    ?readonly=${isReadOnly}
-                    @file-restored=${(e: CustomEvent) => {
-                      const restored = String(e.detail?.content ?? '');
-                      this.cssContent.set(restored);
-                      this.cssFiles.set(
-                        this.cssFiles.get().map((f) => (f.path === selected ? { ...f, content: restored } : f))
-                      );
-                      this.feedback.set({
-                        ok: true,
-                        text: t('history.restored_ok', { path: selected, ref: e.detail?.short || '' }),
-                      });
-                    }}
-                  ></cms-file-history>`
-                : nothing}
-              ${!isReadOnly
-                ? html`
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-primary"
-                      ?disabled=${this.saving.get() || !selected}
-                      @click=${() => this.saveCSS()}
-                    >
-                      ${this.saving.get() ? t('common.saving') : t('studio.save_to_draft')}
-                    </button>
-                  `
-                : nothing}
-            </div>
-          </div>
-
-          ${isReadOnly
-            ? html`
-                <div class="alert" role="status" style="margin-bottom:0.75rem;background:var(--surface);border:1px solid var(--border);color:var(--muted);font-size:0.85rem;">
-                  ${t('studio.css_theme_readonly_notice')}
-                </div>
-              `
-            : nothing}
-
-          ${this.renderCodeEditor(
-            'studio-css-textarea',
-            'css',
-            this.cssContent.get(),
-            fb && !fb.ok ? fb.line : undefined,
-            (val) => this.cssContent.set(val),
-            undefined,
-            isReadOnly
-          )}
-        </section>
-      </div>
-    `;
-  }
-
   render() {
     const tab = this.section || this.activeTab.get();
     const fb = this.feedback.get();
@@ -2312,12 +1105,12 @@ fields:
         ${this.loading.get()
           ? html`<p class="muted">Laden...</p>`
           : tab === 'templates'
-            ? this.renderTemplatesTab()
+            ? renderTemplatesTab(this)
             : tab === 'components'
-              ? this.renderComponentsTab()
+              ? renderComponentsTab(this)
               : tab === 'schemas'
-                ? this.renderSchemasTab()
-                : this.renderCSSTab()}
+                ? renderSchemasTab(this)
+                : renderCSSTab(this)}
 
         <cms-dialog
           .open=${this.showNewBlockModal.get()}

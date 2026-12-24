@@ -53,9 +53,18 @@ func sanitizeHistoryRepoPath(raw string) (cleanPath string, section string, ok b
 			return "site/templates/" + rel, "templates", true
 		}
 		return "", "", false
-	case strings.HasPrefix(clean, "site/components/"), strings.HasPrefix(clean, "site/widgets/"):
+	case strings.HasPrefix(clean, "site/widgets/"):
 		ext := strings.ToLower(path.Ext(clean))
-		if ext == ".html" || ext == ".ts" {
+		if ext == ".ts" || ext == ".html" || ext == ".css" || ext == ".yaml" || ext == ".yml" {
+			return clean, "widgets", true
+		}
+		return "", "", false
+	case strings.HasPrefix(clean, "site/components/"):
+		ext := strings.ToLower(path.Ext(clean))
+		if ext == ".ts" {
+			return clean, "widgets", true
+		}
+		if ext == ".html" {
 			return clean, "templates", true
 		}
 		if ext == ".css" {
@@ -362,7 +371,7 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 		}
 		tmplRel := strings.TrimPrefix(strings.TrimPrefix(cleanPath, "site/templates/"), "templates/")
 		tmplRel = strings.TrimPrefix(tmplRel, "site/")
-		site, _, _ := s.loadDraftSite(r.Context())
+		site, _ := s.loadDraftSiteOnly(r.Context())
 		if valRes := s.getRenderer().ValidateTemplate(tmplDir, tmplRel, string(oldFC.Content), site); !valRes.OK {
 			writeJSON(w, http.StatusBadRequest, valRes)
 			return

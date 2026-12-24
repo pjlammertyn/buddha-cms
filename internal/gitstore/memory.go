@@ -115,7 +115,7 @@ func (m *MemoryProvider) GetFile(_ context.Context, branch, path string) (*FileC
 	return &FileContent{
 		Path:    clean,
 		Content: append([]byte(nil), raw...),
-		SHA:     "mem",
+		SHA:     ContentSHA(raw),
 	}, nil
 }
 
@@ -147,6 +147,16 @@ func (m *MemoryProvider) SaveFile(ctx context.Context, branch, path string, cont
 		return err
 	}
 	clean := strings.TrimLeft(filepath.ToSlash(path), "/")
+	cur, exists := b[clean]
+	if expected, hasExpected := ExpectedSHAFromContext(ctx); hasExpected {
+		if !exists || ContentSHA(cur) != expected {
+			return ErrConflict
+		}
+	} else if CreateOnlyFromContext(ctx) {
+		if exists {
+			return ErrConflict
+		}
+	}
 	b[clean] = append([]byte(nil), content...)
 	m.recordHistoryLocked(ctx, branch, clean, content, message)
 	return nil

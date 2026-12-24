@@ -183,9 +183,9 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 	}
 	lang := settings.DefaultLanguage
 	if lang == "" {
-		lang = "nl"
+		lang = "en"
 	}
-	labels := labelsForLang(lang)
+	labels := r.labelsForLang(settings, lang)
 	schemas := r.registeredSchemas()
 	if site != nil && len(site.Schemas) > 0 {
 		schemas = site.Schemas
@@ -296,7 +296,7 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 
 	if strings.HasPrefix(relPath, "search/") {
 		scope := strings.TrimSuffix(filepath.Base(relPath), ".html")
-		actionURL := SearchRoute(lang)
+		actionURL := r.searchRoute(settings, lang)
 		heading := labels.Search
 		placeholder := labels.SearchPlaceholder
 		badge := scope
@@ -327,7 +327,7 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 			ActionURL:   actionURL,
 			Badge:       badge,
 			Labels:      labels,
-			SearchTabs:  r.buildSearchTabs(lang, scope),
+			SearchTabs:  r.buildSearchTabs(settings, lang, scope),
 		}
 	}
 
@@ -400,9 +400,9 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 			"FacetLabel":         labels.Filter,
 			"PageSize":           "5",
 			"Badge":              "",
-			"ActionURL":          SearchRoute(lang),
+			"ActionURL":          r.searchRoute(settings, lang),
 			"SearchTabs": []NavLink{
-				{Label: labels.AllResults, URL: SearchRoute(lang), Active: true},
+				{Label: labels.AllResults, URL: r.searchRoute(settings, lang), Active: true},
 			},
 			"placeholder":   "Filter items...",
 			"facet_label":   "Filter",
