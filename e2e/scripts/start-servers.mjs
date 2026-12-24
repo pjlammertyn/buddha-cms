@@ -149,6 +149,16 @@ process.on('exit', () => {
 });
 
 try {
+  for (const rel of ['.vite/manifest.json', '.vite/importmap.json']) {
+    const reqPath = path.join(frontendDist, rel);
+    try {
+      await fs.access(reqPath);
+    } catch {
+      throw new Error(
+        `Missing required frontend metadata file ${reqPath}. Run "cd frontend && npm run build" first (and in CI ensure actions/upload-artifact uses include-hidden-files: true).`,
+      );
+    }
+  }
   await fs.cp(path.join(repoRoot, 'starters', 'company'), siteDir, { recursive: true });
   await fs.mkdir(binDir, { recursive: true });
 

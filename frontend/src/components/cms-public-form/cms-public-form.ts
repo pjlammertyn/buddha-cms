@@ -751,6 +751,7 @@ export class CmsPublicForm extends SignalWatcher(LitElement) {
           class="form-stack"
           method="post"
           action="/api/forms/${encodeURIComponent(def.id)}"
+          novalidate
           aria-labelledby=${titleText ? titleId : nothing}
           @submit=${(e: Event) => this.onSubmit(e)}
         >

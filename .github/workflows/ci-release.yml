@@ -66,6 +66,7 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
+          include-hidden-files: true
           retention-days: 1
 
   e2e:
@@ -90,6 +91,9 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
+
+      - name: Verify downloaded frontend bundle
+        run: node frontend/scripts/verify-bundle.mjs
 
       - name: Cache Playwright browsers
         id: playwright-cache

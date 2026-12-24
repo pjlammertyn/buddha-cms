@@ -8,12 +8,16 @@ test.describe('cms studio templates', () => {
     await page.goto('/admin/templates/', { waitUntil: 'networkidle' });
     await expect(page.locator('cms-studio-editor')).toBeVisible();
 
-    // Select page.html in sidebar
-    const pageHtmlBtn = page.locator('cms-studio-editor button, cms-studio-editor .studio-file-item', {
-      hasText: 'page.html',
-    }).first();
-    await expect(pageHtmlBtn).toBeVisible();
-    await pageHtmlBtn.click();
+    // Select layout.html (a non-schema template shown on /admin/templates/)
+    const layoutGroup = page
+      .locator('cms-studio-editor details.studio-file-group', { hasText: 'layout.html' })
+      .first();
+    if ((await layoutGroup.getAttribute('open')) === null) {
+      await layoutGroup.locator('> summary').click();
+    }
+    const layoutBtn = layoutGroup.locator('button.studio-file-btn', { hasText: 'layout.html' }).first();
+    await expect(layoutBtn).toBeVisible();
+    await layoutBtn.click();
 
     const textarea = page.locator('cms-studio-editor textarea').first();
     await expect(textarea).toBeVisible();
@@ -22,18 +26,18 @@ test.describe('cms studio templates', () => {
 
     // Trigger template syntax validation error via API directly (or UI save)
     const badRes = await page.request.post('/api/admin/templates/validate', {
-      data: { name: 'page.html', content: '{{if .Broken}}' },
+      data: { path: 'layout.html', content: '{{if .Broken}}' },
     });
     expect(badRes.ok()).toBe(true);
     const badData = await badRes.json();
-    expect(badData.valid).toBe(false);
+    expect(badData.ok).toBe(false);
 
     const goodRes = await page.request.post('/api/admin/templates/validate', {
-      data: { name: 'page.html', content: original },
+      data: { path: 'layout.html', content: original },
     });
     expect(goodRes.ok()).toBe(true);
     const goodData = await goodRes.json();
-    expect(goodData.valid).toBe(true);
+    expect(goodData.ok).toBe(true);
 
     expect(pageErrors).toEqual([]);
   });

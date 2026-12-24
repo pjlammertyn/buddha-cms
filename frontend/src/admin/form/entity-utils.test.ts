@@ -35,6 +35,34 @@ describe('entity-utils', () => {
     expect(deriveTargetSlug('settings', 'site', 'en')).toBe('site');
     expect(deriveTargetSlug('page', 'about', 'en')).toBe('about-en');
     expect(deriveTargetSlug('page', 'about-en', 'en')).toBe('about-en');
+    expect(
+      deriveTargetSlug('page', 'about', 'en', {
+        isNewEntity: false,
+        loadedTargetSlug: 'about',
+        lastLoadedLang: 'en',
+      }),
+    ).toBe('about');
+    expect(
+      deriveTargetSlug('page', 'about', 'fr', {
+        isNewEntity: false,
+        loadedTargetSlug: 'about',
+        lastLoadedLang: 'en',
+      }),
+    ).toBe('about-fr');
+    expect(
+      deriveTargetSlug('page', 'about-us', 'en', {
+        isNewEntity: false,
+        loadedTargetSlug: 'about',
+        lastLoadedLang: 'en',
+      }),
+    ).toBe('about-us-en');
+    expect(
+      deriveTargetSlug('page', 'about', 'en', {
+        isNewEntity: true,
+        loadedTargetSlug: 'about',
+        lastLoadedLang: 'en',
+      }),
+    ).toBe('about-en');
   });
 
   it('builds CAS headers and payloads for edit, create, slug-change, and forceOverwrite', () => {

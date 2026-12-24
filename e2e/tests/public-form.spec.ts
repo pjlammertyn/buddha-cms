@@ -6,7 +6,7 @@ test.describe('public form & draft visual edit', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/contact/', { waitUntil: 'networkidle' });
-    const form = page.locator('cms-public-form form');
+    const form = page.locator('cms-public-form form.form-stack');
     await expect(form).toBeVisible();
 
     // Empty submit triggers validation errors
@@ -21,7 +21,7 @@ test.describe('public form & draft visual edit', () => {
     const altchaCheckbox = form.locator('altcha-widget input[type="checkbox"]');
     await expect(altchaCheckbox).toBeVisible({ timeout: 10_000 });
     await altchaCheckbox.click();
-    await expect(form.locator('altcha-widget .altcha[data-state="verified"]')).toBeVisible({
+    await expect(form.locator('altcha-widget [data-state="verified"]')).toBeVisible({
       timeout: 20_000,
     });
 

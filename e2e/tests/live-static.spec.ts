@@ -56,9 +56,13 @@ test.describe('live static site invariants', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto(`${LIVE_URL}/about/`, { waitUntil: 'networkidle' });
-    const summary = page.locator('details summary, .accordion-trigger').first();
-    await expect(summary).toBeVisible();
-    await summary.click();
+    const trigger = page.locator('cms-accordion .cms-accordion-trigger').first();
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await trigger.click();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await trigger.click();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
     expect(pageErrors).toEqual([]);
   });
 });

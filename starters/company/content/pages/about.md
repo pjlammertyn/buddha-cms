@@ -14,6 +14,6 @@ Solstice Studio partners with public institutions, healthcare providers, and sec
 - **Plain-file handoff:** Your team owns the schemas, templates, and content repository with zero lock-in.
 
 :::component:accordion
-title: "Frequently Asked Questions"
-items: "Do we need custom Go code to add a page type?|No. Drop a new YAML file into schemas/ (or use CMS Studio) to create a content type, overview page, and search index.||Can editors preview changes before publishing?|Yes. Editors work in the internal Draft preview with visual hover-to-edit controls, then approve Draft -> Live when ready."
+heading: "Frequently Asked Questions"
+items: "Do we need custom Go code to add a page type?::No. Drop a new YAML file into schemas/ (or use CMS Studio) to create a content type, overview page, and search index.||Can editors preview changes before publishing?::Yes. Editors work in the internal Draft preview with visual hover-to-edit controls, then approve Draft -> Live when ready."
 :::

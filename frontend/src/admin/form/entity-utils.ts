@@ -68,8 +68,24 @@ export function deriveBaseSlug(slugInput: string, titleValue: unknown): string {
     .replace(/^-|-$/g, '');
 }
 
-export function deriveTargetSlug(typeName: string, baseSlug: string, lang: string): string {
-  return typeName === 'settings' || baseSlug.endsWith(`-${lang}`) ? baseSlug : `${baseSlug}-${lang}`;
+export function deriveTargetSlug(
+  typeName: string,
+  baseSlug: string,
+  lang: string,
+  existing?: { isNewEntity?: boolean; loadedTargetSlug?: string; lastLoadedLang?: string },
+): string {
+  if (typeName === 'settings' || baseSlug.endsWith(`-${lang}`)) {
+    return baseSlug;
+  }
+  if (
+    existing &&
+    !existing.isNewEntity &&
+    existing.loadedTargetSlug === baseSlug &&
+    (!existing.lastLoadedLang || existing.lastLoadedLang.toLowerCase() === lang.toLowerCase())
+  ) {
+    return baseSlug;
+  }
+  return `${baseSlug}-${lang}`;
 }
 
 export function buildEntitySubmitRequest(opts: {

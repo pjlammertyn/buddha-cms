@@ -681,6 +681,7 @@ export class CmsForm extends SignalWatcher(LitElement) {
     const targetSlug = typeName === 'settings' ? baseSlug : `${baseSlug}-${lang}`;
     const res = await fetch(`/api/cms/entities/${typeName}/${targetSlug}`);
     if (res.status === 404 && typeName !== 'settings') {
+      void res.body?.cancel();
       // Fallback to unsuffixed slug only if its lang matches or is unset; otherwise start a fresh translation
       const fallbackRes = await fetch(`/api/cms/entities/${typeName}/${baseSlug}`);
       if (fallbackRes.ok) {
@@ -709,6 +710,8 @@ export class CmsForm extends SignalWatcher(LitElement) {
           this.bodyValue.set(fbData.body ?? '');
           return;
         }
+      } else {
+        void fallbackRes.body?.cancel();
       }
       const suggestedValues: Record<string, unknown> = { lang };
       const hasUrlField = (this.currentSchema()?.fields ?? []).some((f) => f.name === 'url');
@@ -743,6 +746,7 @@ export class CmsForm extends SignalWatcher(LitElement) {
       return;
     }
     if (!res.ok) {
+      void res.body?.cancel();
       this.feedback.set({ ok: false, text: 'Failed to load entity.' });
       return;
     }
@@ -955,7 +959,11 @@ export class CmsForm extends SignalWatcher(LitElement) {
 
     const typeName = this.selectedType.get();
     const lang = String(this.formValues.get()['lang'] || this.selectedLang.get() || defaultLanguageSignal.get());
-    const targetSlug = deriveTargetSlug(typeName, baseSlug, lang);
+    const targetSlug = deriveTargetSlug(typeName, baseSlug, lang, {
+      isNewEntity: this.isNewEntity.get(),
+      loadedTargetSlug: this.loadedTargetSlug.get(),
+      lastLoadedLang: this.lastLoadedLang,
+    });
     const frontmatter =
       typeName === 'settings' ? this.formValues.get() : { ...this.formValues.get(), lang };
 
@@ -1045,7 +1053,11 @@ export class CmsForm extends SignalWatcher(LitElement) {
     const lang = String(values['lang'] || this.selectedLang.get() || defaultLanguageSignal.get())
       .trim()
       .toLowerCase();
-    const targetSlug = baseSlug.endsWith(`-${lang}`) ? baseSlug : `${baseSlug}-${lang}`;
+    const targetSlug = deriveTargetSlug(typeName, baseSlug, lang, {
+      isNewEntity: this.isNewEntity.get(),
+      loadedTargetSlug: this.loadedTargetSlug.get(),
+      lastLoadedLang: this.lastLoadedLang,
+    });
     const frontmatter = { ...values, lang };
 
     this.previewOpen.set(true);
@@ -1312,7 +1324,7 @@ export class CmsForm extends SignalWatcher(LitElement) {
               ? html`<cms-file-history
                   path=${schema.singleton || schema.folder === 'content'
                     ? schema.file || `site/content/${schema.name}.yaml`
-                    : `${schema.folder.replace(/\/+$/, '')}/${this.slugInput.get().trim()}${this.selectedLang.get() ? `-${this.selectedLang.get()}` : ''}.md`}
+                    : `${schema.folder.replace(/\/+$/, '')}/${this.loadedTargetSlug.get() || `${this.slugInput.get().trim()}${this.selectedLang.get() ? `-${this.selectedLang.get()}` : ''}`}.md`}
                   ?readonly=${!canWrite}
                   @file-restored=${(e: CustomEvent) => {
                     this.feedback.set({

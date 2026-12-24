@@ -29,7 +29,7 @@ test.describe('cms admin authoring & review', () => {
 
     const undoBtn = review.locator('button[aria-label*="about"]').first();
     await undoBtn.click();
-    const dialog = review.locator('cms-dialog');
+    const dialog = review.locator('cms-dialog dialog[open]');
     await expect(dialog).toBeVisible();
     await dialog.locator('button.btn-danger').click();
     await expect(review.locator('.alert-success')).toBeVisible();

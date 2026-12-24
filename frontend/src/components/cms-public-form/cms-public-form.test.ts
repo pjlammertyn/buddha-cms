@@ -52,6 +52,7 @@ describe('cms-public-form', () => {
   it('validates required inputs and checkbox groups before submitting', async () => {
     const el = await mountForm(baseDef, true);
     const form = el.querySelector('form') as HTMLFormElement;
+    expect(form.hasAttribute('novalidate')).toBe(true);
     form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     await el.updateComplete;
 
