@@ -354,6 +354,13 @@ The default roles configured in [`content/permissions.yaml`](content/permissions
 
 > **Tip:** Users can hold multiple roles at once (for example, `cms.editor` + `cms.reviewer`, or `cms.mcp` + `cms.editor` for an AI authoring account). To inspect the exact claims and roles in your current OIDC session, visit `/api/auth/me` while signed in.
 
+### Real-Time Presence & Conflict Prevention (No CRDTs)
+
+`cmd/cms` coordinates concurrent editors across **Content Entities**, **Entity Lists**, **Studio** (templates, schemas, components, CSS), and **Form Builder** using an in-memory collaboration hub over Server-Sent Events (`GET /api/admin/events`, `POST /api/admin/presence`, `POST /api/admin/presence/takeover`):
+
+- **Live Presence & Advisory Soft Locks:** Shows who else is viewing/editing each resource (including row pills on entity lists and sidebar counts in Studio/Forms), warns when another editor holds the advisory 45s lease, and offers **Take over** (RBAC-checked, notifies the previous holder immediately) or **Edit anyway**.
+- **Extended `expected_sha` CAS & 3-Way Smart Merge:** Atomic optimistic concurrency (`expected_sha` / `If-Match`, returning `409 Conflict` on stale writes) applies to **Entities**, **Studio** files, **Forms**, and **MCP**. Clean editors auto-reload silently on remote saves; dirty editors see the conflict banner immediately, with **Smart merge** in `<cms-form>` to auto-merge non-overlapping frontmatter/body changes.
+
 ### Scheduled Publishing (`Draft -> Live`)
 
 Reviewers with the `publish` permission can schedule, reschedule, or cancel a future `draft -> live` PR merge directly from the `<cms-review>` panel on `/admin/`:

@@ -348,6 +348,57 @@
       "type": "shell",
       "command": "varlock run -- go run ./cmd/lighthouse -resume",
       "problemMatcher": []
+    },
+    {
+      "label": "Playwright: Run E2E Tests",
+      "type": "shell",
+      "command": "npm test",
+      "options": {
+        "cwd": "${workspaceFolder}/e2e"
+      },
+      "dependsOn": ["Build Frontend (Vite)"],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Playwright: Run E2E Tests (Headed)",
+      "type": "shell",
+      "command": "npm run test:headed",
+      "options": {
+        "cwd": "${workspaceFolder}/e2e"
+      },
+      "dependsOn": ["Build Frontend (Vite)"],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Playwright: Run E2E Tests (Custom Args)",
+      "type": "shell",
+      "command": "npx playwright test ${input:playwrightArgs}",
+      "options": {
+        "cwd": "${workspaceFolder}/e2e"
+      },
+      "dependsOn": ["Build Frontend (Vite)"],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Playwright: Show Report",
+      "type": "shell",
+      "command": "npm run report",
+      "options": {
+        "cwd": "${workspaceFolder}/e2e"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Playwright: Install Chromium",
+      "type": "shell",
+      "command": "npx playwright install chromium",
+      "options": {
+        "cwd": "${workspaceFolder}/e2e"
+      },
+      "problemMatcher": []
     }
   ],
   "inputs": [
@@ -369,6 +420,12 @@
       "type": "promptString",
       "description": "Output directory for Lighthouse reports",
       "default": "./lighthouse-report-old"
+    },
+    {
+      "id": "playwrightArgs",
+      "type": "promptString",
+      "description": "Playwright test file or flags (e.g. tests/admin-studio.spec.ts or -g \"login\")",
+      "default": "tests/live-static.spec.ts"
     }
   ]
 }
