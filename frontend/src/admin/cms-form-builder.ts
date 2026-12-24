@@ -2,6 +2,17 @@ import { LitElement, html, nothing } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { signal, SignalWatcher } from '@lit-labs/signals';
 import { t } from '../stores/admin-i18n';
+import './cms-presence-bar';
+import {
+  announcePresence,
+  ensurePresenceConnected,
+  getOtherPresence,
+  leavePresence,
+  requestLockTakeover,
+  subscribeLockTaken,
+  subscribeResourceUpdates,
+} from '../stores/presence-store';
+import type { ConflictState } from './form/entity-utils';
 import type { PublicFormDef, PublicFormField, PublicFormOption } from '../components/cms-public-form/cms-public-form';
 
 interface FormSummaryItem {
@@ -108,6 +119,15 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
   private loadingForms = signal<boolean>(false);
   private saving = signal<boolean>(false);
   private builderStatus = signal<{ ok: boolean; text: string } | null>(null);
+  private formSHAs = signal<Record<string, string>>({});
+  private loadedSHA = signal<string>('');
+  private loadedSnapshot = '';
+  private conflictState = signal<ConflictState | null>(null);
+  private lockDismissed = signal<boolean>(false);
+  private takenOverBy = signal<string>('');
+  private remoteDeleted = signal<boolean>(false);
+  private presenceUnsubs: Array<() => void> = [];
+  private lastAnnouncedKey = '';
   private copiedSnippet = signal<boolean>(false);
   private deleteFormOpen = signal<boolean>(false);
 
@@ -132,6 +152,43 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
 
   connectedCallback() {
     super.connectedCallback();
+    ensurePresenceConnected();
+    this.presenceUnsubs.push(
+      subscribeResourceUpdates((evt) => {
+        if (!evt.resource.startsWith('form:')) return;
+        const formId = evt.resource.slice('form:'.length);
+        if (!this.isNew.get() && formId === this.selectedId.get()) {
+          if (evt.deleted) {
+            this.remoteDeleted.set(true);
+            this.conflictState.set({
+              message: t('form.remote_deleted', undefined, 'This item was deleted by another editor.'),
+              lastAuthor: evt.author,
+            });
+            return;
+          }
+          if (evt.sha && evt.sha === this.loadedSHA.get()) {
+            return;
+          }
+          if (!this.isFormDirty()) {
+            void this.reloadSingleForm(formId, evt.author);
+          } else {
+            this.conflictState.set({
+              message: t('form.conflict_body', undefined, 'This item was modified by another editor since you opened it.'),
+              currentSha: evt.sha || this.conflictState.get()?.currentSha,
+              lastAuthor: evt.author || this.conflictState.get()?.lastAuthor,
+            });
+          }
+        } else {
+          void this.loadForms(true);
+        }
+      }),
+      subscribeLockTaken((evt) => {
+        if (evt.resource === this.currentResourceKey()) {
+          this.takenOverBy.set(evt.by_name || evt.by_email || 'Another editor');
+          this.lockDismissed.set(false);
+        }
+      }),
+    );
     const params = new URLSearchParams(window.location.search);
     const qId = (params.get('id') || '').trim();
     if (qId) {
@@ -141,47 +198,132 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
     void this.loadForms();
   }
 
-  private async loadForms() {
-    this.loadingForms.set(true);
+  disconnectedCallback() {
+    for (const unsub of this.presenceUnsubs) {
+      unsub();
+    }
+    this.presenceUnsubs = [];
+    leavePresence();
+    super.disconnectedCallback();
+  }
+
+  private currentResourceKey(): string {
+    if (this.isNew.get()) return '';
+    const id = this.selectedId.get().trim();
+    return id ? `form:${id}` : '';
+  }
+
+  private isFormDirty(): boolean {
+    if (this.isNew.get() || !this.loadedSnapshot) return false;
+    return JSON.stringify(this.draft.get()) !== this.loadedSnapshot;
+  }
+
+  private syncPresence(modeOverride?: 'viewing' | 'editing') {
+    const resKey = this.currentResourceKey();
+    if (!resKey) {
+      if (this.lastAnnouncedKey) {
+        leavePresence();
+        this.lastAnnouncedKey = '';
+      }
+      return;
+    }
+    const dirty = this.isFormDirty();
+    const mode: 'viewing' | 'editing' = dirty || modeOverride === 'editing' ? 'editing' : 'viewing';
+    const dedupe = `${resKey}|${mode}|${dirty}`;
+    if (dedupe === this.lastAnnouncedKey) return;
+    this.lastAnnouncedKey = dedupe;
+    void announcePresence({ resource: resKey, mode, dirty });
+  }
+
+  private async reloadSingleForm(id: string, author?: string) {
     try {
-      const res = await fetch('/api/admin/forms');
+      const res = await fetch(`/api/admin/forms/${encodeURIComponent(id)}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const form = data.form as PublicFormDef;
+      if (!form) return;
+      const sha = typeof data.sha === 'string' ? data.sha : '';
+      this.formSHAs.set({ ...this.formSHAs.get(), [id]: sha });
+      this.selectExistingForm(form, sha);
+      if (author) {
+        this.builderStatus.set({
+          ok: true,
+          text: t(
+            'form.remote_updated_reloaded',
+            { author },
+            `Updated by ${author} — reloaded latest version.`,
+          ),
+        });
+      }
+      void this.loadForms(true);
+    } catch {
+      // ignore reload errors
+    }
+  }
+
+  private async loadForms(silent = false) {
+    if (!silent) {
+      this.loadingForms.set(true);
+    }
+    try {
+      const res = await fetch('/api/admin/forms', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) {
-        this.builderStatus.set({ ok: false, text: data.error || t('forms.load_error') });
+        if (!silent) {
+          this.builderStatus.set({ ok: false, text: data.error || t('forms.load_error') });
+        }
         return;
       }
       const list = (data.forms as PublicFormDef[]) || [];
+      const shas = (data.shas as Record<string, string>) || {};
       this.forms.set(list);
+      this.formSHAs.set(shas);
       this.liveConfigured.set(Boolean(data.live_configured));
       this.draftConfigured.set(Boolean(data.draft_configured));
       this.liveApiHost.set(data.live_api_host || '');
       this.draftApiHost.set(data.draft_api_host || '');
 
+      if (silent) return;
+
       if (this.selectedId.get()) {
         const match = list.find((f) => f.id === this.selectedId.get());
         if (match) {
           this.requestedFormId = '';
-          this.selectExistingForm(match);
+          this.selectExistingForm(match, shas[match.id] || '');
         } else if (this.requestedFormId) {
           const clean = slugifyId(this.requestedFormId);
           this.requestedFormId = '';
           this.startNewForm({ ...blankForm(), id: clean });
         }
       } else if (list.length > 0 && this.isNew.get() && !this.draft.get().title) {
-        this.selectExistingForm(list[0]);
+        this.selectExistingForm(list[0], shas[list[0].id] || '');
       }
     } catch {
-      this.builderStatus.set({ ok: false, text: t('forms.load_error') });
+      if (!silent) {
+        this.builderStatus.set({ ok: false, text: t('forms.load_error') });
+      }
     } finally {
-      this.loadingForms.set(false);
+      if (!silent) {
+        this.loadingForms.set(false);
+      }
     }
   }
 
-  private selectExistingForm(f: PublicFormDef) {
+  private selectExistingForm(f: PublicFormDef, shaOverride?: string) {
+    const cloned = JSON.parse(JSON.stringify(f)) as PublicFormDef;
     this.selectedId.set(f.id);
     this.isNew.set(false);
-    this.draft.set(JSON.parse(JSON.stringify(f)) as PublicFormDef);
+    this.draft.set(cloned);
+    const sha = shaOverride !== undefined ? shaOverride : (this.formSHAs.get()[f.id] || '');
+    this.loadedSHA.set(sha);
+    this.loadedSnapshot = JSON.stringify(cloned);
+    this.conflictState.set(null);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
     this.builderStatus.set(null);
+    this.lastAnnouncedKey = '';
+    this.syncPresence('viewing');
     if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin/forms')) {
       window.history.replaceState(null, '', `/admin/forms/?id=${encodeURIComponent(f.id)}`);
     }
@@ -192,11 +334,20 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
     this.selectedId.set('');
     this.isNew.set(true);
     this.draft.set(next);
+    this.loadedSHA.set('');
+    this.loadedSnapshot = '';
+    this.conflictState.set(null);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
+    this.lastAnnouncedKey = '';
+    leavePresence();
     this.builderStatus.set(null);
   }
 
   private updateDraft(patch: Partial<PublicFormDef>) {
     this.draft.set({ ...this.draft.get(), ...patch });
+    this.syncPresence('editing');
   }
 
   private updateField(idx: number, patch: Partial<PublicFormField>) {
@@ -236,8 +387,8 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
     this.updateDraft({ fields });
   }
 
-  private async saveForm(e: Event) {
-    e.preventDefault();
+  private async saveForm(e: Event | null, forceOverwrite = false) {
+    if (e) e.preventDefault();
     const cur = this.draft.get();
     const cleanID = slugifyId(cur.id);
     if (!cleanID || cleanID.length < 2) {
@@ -247,22 +398,49 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
     this.saving.set(true);
     this.builderStatus.set(null);
     try {
-      const payload: PublicFormDef = { ...cur, id: cleanID };
+      const expectedSha = forceOverwrite
+        ? (this.conflictState.get()?.currentSha || '')
+        : (!this.isNew.get() && this.selectedId.get() === cleanID ? this.loadedSHA.get() : '');
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const payload: Record<string, unknown> = { ...cur, id: cleanID };
+      if (expectedSha) {
+        payload.expected_sha = expectedSha;
+        headers['If-Match'] = `"${expectedSha}"`;
+      }
       const res = await fetch(`/api/admin/forms/${encodeURIComponent(cleanID)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
       });
       const data = await res.json();
+      if (res.status === 409) {
+        this.conflictState.set({
+          message: typeof data?.error === 'string' && data.error.trim() ? data.error : t('form.conflict_body'),
+          currentSha: typeof data?.current_sha === 'string' ? data.current_sha : undefined,
+          lastAuthor: typeof data?.last_author === 'string' ? data.last_author : undefined,
+          lastDate: typeof data?.last_date === 'string' ? data.last_date : undefined,
+          lastMessage: typeof data?.last_message === 'string' ? data.last_message : undefined,
+        });
+        return;
+      }
       if (!res.ok || !data.ok) {
         this.builderStatus.set({ ok: false, text: data.error || t('forms.save_error') });
         return;
       }
+      const savedForm = data.form as PublicFormDef;
+      const newSha = typeof data.sha === 'string' ? data.sha : '';
       this.selectedId.set(cleanID);
       this.isNew.set(false);
-      this.draft.set(data.form as PublicFormDef);
+      this.draft.set(savedForm);
+      this.loadedSHA.set(newSha);
+      this.loadedSnapshot = JSON.stringify(savedForm);
+      this.formSHAs.set({ ...this.formSHAs.get(), [cleanID]: newSha });
+      this.conflictState.set(null);
+      this.remoteDeleted.set(false);
+      this.lastAnnouncedKey = '';
+      this.syncPresence('viewing');
       this.builderStatus.set({ ok: true, text: t('forms.saved_ok', { path: data.path }) });
-      await this.loadForms();
+      await this.loadForms(true);
     } catch {
       this.builderStatus.set({ ok: false, text: t('forms.save_error') });
     } finally {
@@ -415,20 +593,30 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
               ? html`<p class="muted">${t('forms.empty_list')}</p>`
               : html`
                   <ul class="form-builder-list">
-                    ${forms.map(
-                      (f) => html`
+                    ${forms.map((f) => {
+                      const others = getOtherPresence(`form:${f.id}`);
+                      const isEditing = others.some((p) => p.mode === 'editing');
+                      return html`
                         <li>
                           <button
                             type="button"
                             class="form-builder-item ${!this.isNew.get() && this.selectedId.get() === f.id ? 'is-active' : ''}"
                             @click=${() => this.selectExistingForm(f)}
                           >
-                            <strong>${f.title}</strong>
+                            <strong style="display:flex;align-items:center;gap:0.35rem;justify-content:space-between;">
+                              <span>${f.title}</span>
+                              ${others.length > 0
+                                ? html`<span
+                                    title=${others.map((o) => `${o.name} (${o.mode})`).join(', ')}
+                                    style="font-size:0.68rem;padding:0.05rem 0.35rem;border-radius:999px;background:${isEditing ? '#fef3c7' : '#eff6ff'};color:${isEditing ? '#92400e' : '#1d4ed8'};"
+                                  >${others.length}</span>`
+                                : nothing}
+                            </strong>
                             <span class="muted">${f.id}</span>
                           </button>
                         </li>
-                      `,
-                    )}
+                      `;
+                    })}
                   </ul>
                 `}
         </aside>
@@ -458,6 +646,68 @@ export class CmsFormBuilder extends SignalWatcher(LitElement) {
                   : nothing}
               </div>
             </div>
+
+            <cms-presence-bar
+              .resource=${this.currentResourceKey()}
+              .canWrite=${true}
+              .lockDismissed=${this.lockDismissed.get()}
+              .takenOverBy=${this.takenOverBy.get()}
+              .onTakeover=${() => {
+                const rk = this.currentResourceKey();
+                if (!rk) return;
+                void requestLockTakeover(rk).then(() => {
+                  this.lockDismissed.set(true);
+                  this.takenOverBy.set('');
+                });
+              }}
+              .onDismissLock=${() => this.lockDismissed.set(true)}
+              .onDismissTakenOver=${() => this.takenOverBy.set('')}
+            ></cms-presence-bar>
+
+            ${(() => {
+              const conflict = this.conflictState.get();
+              if (!conflict) return nothing;
+              return html`
+                <div class="alert alert-error cms-conflict-alert" role="alert" aria-live="assertive">
+                  <p style="margin:0 0 0.35rem;font-weight:600;">&#9888;&#65039; ${t('form.conflict_title')}</p>
+                  <p style="margin:0;">${conflict.message}</p>
+                  ${conflict.lastAuthor || conflict.lastDate
+                    ? html`<p class="muted" style="margin:0.35rem 0 0;font-size:0.875rem;">
+                        ${t('form.conflict_meta', { author: conflict.lastAuthor || 'Unknown', date: conflict.lastDate || '' })}
+                      </p>`
+                    : nothing}
+                  <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      ?disabled=${this.saving.get()}
+                      @click=${() => {
+                        const id = this.selectedId.get();
+                        if (id) void this.reloadSingleForm(id);
+                      }}
+                    >
+                      ${t('form.conflict_reload')}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      ?disabled=${this.saving.get()}
+                      @click=${() => void this.saveForm(null, true)}
+                    >
+                      ${t('form.conflict_overwrite')}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-secondary"
+                      ?disabled=${this.saving.get()}
+                      @click=${() => this.conflictState.set(null)}
+                    >
+                      ${t('form.conflict_dismiss')}
+                    </button>
+                  </div>
+                </div>
+              `;
+            })()}
 
             ${st
               ? html`<div class="alert ${st.ok ? 'alert-success' : 'alert-error'}" role="status">${st.text}</div>`

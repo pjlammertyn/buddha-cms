@@ -451,26 +451,7 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 	msg := fmt.Sprintf("cms: save %s", filePath)
 	if err := s.store.SaveFile(saveCtx, s.draftBranch, filePath, rawBytes, msg); err != nil {
 		if errors.Is(err, gitstore.ErrConflict) {
-			resp := map[string]any{
-				"ok":           false,
-				"conflict":     true,
-				"error":        "This item was modified by another editor since you opened it. Reload the latest version or choose to overwrite.",
-				"expected_sha": expectedSHA,
-			}
-			if latestFC, latestErr := s.store.GetFile(r.Context(), s.draftBranch, filePath); latestErr == nil && latestFC != nil {
-				curSHA := strings.TrimSpace(latestFC.SHA)
-				if curSHA == "" {
-					curSHA = gitstore.ContentSHA(latestFC.Content)
-				}
-				resp["current_sha"] = curSHA
-				w.Header().Set("ETag", `"`+curSHA+`"`)
-			}
-			if commits, histErr := s.store.ListFileHistory(r.Context(), s.draftBranch, filePath, 1); histErr == nil && len(commits) > 0 {
-				resp["last_author"] = commits[0].Author
-				resp["last_date"] = commits[0].Date
-				resp["last_message"] = commits[0].Message
-			}
-			writeJSON(w, http.StatusConflict, resp)
+			s.writeConflictJSON(w, r, filePath, expectedSHA)
 			return
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -482,6 +463,7 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 
 	newSHA := s.resolveSavedSHA(r.Context(), filePath, rawBytes)
 	w.Header().Set("ETag", `"`+newSHA+`"`)
+	s.emitResourceUpdate(r, "entity:"+entityType+"/"+slug, newSHA, "ui", false)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
@@ -599,6 +581,7 @@ func (s *cmsServer) handleDeleteEntity(w http.ResponseWriter, r *http.Request) {
 	s.deleteDraftCacheFile(filePath)
 
 	s.scheduleSearchRebuild(entitySearchScopes(sc, slug, "")...)
+	s.emitResourceUpdate(r, "entity:"+entityType+"/"+slug, "", "ui", true)
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": filePath})
 }

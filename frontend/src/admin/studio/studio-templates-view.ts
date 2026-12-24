@@ -2,6 +2,7 @@ import { html, nothing } from 'lit';
 import type { Signal } from '@lit-labs/signals';
 import { schemasSignal } from '../../stores/cms-store';
 import { t, localized } from '../../stores/admin-i18n';
+import { getOtherPresence } from '../../stores/presence-store';
 import { renderCodeEditor } from './studio-code-editor';
 import { dragSnippetForTemplate, getTemplatePaneErrorLines, groupTemplates } from './studio-snippets';
 import type { AdminFileItem, DraggableSnippet, ValidationState } from './studio-types';
@@ -362,6 +363,9 @@ export function renderTemplatesTab(host: StudioTemplatesViewHost) {
                   <div class="studio-file-list">
                     ${group.items.map(({ item, displayName }) => {
                       const dragSnippet = dragSnippetForTemplate(item.name);
+                      const resKey = `studio:template/${item.path || (item.name.startsWith('components/') ? `site/${item.name}` : `site/templates/${item.name}`)}`;
+                      const others = getOtherPresence(resKey);
+                      const isEditing = others.some((p) => p.mode === 'editing');
                       return html`
                         <button
                           type="button"
@@ -375,7 +379,15 @@ export function renderTemplatesTab(host: StudioTemplatesViewHost) {
                           }}
                           @click=${() => host.selectTemplate(item)}
                         >
-                          ${dragSnippet ? html`<span class="studio-chip-handle" aria-hidden="true" style="margin-right:0.3rem;">⠿</span>` : nothing}${displayName}
+                          <span style="display:flex;align-items:center;justify-content:space-between;gap:0.35rem;">
+                            <span>${dragSnippet ? html`<span class="studio-chip-handle" aria-hidden="true" style="margin-right:0.3rem;">⠿</span>` : nothing}${displayName}</span>
+                            ${others.length > 0
+                              ? html`<span
+                                  title=${others.map((o) => `${o.name} (${o.mode})`).join(', ')}
+                                  style="font-size:0.65rem;padding:0.05rem 0.35rem;border-radius:999px;background:${isEditing ? '#fef3c7' : '#eff6ff'};color:${isEditing ? '#92400e' : '#1d4ed8'};flex-shrink:0;"
+                                >${others.length}</span>`
+                              : nothing}
+                          </span>
                         </button>
                       `;
                     })}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"buddha-cms/internal/forms"
+	"buddha-cms/internal/gitstore"
 	"buddha-cms/internal/renderer"
 )
 
@@ -86,9 +87,11 @@ func (s *cmsServer) handleAdminListForms(w http.ResponseWriter, r *http.Request)
 	}
 
 	formList := make([]*forms.Form, 0, len(loaded))
+	shas := make(map[string]string, len(loaded))
 	for _, f := range loaded {
 		if f != nil {
 			formList = append(formList, f)
+			shas[f.ID] = forms.FormContentSHA(f)
 		}
 	}
 	sort.Slice(formList, func(i, j int) bool {
@@ -110,6 +113,7 @@ func (s *cmsServer) handleAdminListForms(w http.ResponseWriter, r *http.Request)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"forms":            formList,
+		"shas":             shas,
 		"forms_storage":    st.Mode(),
 		"live_configured":  strings.TrimSpace(s.liveAPIURL) != "" && strings.TrimSpace(s.liveAPISecret) != "",
 		"draft_configured": draftURL != "" && s.effectiveDraftResultsSecret() != "",
@@ -119,6 +123,7 @@ func (s *cmsServer) handleAdminListForms(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *cmsServer) handleAdminGetForm(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id := strings.TrimSpace(r.PathValue("id"))
 	if !forms.ValidFormID(id) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Ongeldige formulier-ID."})
@@ -133,7 +138,11 @@ func (s *cmsServer) handleAdminGetForm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"form": f})
+	sha := forms.FormContentSHA(f)
+	if sha != "" {
+		w.Header().Set("ETag", `"`+sha+`"`)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"form": f, "sha": sha})
 }
 
 func (s *cmsServer) handleAdminSaveForm(w http.ResponseWriter, r *http.Request) {
@@ -145,27 +154,87 @@ func (s *cmsServer) handleAdminSaveForm(w http.ResponseWriter, r *http.Request) 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	defer r.Body.Close()
 
-	var f forms.Form
-	if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+	var payload struct {
+		forms.Form
+		ExpectedSHA string `json:"expected_sha,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Ongeldige JSON-gegevens."})
 		return
 	}
+	f := payload.Form
 	f.ID = id
 	if err := forms.ValidateForm(&f); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 
-	if err := s.activeFormsStorage().Save(s.commitContext(r), &f); err != nil {
+	expectedSHA := strings.TrimSpace(payload.ExpectedSHA)
+	if expectedSHA == "" {
+		expectedSHA = parseIfMatchSHA(r.Header.Get("If-Match"))
+	}
+	st := s.activeFormsStorage()
+	saveCtx := s.commitContext(r)
+	if expectedSHA != "" {
+		existing, getErr := st.Get(r.Context(), id)
+		if getErr != nil {
+			if errors.Is(getErr, forms.ErrNotFound) {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"ok":           false,
+					"conflict":     true,
+					"error":        "This form was modified or deleted by another editor since you opened it.",
+					"expected_sha": expectedSHA,
+				})
+				return
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": getErr.Error()})
+			return
+		}
+		curSHA := forms.FormContentSHA(existing)
+		if curSHA != expectedSHA {
+			w.Header().Set("ETag", `"`+curSHA+`"`)
+			resp := map[string]any{
+				"ok":           false,
+				"conflict":     true,
+				"error":        "This form was modified by another editor since you opened it. Reload the latest version or choose to overwrite.",
+				"expected_sha": expectedSHA,
+				"current_sha":  curSHA,
+			}
+			if _, isGit := st.(*forms.GitStorage); isGit {
+				if commits, histErr := s.store.ListFileHistory(r.Context(), s.draftBranch, siteFormRepoPath(id), 1); histErr == nil && len(commits) > 0 {
+					resp["last_author"] = commits[0].Author
+					resp["last_date"] = commits[0].Date
+					resp["last_message"] = commits[0].Message
+				}
+			}
+			writeJSON(w, http.StatusConflict, resp)
+			return
+		}
+		if _, isGit := st.(*forms.GitStorage); isGit {
+			saveCtx = gitstore.WithExpectedSHA(saveCtx, expectedSHA)
+		}
+	}
+
+	if err := st.Save(saveCtx, &f); err != nil {
+		if errors.Is(err, forms.ErrConflict) || errors.Is(err, gitstore.ErrConflict) {
+			s.writeConflictJSON(w, r, siteFormRepoPath(id), expectedSHA)
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	s.syncRendererForms(r.Context(), s.getRenderer())
+	newSHA := forms.FormContentSHA(&f)
+	if newSHA != "" {
+		w.Header().Set("ETag", `"`+newSHA+`"`)
+	}
+	s.emitResourceUpdate(r, "form:"+id, newSHA, "ui", false)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
 		"form": f,
 		"path": siteFormRepoPath(id),
+		"sha":  newSHA,
 	})
 }
 
@@ -184,6 +253,7 @@ func (s *cmsServer) handleAdminDeleteForm(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.syncRendererForms(r.Context(), s.getRenderer())
+	s.emitResourceUpdate(r, "form:"+id, "", "ui", true)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

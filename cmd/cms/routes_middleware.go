@@ -100,6 +100,11 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/admin/commits/flush", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminCommitsFlush)))
 	mux.HandleFunc("GET /api/admin/i18n", requireAPI(s.handleAdminI18n))
 
+	// Real-time presence, advisory soft locks, and live mutation broadcasts (SSE)
+	mux.HandleFunc("GET /api/admin/events", requireAPI(s.handleAdminEvents))
+	mux.HandleFunc("POST /api/admin/presence", requireAPI(s.handleAdminPresence))
+	mux.HandleFunc("POST /api/admin/presence/takeover", requireAPI(s.handleAdminPresenceTakeover))
+
 	// Static assets: serve built frontend assets, styles/, or Draft-committed static uploads
 	mux.HandleFunc("GET /static/", s.handleStatic)
 	mux.HandleFunc("GET /styles/", s.handleStyles)

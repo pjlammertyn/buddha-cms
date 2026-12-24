@@ -6,6 +6,7 @@ import {
   type Schema,
 } from '../stores/cms-store';
 import { adminMessagesSignal } from '../stores/admin-i18n';
+import { _resetPresenceStoreForTests } from '../stores/presence-store';
 import './cms-form';
 import type { CmsForm } from './cms-form';
 
@@ -125,7 +126,10 @@ describe('cms-form optimistic concurrency', () => {
         if (url === '/api/review/diff') {
           return new Response(JSON.stringify({ base_branch: 'live', head_branch: 'draft', ahead_by: 0, files: [] }), { status: 200 });
         }
-        if (init?.method === 'POST') {
+        if (url === '/api/admin/presence') {
+          return new Response(JSON.stringify({ ok: true, lock: null }), { status: 200 });
+        }
+        if (init?.method === 'POST' && url.startsWith('/api/cms/entities/')) {
           captured = {
             headers: (init.headers ?? {}) as Record<string, string>,
             body: JSON.parse(String(init.body)),
@@ -278,5 +282,103 @@ describe('cms-form optimistic concurrency', () => {
 
     expect(el.querySelector('.cms-conflict-alert')).toBeNull();
     expect((el.querySelector('#f-title') as HTMLInputElement).value).toBe('Remote Alice Edit');
+  });
+
+  it('auto-reloads clean forms on remote SSE update and smart-merges dirty forms', async () => {
+    _resetPresenceStoreForTests();
+    class FakeEventSource {
+      static last: FakeEventSource | null = null;
+      listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
+      constructor() {
+        FakeEventSource.last = this;
+      }
+      addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, data: unknown) {
+        const ev = { data: JSON.stringify(data) } as MessageEvent;
+        for (const cb of this.listeners.get(type) ?? []) cb(ev);
+      }
+      close() {}
+    }
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let remoteTitle = 'Initial Title';
+    let remoteBody = 'Initial Body';
+    let remoteSha = 'sha-1';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url === '/api/cms/schemas') {
+          return new Response(JSON.stringify({ schemas: [pageSchema], languages: ['en'], default_language: 'en' }), { status: 200 });
+        }
+        if (url === '/api/admin/presence') {
+          return new Response(JSON.stringify({ ok: true, lock: null }), { status: 200 });
+        }
+        if (url === '/api/cms/entities/page/about-en' && (!init?.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify({
+              frontmatter: { lang: 'en', url: '/about', title: remoteTitle },
+              body: remoteBody,
+              sha: remoteSha,
+            }),
+            { status: 200, headers: { ETag: `"${remoteSha}"` } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const el = document.createElement('cms-form') as CmsForm;
+    el.setAttribute('type', 'page');
+    el.setAttribute('slug', 'about');
+    el.setAttribute('lang', 'en');
+    document.body.appendChild(el);
+    await flush(el);
+
+    const es = FakeEventSource.last!;
+    // 1. Clean form auto-reloads silently when remote update arrives
+    remoteTitle = 'Remote Updated Clean';
+    remoteSha = 'sha-2';
+    es.emit('resource_updated', {
+      resource: 'entity:page/about-en',
+      sha: 'sha-2',
+      author: 'Alice',
+      source: 'ui',
+      updated_at: '2026-12-24T16:10:00Z',
+    });
+    await flush(el);
+    expect((el.querySelector('#f-title') as HTMLInputElement).value).toBe('Remote Updated Clean');
+    expect(el.querySelector('.cms-conflict-alert')).toBeNull();
+
+    // 2. Dirty form shows immediate conflict banner, then Smart merge combines non-overlapping body + title
+    const titleInput = el.querySelector('#f-title') as HTMLInputElement;
+    titleInput.value = 'Local Title Edit';
+    titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await el.updateComplete;
+
+    remoteBody = 'Remote Body Edit';
+    remoteSha = 'sha-3';
+    es.emit('resource_updated', {
+      resource: 'entity:page/about-en',
+      sha: 'sha-3',
+      author: 'Bob',
+      source: 'ui',
+      updated_at: '2026-12-24T16:11:00Z',
+    });
+    await flush(el);
+    expect(el.querySelector('.cms-conflict-alert')).not.toBeNull();
+
+    const mergeBtn = el.querySelector('.cms-smart-merge-btn') as HTMLButtonElement;
+    expect(mergeBtn).not.toBeNull();
+    mergeBtn.click();
+    await flush(el);
+
+    expect(el.querySelector('.cms-conflict-alert')).toBeNull();
+    expect((el.querySelector('#f-title') as HTMLInputElement).value).toBe('Local Title Edit');
+    expect(el.bodyValue.get()).toBe('Remote Body Edit');
   });
 });

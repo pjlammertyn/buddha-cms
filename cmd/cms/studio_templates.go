@@ -43,18 +43,18 @@ func sanitizePublicTemplateCSSRelPath(raw string) (string, bool) {
 	return sanitizePublicTemplatePathWithExt(raw, ".css")
 }
 
-func (s *cmsServer) loadPublicTemplateCSS(ctx context.Context, tmplDir, rel string) (string, string) {
+func (s *cmsServer) loadPublicTemplateCSS(ctx context.Context, tmplDir, rel string) (string, string, string) {
 	cssRel := strings.TrimSuffix(rel, ".html") + ".css"
 	cssRepoPath := "site/templates/" + cssRel
 	for _, storePath := range []string{cssRepoPath, "templates/" + cssRel} {
 		if fc, err := s.store.GetFile(ctx, s.draftBranch, storePath); err == nil {
-			return cssRepoPath, string(fc.Content)
+			return cssRepoPath, string(fc.Content), resolveFileSHA(fc, nil)
 		}
 	}
 	if data, err := os.ReadFile(filepath.Join(tmplDir, filepath.FromSlash(cssRel))); err == nil {
-		return cssRepoPath, string(data)
+		return cssRepoPath, string(data), gitstore.ContentSHA(data)
 	}
-	return cssRepoPath, ""
+	return cssRepoPath, "", ""
 }
 
 func (s *cmsServer) handleAdminListTemplates(w http.ResponseWriter, r *http.Request) {
@@ -79,13 +79,15 @@ func (s *cmsServer) handleAdminListTemplates(w http.ResponseWriter, r *http.Requ
 				if err != nil {
 					continue
 				}
-				cssPath, cssContent := s.loadPublicTemplateCSS(r.Context(), tmplDir, rel)
+				cssPath, cssContent, cssSHA := s.loadPublicTemplateCSS(r.Context(), tmplDir, rel)
 				seen[rel] = adminFileItem{
 					Name:       rel,
 					Path:       p,
 					CSSPath:    cssPath,
 					Content:    string(fc.Content),
 					CSSContent: cssContent,
+					SHA:        resolveFileSHA(fc, nil),
+					CSSSHA:     cssSHA,
 				}
 			}
 		}
@@ -111,13 +113,15 @@ func (s *cmsServer) handleAdminListTemplates(w http.ResponseWriter, r *http.Requ
 		if err != nil {
 			return nil
 		}
-		cssPath, cssContent := s.loadPublicTemplateCSS(r.Context(), tmplDir, relSlash)
+		cssPath, cssContent, cssSHA := s.loadPublicTemplateCSS(r.Context(), tmplDir, relSlash)
 		seen[relSlash] = adminFileItem{
 			Name:       relSlash,
 			Path:       "site/templates/" + relSlash,
 			CSSPath:    cssPath,
 			Content:    string(data),
 			CSSContent: cssContent,
+			SHA:        gitstore.ContentSHA(data),
+			CSSSHA:     cssSHA,
 		}
 		return nil
 	})
@@ -179,9 +183,11 @@ func (s *cmsServer) handleAdminValidateTemplate(w http.ResponseWriter, r *http.R
 func (s *cmsServer) handleAdminSaveTemplate(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	var payload struct {
-		Path       string  `json:"path"`
-		Content    string  `json:"content"`
-		CSSContent *string `json:"css_content,omitempty"`
+		Path           string  `json:"path"`
+		Content        string  `json:"content"`
+		CSSContent     *string `json:"css_content,omitempty"`
+		ExpectedSHA    string  `json:"expected_sha"`
+		ExpectedCSSSHA string  `json:"expected_css_sha"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
@@ -223,6 +229,32 @@ func (s *cmsServer) handleAdminSaveTemplate(w http.ResponseWriter, r *http.Reque
 		repoPath = "site/" + rel
 	}
 	cssRepoPath := strings.TrimSuffix(repoPath, ".html") + ".css"
+	expectedSHA := strings.TrimSpace(payload.ExpectedSHA)
+	if expectedSHA == "" {
+		expectedSHA = parseIfMatchSHA(r.Header.Get("If-Match"))
+	}
+	if expectedSHA != "" {
+		conflict, chkErr := s.checkFileExpectedSHA(r.Context(), repoPath, expectedSHA)
+		if chkErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": chkErr.Error()})
+			return
+		}
+		if conflict {
+			s.writeConflictJSON(w, r, repoPath, expectedSHA)
+			return
+		}
+	}
+	if payload.CSSContent != nil && strings.TrimSpace(payload.ExpectedCSSSHA) != "" {
+		conflict, chkErr := s.checkFileExpectedSHA(r.Context(), cssRepoPath, payload.ExpectedCSSSHA)
+		if chkErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": chkErr.Error()})
+			return
+		}
+		if conflict {
+			s.writeConflictJSON(w, r, cssRepoPath, payload.ExpectedCSSSHA)
+			return
+		}
+	}
 	batch := []gitstore.BatchFile{{
 		Path:    repoPath,
 		Content: []byte(payload.Content),
@@ -270,8 +302,15 @@ func (s *cmsServer) handleAdminSaveTemplate(w http.ResponseWriter, r *http.Reque
 	if err := s.reloadRenderer(r.Context()); err != nil {
 		log.Printf("templates: reload renderer after save %s failed: %v", repoPath, err)
 	}
+	newSHA := s.resolveSavedSHA(r.Context(), repoPath, []byte(payload.Content))
+	var newCSSSHA string
+	if payload.CSSContent != nil && strings.TrimSpace(*payload.CSSContent) != "" {
+		newCSSSHA = s.resolveSavedSHA(r.Context(), cssRepoPath, []byte(*payload.CSSContent))
+	}
+	w.Header().Set("ETag", `"`+newSHA+`"`)
+	s.emitResourceUpdate(r, "studio:template/"+repoPath, newSHA, "ui", false)
 
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": repoPath, "css_path": cssRepoPath})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": repoPath, "css_path": cssRepoPath, "sha": newSHA, "css_sha": newCSSSHA})
 }
 
 func (s *cmsServer) handleAdminDeleteTemplate(w http.ResponseWriter, r *http.Request) {
@@ -332,6 +371,7 @@ func (s *cmsServer) handleAdminDeleteTemplate(w http.ResponseWriter, r *http.Req
 	if err := s.reloadRenderer(r.Context()); err != nil {
 		log.Printf("templates: reload renderer after delete %s failed: %v", rel, err)
 	}
+	s.emitResourceUpdate(r, "studio:template/"+repoPath, "", "ui", true)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,

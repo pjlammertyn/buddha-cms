@@ -2,6 +2,7 @@ import { html, nothing } from 'lit';
 import type { Signal } from '@lit-labs/signals';
 import { refreshSchemas } from '../../stores/cms-store';
 import { t, localized } from '../../stores/admin-i18n';
+import { getOtherPresence } from '../../stores/presence-store';
 import { renderCodeEditor } from './studio-code-editor';
 import {
   renderTemplateEditorWorkspace,
@@ -20,6 +21,7 @@ export interface StudioSchemasCSSViewHost extends StudioTemplatesViewHost {
   selectedCSSPath: Signal.State<string>;
   cssContent: Signal.State<string>;
   selectSchema(item: AdminFileItem): void;
+  selectCSS(item: AdminFileItem): void;
   saveSchema(): Promise<void>;
   createNewSchema(): void;
   saveCSS(): Promise<void>;
@@ -66,17 +68,27 @@ export function renderSchemasTab(host: StudioSchemasCSSViewHost) {
         <aside class="studio-sidebar">
           <h4>${t('studio.schemas_title')}</h4>
           <div class="studio-file-list">
-            ${list.map(
-              (item) => html`
+            ${list.map((item) => {
+              const others = getOtherPresence(`studio:schema/${item.name}`);
+              const isEditing = others.some((p) => p.mode === 'editing');
+              return html`
                 <button
                   type="button"
                   class="studio-file-btn ${selected === item.name ? 'active' : ''}"
                   @click=${() => host.selectSchema(item)}
                 >
-                  ${localized(item.label, item.labels) || item.name} <small class="muted">(${item.name}.yaml)</small>
+                  <span style="display:flex;align-items:center;justify-content:space-between;gap:0.35rem;">
+                    <span>${localized(item.label, item.labels) || item.name} <small class="muted">(${item.name}.yaml)</small></span>
+                    ${others.length > 0
+                      ? html`<span
+                          title=${others.map((o) => `${o.name} (${o.mode})`).join(', ')}
+                          style="font-size:0.65rem;padding:0.05rem 0.35rem;border-radius:999px;background:${isEditing ? '#fef3c7' : '#eff6ff'};color:${isEditing ? '#92400e' : '#1d4ed8'};flex-shrink:0;"
+                        >${others.length}</span>`
+                      : nothing}
+                  </span>
                 </button>
-              `
-            )}
+              `;
+            })}
           </div>
 
           <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);">
@@ -229,27 +241,33 @@ export function renderCSSTab(host: StudioSchemasCSSViewHost) {
             ${t('studio.css_hint')}
           </p>
           <div class="studio-file-list">
-            ${list.map(
-              (item) => html`
+            ${list.map((item) => {
+              const others = getOtherPresence(`studio:css/${item.path}`);
+              const isEditing = others.some((p) => p.mode === 'editing');
+              return html`
                 <button
                   type="button"
                   class="studio-file-btn ${selected === item.path ? 'active' : ''}"
-                  @click=${() => {
-                    host.selectedCSSPath.set(item.path);
-                    host.cssContent.set(item.content);
-                    host.feedback.set(null);
-                  }}
+                  @click=${() => host.selectCSS(item)}
                 >
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:0.35rem;">
                     <strong>${item.name}</strong>
-                    ${item.read_only
-                      ? html`<span class="badge" style="font-size:0.65rem;padding:0.1rem 0.4rem;">${t('studio.read_only')}</span>`
-                      : nothing}
+                    <span style="display:inline-flex;align-items:center;gap:0.25rem;">
+                      ${others.length > 0
+                        ? html`<span
+                            title=${others.map((o) => `${o.name} (${o.mode})`).join(', ')}
+                            style="font-size:0.65rem;padding:0.05rem 0.35rem;border-radius:999px;background:${isEditing ? '#fef3c7' : '#eff6ff'};color:${isEditing ? '#92400e' : '#1d4ed8'};flex-shrink:0;"
+                          >${others.length}</span>`
+                        : nothing}
+                      ${item.read_only
+                        ? html`<span class="badge" style="font-size:0.65rem;padding:0.1rem 0.4rem;">${t('studio.read_only')}</span>`
+                        : nothing}
+                    </span>
                   </div>
                   <small class="muted" style="display:block;font-size:0.75rem;">${item.path}</small>
                 </button>
-              `
-            )}
+              `;
+            })}
           </div>
         </aside>
 

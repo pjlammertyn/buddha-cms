@@ -1,8 +1,10 @@
 package main
 
 import (
+	"buddha-cms/internal/gitstore"
 	"buddha-cms/internal/renderer"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -64,24 +66,29 @@ func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 		base := path.Base(f.Path)
 		seenBase[strings.ToLower(base)] = true
 		var contentStr string
+		var shaStr string
 		if fc, err := s.store.GetFile(r.Context(), s.draftBranch, f.Path); err == nil {
 			contentStr = string(fc.Content)
+			shaStr = resolveFileSHA(fc, nil)
 		} else if fc, err := s.store.GetFile(r.Context(), s.draftBranch, "styles/themes/"+base); err == nil {
 			contentStr = string(fc.Content)
+			shaStr = resolveFileSHA(fc, nil)
 		} else if data, err := os.ReadFile(filepath.Join(siteRoot, "styles", "themes", base)); err == nil {
 			contentStr = string(data)
+			shaStr = gitstore.ContentSHA(data)
 		}
 		items = append(items, adminFileItem{
 			Name:     "themes/" + base,
 			Path:     f.Path,
 			Label:    f.Label,
 			Content:  contentStr,
+			SHA:      shaStr,
 			ReadOnly: false,
 		})
 	}
 
 	// 2. Any additional site theme stylesheets under styles/themes/ (also editable)
-	extraThemes := make(map[string]string)
+	extraThemes := make(map[string]adminFileItem)
 	for _, dir := range []string{"site/styles/themes", "styles/themes"} {
 		if paths, err := s.store.ListFiles(r.Context(), s.draftBranch, dir); err == nil {
 			for _, p := range paths {
@@ -93,7 +100,14 @@ func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if fc, err := s.store.GetFile(r.Context(), s.draftBranch, p); err == nil {
-					extraThemes[p] = string(fc.Content)
+					extraThemes[p] = adminFileItem{
+						Name:     "themes/" + path.Base(p),
+						Path:     p,
+						Label:    "Theme stylesheet",
+						Content:  string(fc.Content),
+						SHA:      resolveFileSHA(fc, nil),
+						ReadOnly: false,
+					}
 					seenBase[base] = true
 				}
 			}
@@ -110,7 +124,14 @@ func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 			}
 			p := "site/styles/themes/" + e.Name()
 			if data, err := os.ReadFile(filepath.Join(siteRoot, "styles", "themes", e.Name())); err == nil {
-				extraThemes[p] = string(data)
+				extraThemes[p] = adminFileItem{
+					Name:     "themes/" + path.Base(p),
+					Path:     p,
+					Label:    "Theme stylesheet",
+					Content:  string(data),
+					SHA:      gitstore.ContentSHA(data),
+					ReadOnly: false,
+				}
 				seenBase[base] = true
 			}
 		}
@@ -121,13 +142,7 @@ func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(extraPaths)
 	for _, p := range extraPaths {
-		items = append(items, adminFileItem{
-			Name:     "themes/" + path.Base(p),
-			Path:     p,
-			Label:    "Theme stylesheet",
-			Content:  extraThemes[p],
-			ReadOnly: false,
-		})
+		items = append(items, extraThemes[p])
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"files": items})
@@ -136,8 +151,9 @@ func (s *cmsServer) handleAdminListCSS(w http.ResponseWriter, r *http.Request) {
 func (s *cmsServer) handleAdminSaveCSS(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var payload struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		Path        string `json:"path"`
+		Content     string `json:"content"`
+		ExpectedSHA string `json:"expected_sha"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
@@ -160,11 +176,26 @@ func (s *cmsServer) handleAdminSaveCSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	expectedSHA := strings.TrimSpace(payload.ExpectedSHA)
+	if expectedSHA == "" {
+		expectedSHA = parseIfMatchSHA(r.Header.Get("If-Match"))
+	}
+	saveCtx := s.commitContext(r)
+	if expectedSHA != "" {
+		saveCtx = gitstore.WithExpectedSHA(saveCtx, expectedSHA)
+	}
 	msg := fmt.Sprintf("styles: update %s", cleanPath)
-	if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cleanPath, []byte(payload.Content), msg); err != nil {
+	if err := s.store.SaveFile(saveCtx, s.draftBranch, cleanPath, []byte(payload.Content), msg); err != nil {
+		if errors.Is(err, gitstore.ErrConflict) {
+			s.writeConflictJSON(w, r, cleanPath, expectedSHA)
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	s.syncLocalAssetAndReload(r.Context(), cleanPath, []byte(payload.Content))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanPath})
+	newSHA := s.resolveSavedSHA(r.Context(), cleanPath, []byte(payload.Content))
+	w.Header().Set("ETag", `"`+newSHA+`"`)
+	s.emitResourceUpdate(r, "studio:css/"+cleanPath, newSHA, "ui", false)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanPath, "sha": newSHA})
 }

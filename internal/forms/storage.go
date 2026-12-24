@@ -29,6 +29,22 @@ import (
 // ErrNotFound is returned when a requested form definition does not exist in storage.
 var ErrNotFound = errors.New("forms: form not found")
 
+// ErrConflict is returned when a conditional Save fails because the form definition
+// was modified concurrently by another editor.
+var ErrConflict = errors.New("forms: concurrent modification conflict")
+
+// FormContentSHA returns a deterministic SHA-256 hex hash of the serialized form YAML.
+func FormContentSHA(f *Form) string {
+	if f == nil {
+		return ""
+	}
+	yamlBytes, err := MarshalYAML(f)
+	if err != nil {
+		return ""
+	}
+	return gitstore.ContentSHA(yamlBytes)
+}
+
 // Storage loads and persists generic form definitions across local disk, Git, S3, or SFTP.
 type Storage interface {
 	Mode() string
@@ -427,7 +443,13 @@ func (g *GitStorage) Save(ctx context.Context, form *Form) error {
 		return err
 	}
 	repoPath := path.Join(g.dir(), form.ID+".yaml")
-	return g.Provider.SaveFile(ctx, g.branch(), repoPath, yamlBytes, "cms: save form "+form.ID)
+	if err := g.Provider.SaveFile(ctx, g.branch(), repoPath, yamlBytes, "cms: save form "+form.ID); err != nil {
+		if errors.Is(err, gitstore.ErrConflict) {
+			return fmt.Errorf("%w: %v", ErrConflict, err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (g *GitStorage) Delete(ctx context.Context, id string) error {

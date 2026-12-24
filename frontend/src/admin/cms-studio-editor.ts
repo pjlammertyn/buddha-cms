@@ -5,6 +5,16 @@ import { schemasSignal, componentsSignal, refreshSchemas, refreshDiff, type Sche
 import { t, localized } from '../stores/admin-i18n';
 import './cms-file-history';
 import './cms-dialog';
+import './cms-presence-bar';
+import {
+  announcePresence,
+  ensurePresenceConnected,
+  leavePresence,
+  requestLockTakeover,
+  subscribeLockTaken,
+  subscribeResourceUpdates,
+} from '../stores/presence-store';
+import type { ConflictState } from './form/entity-utils';
 import type {
   AdminComponentBundle,
   AdminFileItem,
@@ -84,8 +94,28 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
   deleteConfirmBlock = signal<string | null>(null);
   private deletingBlock = signal(false);
 
+  // Real-time presence & CAS conflict state
+  private conflictState = signal<ConflictState | null>(null);
+  private lockDismissed = signal(false);
+  private takenOverBy = signal('');
+  private remoteDeleted = signal(false);
+  private presenceUnsubs: Array<() => void> = [];
+  private lastAnnouncedKey = '';
+  private boundPresenceEdit = () => this.syncPresence('editing');
+
   override connectedCallback() {
     super.connectedCallback();
+    this.addEventListener('input', this.boundPresenceEdit);
+    ensurePresenceConnected();
+    this.presenceUnsubs.push(
+      subscribeResourceUpdates((evt) => this.handleRemoteStudioUpdate(evt)),
+      subscribeLockTaken((evt) => {
+        if (evt.resource === this.currentResourceKey()) {
+          this.takenOverBy.set(evt.by_name || evt.by_email || 'Another editor');
+          this.lockDismissed.set(false);
+        }
+      }),
+    );
     if (
       this.section === 'schemas' ||
       this.section === 'css' ||
@@ -105,10 +135,193 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.removeEventListener('input', this.boundPresenceEdit);
+    for (const unsub of this.presenceUnsubs) {
+      unsub();
+    }
+    this.presenceUnsubs = [];
+    leavePresence();
     if (this.validateTimer !== null) {
       window.clearTimeout(this.validateTimer);
       this.validateTimer = null;
     }
+  }
+
+  private currentResourceKey(): string {
+    const tab = this.section || this.activeTab.get();
+    if (tab === 'templates') {
+      const sel = this.selectedTemplatePath.get();
+      if (!sel) return '';
+      const item = this.templates.get().find((tm) => tm.name === sel);
+      const p = item?.path || (sel.startsWith('components/') ? `site/${sel}` : `site/templates/${sel}`);
+      return `studio:template/${p}`;
+    }
+    if (tab === 'schemas') {
+      const name = this.selectedSchemaName.get().trim();
+      return name ? `studio:schema/${name}` : '';
+    }
+    if (tab === 'components') {
+      const fp = this.selectedComponentFilePath.get().trim();
+      return fp ? `studio:component/${fp}` : '';
+    }
+    if (tab === 'css') {
+      const cp = this.selectedCSSPath.get().trim();
+      return cp ? `studio:css/${cp}` : '';
+    }
+    return '';
+  }
+
+  private isCurrentResourceDirty(): boolean {
+    const tab = this.section || this.activeTab.get();
+    if (tab === 'templates') {
+      const item = this.templates.get().find((tm) => tm.name === this.selectedTemplatePath.get());
+      if (!item) return false;
+      return this.templateHtmlPart.get() !== (item.content ?? '') || this.templateCssPart.get() !== (item.css_content ?? '');
+    }
+    if (tab === 'schemas') {
+      const item = this.schemaFiles.get().find((s) => s.name === this.selectedSchemaName.get());
+      if (!item) return false;
+      return this.schemaContent.get() !== (item.content ?? '');
+    }
+    if (tab === 'components') {
+      const bundle = this.getSelectedComponentBundle();
+      const file = bundle?.files.find((f) => f.path === this.selectedComponentFilePath.get());
+      if (!file) return false;
+      return this.componentFileContent.get() !== (file.content ?? '');
+    }
+    if (tab === 'css') {
+      const item = this.cssFiles.get().find((f) => f.path === this.selectedCSSPath.get());
+      if (!item) return false;
+      return this.cssContent.get() !== (item.content ?? '');
+    }
+    return false;
+  }
+
+  syncPresence(modeOverride?: 'viewing' | 'editing') {
+    const resKey = this.currentResourceKey();
+    if (!resKey) {
+      if (this.lastAnnouncedKey) {
+        leavePresence();
+        this.lastAnnouncedKey = '';
+      }
+      return;
+    }
+    const dirty = this.isCurrentResourceDirty();
+    const mode: 'viewing' | 'editing' = dirty || modeOverride === 'editing' ? 'editing' : 'viewing';
+    const dedupe = `${resKey}|${mode}|${dirty}`;
+    if (dedupe === this.lastAnnouncedKey) return;
+    this.lastAnnouncedKey = dedupe;
+    void announcePresence({ resource: resKey, mode, dirty });
+  }
+
+  private currentFileSHA(): string {
+    const tab = this.section || this.activeTab.get();
+    if (tab === 'templates') {
+      return this.templates.get().find((tm) => tm.name === this.selectedTemplatePath.get())?.sha || '';
+    }
+    if (tab === 'schemas') {
+      return this.schemaFiles.get().find((s) => s.name === this.selectedSchemaName.get())?.sha || '';
+    }
+    if (tab === 'components') {
+      return this.getSelectedComponentBundle()?.files.find((f) => f.path === this.selectedComponentFilePath.get())?.sha || '';
+    }
+    if (tab === 'css') {
+      return this.cssFiles.get().find((f) => f.path === this.selectedCSSPath.get())?.sha || '';
+    }
+    return '';
+  }
+
+  private handleRemoteStudioUpdate(evt: { resource: string; sha?: string; author?: string; deleted?: boolean }) {
+    if (!evt.resource.startsWith('studio:')) return;
+    const resKey = this.currentResourceKey();
+    if (!resKey || evt.resource !== resKey) return;
+    if (evt.deleted) {
+      this.remoteDeleted.set(true);
+      this.conflictState.set({
+        message: t('form.remote_deleted', undefined, 'This item was deleted by another editor.'),
+        lastAuthor: evt.author,
+      });
+      return;
+    }
+    const localSha = this.currentFileSHA();
+    if (evt.sha && localSha && evt.sha === localSha) return;
+    if (!this.isCurrentResourceDirty()) {
+      void this.reloadCurrentFromServer(evt.author);
+    } else {
+      this.conflictState.set({
+        message: t('form.conflict_body', undefined, 'This item was modified by another editor since you opened it.'),
+        currentSha: evt.sha || this.conflictState.get()?.currentSha,
+        lastAuthor: evt.author || this.conflictState.get()?.lastAuthor,
+      });
+    }
+  }
+
+  private async reloadCurrentFromServer(author?: string) {
+    const tab = this.section || this.activeTab.get();
+    this.conflictState.set(null);
+    this.remoteDeleted.set(false);
+    try {
+      if (tab === 'templates') {
+        const sel = this.selectedTemplatePath.get();
+        const res = await fetch('/api/admin/templates', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = (data.templates ?? []) as AdminFileItem[];
+        this.templates.set(list);
+        const match = list.find((tm) => tm.name === sel);
+        if (match) this.selectTemplate(match);
+      } else if (tab === 'schemas') {
+        const sel = this.selectedSchemaName.get();
+        const res = await fetch('/api/admin/schemas', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = (data.schemas ?? []) as AdminFileItem[];
+        this.schemaFiles.set(list);
+        const match = list.find((s) => s.name === sel);
+        if (match) this.selectSchema(match);
+      } else if (tab === 'css') {
+        const sel = this.selectedCSSPath.get();
+        const res = await fetch('/api/admin/css', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = (data.files ?? []) as AdminFileItem[];
+        this.cssFiles.set(list);
+        const match = list.find((f) => f.path === sel);
+        if (match) this.cssContent.set(match.content ?? '');
+      } else if (tab === 'components') {
+        const selComp = this.selectedComponentName.get();
+        const selScope = this.selectedComponentScope.get();
+        const selPath = this.selectedComponentFilePath.get();
+        const res = await fetch('/api/admin/components', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        this.siteComponents.set(data.site ?? []);
+        this.siteWidgets.set(data.widgets ?? []);
+        this.builtinComponents.set(data.builtin ?? []);
+        const list = selScope === 'site' ? (data.site ?? []) : selScope === 'widget' ? (data.widgets ?? []) : (data.builtin ?? []);
+        const bundle = (list as AdminComponentBundle[]).find((b) => b.name === selComp);
+        const file = bundle?.files.find((f) => f.path === selPath);
+        if (file) this.componentFileContent.set(file.content ?? '');
+      }
+      this.lastAnnouncedKey = '';
+      this.syncPresence('viewing');
+      this.feedback.set({
+        ok: true,
+        text: author
+          ? t('form.remote_updated_reloaded', { author }, `Updated by ${author} — reloaded latest version.`)
+          : t('form.conflict_reloaded', undefined, 'Reloaded latest version.'),
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  private async overwriteCurrentAfterConflict() {
+    const tab = this.section || this.activeTab.get();
+    if (tab === 'templates') await this.saveTemplate(true);
+    else if (tab === 'schemas') await this.saveSchema(true);
+    else if (tab === 'css') await this.saveCSS(true);
+    else if (tab === 'components') await this.saveComponentFile(true);
   }
 
   private async loadAll() {
@@ -206,6 +419,8 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
       }
     } finally {
       this.loading.set(false);
+      this.lastAnnouncedKey = '';
+      this.syncPresence('viewing');
     }
   }
 
@@ -223,12 +438,30 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     return this.templates.get().filter((item) => !owned.has(item.name));
   }
 
+  selectCSS(item: AdminFileItem) {
+    this.selectedCSSPath.set(item.path);
+    this.cssContent.set(item.content);
+    this.conflictState.set(null);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
+    this.feedback.set(null);
+    this.lastAnnouncedKey = '';
+    this.syncPresence('viewing');
+  }
+
   selectSchema(item: AdminFileItem) {
     this.selectedSchemaName.set(item.name);
     this.schemaContent.set(item.content);
     this.schemaSubTab.set('schema');
     this.paletteSchemaName.set(item.name);
+    this.conflictState.set(null);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
     this.feedback.set(null);
+    this.lastAnnouncedKey = '';
+    this.syncPresence('viewing');
   }
 
   selectTemplate(item: AdminFileItem, paletteSchema?: string) {
@@ -237,7 +470,13 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     this.templateCssPart.set(item.css_content ?? '');
     this.templateSubTab.set('html');
     this.templateValidation.set(null);
+    this.conflictState.set(null);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
     this.feedback.set(null);
+    this.lastAnnouncedKey = '';
+    this.syncPresence('viewing');
 
     // Auto-select matching schema in drag-and-drop palette
     const schemas = schemasSignal.get();
@@ -288,24 +527,45 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     }
   }
 
-  async saveTemplate() {
+  async saveTemplate(forceOverwrite = false) {
     const path = this.selectedTemplatePath.get();
     if (!path) return;
     this.saving.set(true);
     this.feedback.set(null);
     const htmlContent = this.templateHtmlPart.get();
     const cssContent = this.templateCssPart.get();
+    const currentItem = this.templates.get().find((tm) => tm.name === path);
+    const expectedSha = forceOverwrite ? (this.conflictState.get()?.currentSha || '') : (currentItem?.sha || '');
+    const expectedCssSha = forceOverwrite ? '' : (currentItem?.css_sha || '');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const bodyPayload: Record<string, unknown> = {
+      path,
+      content: htmlContent,
+      css_content: cssContent,
+    };
+    if (expectedSha) {
+      bodyPayload.expected_sha = expectedSha;
+      headers['If-Match'] = `"${expectedSha}"`;
+    }
+    if (expectedCssSha) {
+      bodyPayload.expected_css_sha = expectedCssSha;
+    }
     try {
       const res = await fetch('/api/admin/templates/save', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path,
-          content: htmlContent,
-          css_content: cssContent,
-        }),
+        headers,
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json();
+      if (res.status === 409) {
+        this.conflictState.set({
+          message: typeof data?.error === 'string' && data.error.trim() ? data.error : t('form.conflict_body'),
+          currentSha: typeof data?.current_sha === 'string' ? data.current_sha : undefined,
+          lastAuthor: typeof data?.last_author === 'string' ? data.last_author : undefined,
+          lastDate: typeof data?.last_date === 'string' ? data.last_date : undefined,
+        });
+        return;
+      }
       if (!res.ok) {
         this.templateValidation.set({
           ok: false,
@@ -322,11 +582,23 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
         return;
       }
       this.templateValidation.set({ ok: true });
+      this.conflictState.set(null);
+      this.remoteDeleted.set(false);
       this.templates.set(
         this.templates.get().map((t) =>
-          t.name === path ? { ...t, content: htmlContent, css_content: cssContent } : t
+          t.name === path
+            ? {
+                ...t,
+                content: htmlContent,
+                css_content: cssContent,
+                sha: typeof data.sha === 'string' && data.sha ? data.sha : t.sha,
+                css_sha: typeof data.css_sha === 'string' ? data.css_sha : t.css_sha,
+              }
+            : t
         )
       );
+      this.lastAnnouncedKey = '';
+      this.syncPresence('viewing');
       this.feedback.set({ ok: true, text: `Template ${data.path} opgeslagen op Draft en direct actief.` });
     } catch {
       this.feedback.set({ ok: false, text: 'Netwerkfout bij opslaan van template.' });
@@ -335,18 +607,35 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
     }
   }
 
-  async saveSchema() {
+  async saveSchema(forceOverwrite = false) {
     const name = this.selectedSchemaName.get().trim();
     if (!name) return;
     this.saving.set(true);
     this.feedback.set(null);
+    const currentItem = this.schemaFiles.get().find((s) => s.name === name);
+    const expectedSha = forceOverwrite ? (this.conflictState.get()?.currentSha || '') : (currentItem?.sha || '');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const bodyPayload: Record<string, unknown> = { content: this.schemaContent.get() };
+    if (expectedSha) {
+      bodyPayload.expected_sha = expectedSha;
+      headers['If-Match'] = `"${expectedSha}"`;
+    }
     try {
       const res = await fetch(`/api/admin/schemas/${encodeURIComponent(name)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: this.schemaContent.get() }),
+        headers,
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json();
+      if (res.status === 409) {
+        this.conflictState.set({
+          message: typeof data?.error === 'string' && data.error.trim() ? data.error : t('form.conflict_body'),
+          currentSha: typeof data?.current_sha === 'string' ? data.current_sha : undefined,
+          lastAuthor: typeof data?.last_author === 'string' ? data.last_author : undefined,
+          lastDate: typeof data?.last_date === 'string' ? data.last_date : undefined,
+        });
+        return;
+      }
       if (!res.ok) {
         this.feedback.set({
           ok: false,
@@ -355,6 +644,8 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
         });
         return;
       }
+      this.conflictState.set(null);
+      this.remoteDeleted.set(false);
       await refreshSchemas();
       const existing = this.schemaFiles.get();
       const idx = existing.findIndex((s) => s.name === name);
@@ -364,6 +655,7 @@ export class CmsStudioEditor extends SignalWatcher(LitElement) {
         label: localized(data.schema?.label, data.schema?.labels) || name,
         labels: data.schema?.labels,
         content: this.schemaContent.get(),
+        sha: typeof data.sha === 'string' && data.sha ? data.sha : currentItem?.sha,
       };
       if (idx >= 0) {
         const next = [...existing];
@@ -513,23 +805,39 @@ fields:
     this.feedback.set({ ok: true, text: `Nieuw schema "${clean}" klaargezet — klik op Opslaan om naar Draft te committen.` });
   }
 
-  async saveCSS() {
+  async saveCSS(forceOverwrite = false) {
     const path = this.selectedCSSPath.get();
     if (!path) return;
     const current = this.cssFiles.get().find((f) => f.path === path);
     if (current?.read_only) return;
     this.saving.set(true);
     this.feedback.set(null);
+    const expectedSha = forceOverwrite ? (this.conflictState.get()?.currentSha || '') : (current?.sha || '');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const bodyPayload: Record<string, unknown> = {
+      path,
+      content: this.cssContent.get(),
+    };
+    if (expectedSha) {
+      bodyPayload.expected_sha = expectedSha;
+      headers['If-Match'] = `"${expectedSha}"`;
+    }
     try {
       const res = await fetch('/api/admin/css/save', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path,
-          content: this.cssContent.get(),
-        }),
+        headers,
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json();
+      if (res.status === 409) {
+        this.conflictState.set({
+          message: typeof data?.error === 'string' && data.error.trim() ? data.error : t('form.conflict_body'),
+          currentSha: typeof data?.current_sha === 'string' ? data.current_sha : undefined,
+          lastAuthor: typeof data?.last_author === 'string' ? data.last_author : undefined,
+          lastDate: typeof data?.last_date === 'string' ? data.last_date : undefined,
+        });
+        return;
+      }
       if (!res.ok) {
         this.feedback.set({
           ok: false,
@@ -538,9 +846,17 @@ fields:
         });
         return;
       }
+      this.conflictState.set(null);
+      this.remoteDeleted.set(false);
       this.cssFiles.set(
-        this.cssFiles.get().map((f) => (f.path === path ? { ...f, content: this.cssContent.get() } : f))
+        this.cssFiles.get().map((f) =>
+          f.path === path
+            ? { ...f, content: this.cssContent.get(), sha: typeof data.sha === 'string' && data.sha ? data.sha : f.sha }
+            : f
+        )
       );
+      this.lastAnnouncedKey = '';
+      this.syncPresence('viewing');
       this.feedback.set({ ok: true, text: `Stylesheet ${data.path} opgeslagen op Draft.` });
     } catch {
       this.feedback.set({ ok: false, text: 'Netwerkfout bij opslaan van CSS.' });
@@ -606,6 +922,12 @@ fields:
       this.selectedComponentFilePath.set('');
       this.componentFileContent.set('');
     }
+    this.conflictState.set(null);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
+    this.lastAnnouncedKey = '';
+    this.syncPresence('viewing');
   }
 
   getSelectedComponentBundle(): AdminComponentBundle | undefined {
@@ -666,25 +988,41 @@ fields:
       .catch(() => {});
   }
 
-  async saveComponentFile() {
+  async saveComponentFile(forceOverwrite = false) {
     const filePath = this.selectedComponentFilePath.get();
     if (!filePath) return;
     const bundle = this.getSelectedComponentBundle();
     const currentFile = bundle?.files.find((f) => f.path === filePath);
     if (currentFile?.read_only) return;
     const nextContent = this.componentFileContent.get();
+    const expectedSha = forceOverwrite ? (this.conflictState.get()?.currentSha || '') : (currentFile?.sha || '');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const bodyPayload: Record<string, unknown> = {
+      path: filePath,
+      content: nextContent,
+    };
+    if (expectedSha) {
+      bodyPayload.expected_sha = expectedSha;
+      headers['If-Match'] = `"${expectedSha}"`;
+    }
     this.saving.set(true);
     this.feedback.set(null);
     try {
       const res = await fetch('/api/admin/components/save', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: filePath,
-          content: nextContent,
-        }),
+        headers,
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json();
+      if (res.status === 409) {
+        this.conflictState.set({
+          message: typeof data?.error === 'string' && data.error.trim() ? data.error : t('form.conflict_body'),
+          currentSha: typeof data?.current_sha === 'string' ? data.current_sha : undefined,
+          lastAuthor: typeof data?.last_author === 'string' ? data.last_author : undefined,
+          lastDate: typeof data?.last_date === 'string' ? data.last_date : undefined,
+        });
+        return;
+      }
       if (!res.ok) {
         this.feedback.set({
           ok: false,
@@ -693,11 +1031,14 @@ fields:
         });
         return;
       }
+      this.conflictState.set(null);
+      this.remoteDeleted.set(false);
       const savedPath = data.path || filePath;
       const savedFile: AdminFileItem = {
         name: currentFile?.name || savedPath.split('/').pop() || savedPath,
         path: savedPath,
         content: nextContent,
+        sha: typeof data.sha === 'string' && data.sha ? data.sha : currentFile?.sha,
         read_only: false,
       };
       if (bundle && (bundle.scope === 'site' || bundle.scope === 'widget')) {
@@ -1093,6 +1434,65 @@ fields:
               </div>
             `
           : nothing}
+
+        <cms-presence-bar
+          .resource=${this.currentResourceKey()}
+          .canWrite=${true}
+          .lockDismissed=${this.lockDismissed.get()}
+          .takenOverBy=${this.takenOverBy.get()}
+          .onTakeover=${() => {
+            const rk = this.currentResourceKey();
+            if (!rk) return;
+            void requestLockTakeover(rk).then(() => {
+              this.lockDismissed.set(true);
+              this.takenOverBy.set('');
+            });
+          }}
+          .onDismissLock=${() => this.lockDismissed.set(true)}
+          .onDismissTakenOver=${() => this.takenOverBy.set('')}
+        ></cms-presence-bar>
+
+        ${(() => {
+          const conflict = this.conflictState.get();
+          if (!conflict) return nothing;
+          return html`
+            <div class="alert alert-error cms-conflict-alert" role="alert" aria-live="assertive" style="margin-bottom:1rem;">
+              <p style="margin:0 0 0.35rem;font-weight:600;">&#9888;&#65039; ${t('form.conflict_title')}</p>
+              <p style="margin:0;">${conflict.message}</p>
+              ${conflict.lastAuthor || conflict.lastDate
+                ? html`<p class="muted" style="margin:0.35rem 0 0;font-size:0.875rem;">
+                    ${t('form.conflict_meta', { author: conflict.lastAuthor || 'Unknown', date: conflict.lastDate || '' })}
+                  </p>`
+                : nothing}
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  ?disabled=${this.saving.get()}
+                  @click=${() => void this.reloadCurrentFromServer()}
+                >
+                  ${t('form.conflict_reload')}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-danger"
+                  ?disabled=${this.saving.get()}
+                  @click=${() => void this.overwriteCurrentAfterConflict()}
+                >
+                  ${t('form.conflict_overwrite')}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-secondary"
+                  ?disabled=${this.saving.get()}
+                  @click=${() => this.conflictState.set(null)}
+                >
+                  ${t('form.conflict_dismiss')}
+                </button>
+              </div>
+            </div>
+          `;
+        })()}
 
         ${fb
           ? html`

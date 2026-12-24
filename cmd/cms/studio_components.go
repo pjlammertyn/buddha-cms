@@ -6,6 +6,7 @@ import (
 	"buddha-cms/internal/renderer"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -126,7 +127,7 @@ func (s *cmsServer) handleAdminListComponents(w http.ResponseWriter, r *http.Req
 
 	scanBundleDir := func(repoDir, localDir, scope string) (map[string]map[string]adminFileItem, []adminComponentBundle) {
 		byComp := make(map[string]map[string]adminFileItem)
-		addFile := func(comp, fileName, repoPath, contentStr string) {
+		addFile := func(comp, fileName, repoPath, contentStr, shaStr string) {
 			ext := strings.ToLower(path.Ext(fileName))
 			if ext != ".html" && ext != ".css" && ext != ".yaml" && ext != ".yml" && ext != ".ts" {
 				return
@@ -138,6 +139,7 @@ func (s *cmsServer) handleAdminListComponents(w http.ResponseWriter, r *http.Req
 				Name:     fileName,
 				Path:     repoPath,
 				Content:  contentStr,
+				SHA:      shaStr,
 				ReadOnly: false,
 			}
 		}
@@ -153,7 +155,7 @@ func (s *cmsServer) handleAdminListComponents(w http.ResponseWriter, r *http.Req
 				if err != nil {
 					continue
 				}
-				addFile(parts[0], parts[1], p, string(fc.Content))
+				addFile(parts[0], parts[1], p, string(fc.Content), resolveFileSHA(fc, nil))
 			}
 		}
 
@@ -180,7 +182,7 @@ func (s *cmsServer) handleAdminListComponents(w http.ResponseWriter, r *http.Req
 					if err != nil {
 						continue
 					}
-					addFile(comp, se.Name(), fmt.Sprintf("%s/%s/%s", repoDir, comp, se.Name()), string(data))
+					addFile(comp, se.Name(), fmt.Sprintf("%s/%s/%s", repoDir, comp, se.Name()), string(data), gitstore.ContentSHA(data))
 				}
 			}
 		}
@@ -461,8 +463,9 @@ func (s *cmsServer) handleAdminCreateComponent(w http.ResponseWriter, r *http.Re
 func (s *cmsServer) handleAdminSaveComponentFile(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	var payload struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		Path        string `json:"path"`
+		Content     string `json:"content"`
+		ExpectedSHA string `json:"expected_sha"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
@@ -513,8 +516,20 @@ func (s *cmsServer) handleAdminSaveComponentFile(w http.ResponseWriter, r *http.
 		}
 	}
 
+	expectedSHA := strings.TrimSpace(payload.ExpectedSHA)
+	if expectedSHA == "" {
+		expectedSHA = parseIfMatchSHA(r.Header.Get("If-Match"))
+	}
+	saveCtx := s.commitContext(r)
+	if expectedSHA != "" {
+		saveCtx = gitstore.WithExpectedSHA(saveCtx, expectedSHA)
+	}
 	msg := fmt.Sprintf("components: update %s", repoPath)
-	if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, repoPath, []byte(payload.Content), msg); err != nil {
+	if err := s.store.SaveFile(saveCtx, s.draftBranch, repoPath, []byte(payload.Content), msg); err != nil {
+		if errors.Is(err, gitstore.ErrConflict) {
+			s.writeConflictJSON(w, r, repoPath, expectedSHA)
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -523,9 +538,13 @@ func (s *cmsServer) handleAdminSaveComponentFile(w http.ResponseWriter, r *http.
 	if ext == ".ts" {
 		viteTriggered = s.triggerFrontendRebuild()
 	}
+	newSHA := s.resolveSavedSHA(r.Context(), repoPath, []byte(payload.Content))
+	w.Header().Set("ETag", `"`+newSHA+`"`)
+	s.emitResourceUpdate(r, "studio:component/"+repoPath, newSHA, "ui", false)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
 		"path":         repoPath,
+		"sha":          newSHA,
 		"vite_rebuild": viteTriggered,
 	})
 }
@@ -632,6 +651,9 @@ func (s *cmsServer) handleAdminDeleteComponent(w http.ResponseWriter, r *http.Re
 	}
 
 	sort.Strings(deletedPaths)
+	for _, dp := range deletedPaths {
+		s.emitResourceUpdate(r, "studio:component/"+dp, "", "ui", true)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
 		"deleted":      name,

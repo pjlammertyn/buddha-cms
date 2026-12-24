@@ -82,6 +82,8 @@ type adminFileItem struct {
 	OverviewTemplate string            `json:"overview_template,omitempty"`
 	Content          string            `json:"content"`
 	CSSContent       string            `json:"css_content,omitempty"`
+	SHA              string            `json:"sha,omitempty"`
+	CSSSHA           string            `json:"css_sha,omitempty"`
 	ReadOnly         bool              `json:"read_only,omitempty"`
 }
 
@@ -142,6 +144,7 @@ func (s *cmsServer) handleAdminListSchemas(w http.ResponseWriter, r *http.Reques
 			DetailTemplate:   detailTmpl,
 			OverviewTemplate: overviewTmpl,
 			Content:          string(fc.Content),
+			SHA:              resolveFileSHA(fc, nil),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schemas": items})
@@ -162,7 +165,8 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var payload struct {
-		Content string `json:"content"`
+		Content     string `json:"content"`
+		ExpectedSHA string `json:"expected_sha"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
@@ -194,6 +198,21 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 	}
 
 	repoPath := fmt.Sprintf("site/schemas/%s.yaml", name)
+	expectedSHA := strings.TrimSpace(payload.ExpectedSHA)
+	if expectedSHA == "" {
+		expectedSHA = parseIfMatchSHA(r.Header.Get("If-Match"))
+	}
+	if expectedSHA != "" {
+		conflict, chkErr := s.checkFileExpectedSHA(r.Context(), repoPath, expectedSHA)
+		if chkErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": chkErr.Error()})
+			return
+		}
+		if conflict {
+			s.writeConflictJSON(w, r, repoPath, expectedSHA)
+			return
+		}
+	}
 	batch := []gitstore.BatchFile{{
 		Path:    repoPath,
 		Content: []byte(payload.Content),
@@ -264,6 +283,9 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.patchDraftCacheFile(repoPath, []byte(payload.Content))
+	newSHA := s.resolveSavedSHA(r.Context(), repoPath, []byte(payload.Content))
+	w.Header().Set("ETag", `"`+newSHA+`"`)
+	s.emitResourceUpdate(r, "studio:schema/"+name, newSHA, "ui", false)
 
 	if len(createdAssets) > 0 {
 		if isRemoteGitStore(s.store) {
@@ -286,6 +308,7 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
 		"path":              repoPath,
+		"sha":               newSHA,
 		"schema":            sc,
 		"created_templates": createdTemplates,
 	})

@@ -1,6 +1,7 @@
 import { html, nothing } from 'lit';
 import type { Signal } from '@lit-labs/signals';
 import { t } from '../../stores/admin-i18n';
+import { getOtherPresence } from '../../stores/presence-store';
 import { renderCodeEditor } from './studio-code-editor';
 import { langForFilePath } from './studio-snippets';
 import type { AdminComponentBundle } from './studio-types';
@@ -40,7 +41,11 @@ export function renderComponentsTab(host: StudioComponentsViewHost) {
     const fb = host.feedback.get();
     const pendingDelete = host.deleteConfirmComponent.get();
 
-    const renderBundleButton = (comp: AdminComponentBundle, scope: 'site' | 'widget') => html`
+    const renderBundleButton = (comp: AdminComponentBundle, scope: 'site' | 'widget') => {
+      const others = comp.files.flatMap((f) => getOtherPresence(`studio:component/${f.path}`));
+      const uniqueCount = new Set(others.map((o) => o.client_id)).size;
+      const isEditing = others.some((o) => o.mode === 'editing');
+      return html`
       <button
         type="button"
         class="studio-file-btn ${selectedScope === scope && selectedName === comp.name ? 'active' : ''}"
@@ -49,10 +54,19 @@ export function renderComponentsTab(host: StudioComponentsViewHost) {
       >
         <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;min-width:0;">
           <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${comp.name}</strong>
-          <span class="muted" style="font-size:0.7rem;white-space:nowrap;flex-shrink:0;">${comp.files.map((f) => f.name.split('.').pop()).join(' · ')}</span>
+          <span style="display:inline-flex;align-items:center;gap:0.25rem;flex-shrink:0;">
+            ${uniqueCount > 0
+              ? html`<span
+                  title=${others.map((o) => `${o.name} (${o.mode})`).join(', ')}
+                  style="font-size:0.65rem;padding:0.05rem 0.35rem;border-radius:999px;background:${isEditing ? '#fef3c7' : '#eff6ff'};color:${isEditing ? '#92400e' : '#1d4ed8'};flex-shrink:0;"
+                >${uniqueCount}</span>`
+              : nothing}
+            <span class="muted" style="font-size:0.7rem;white-space:nowrap;flex-shrink:0;">${comp.files.map((f) => f.name.split('.').pop()).join(' · ')}</span>
+          </span>
         </div>
       </button>
     `;
+    };
 
     return html`
       <div class="studio-layout studio-layout-2col">

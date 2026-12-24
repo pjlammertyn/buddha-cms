@@ -432,6 +432,9 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		s.patchDraftCacheFile(repoPath, outBytes)
 		s.scheduleSearchRebuild(sc.Name)
 		newSHA := s.resolveSavedSHA(ctx, repoPath, outBytes)
+		if resKey := resourceKeyForRepoPath([]*content.Schema{sc}, repoPath); resKey != "" {
+			s.emitResourceUpdate(r, resKey, newSHA, "mcp", false)
+		}
 		return mcpJSONResult(map[string]any{
 			"ok":     true,
 			"branch": s.draftBranch,
@@ -469,6 +472,9 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		s.deleteDraftCacheFile(repoPath)
 		s.scheduleSearchRebuild(sc.Name)
+		if resKey := resourceKeyForRepoPath([]*content.Schema{sc}, repoPath); resKey != "" {
+			s.emitResourceUpdate(r, resKey, "", "mcp", true)
+		}
 		return mcpJSONResult(map[string]any{"ok": true, "branch": s.draftBranch, "deleted": repoPath})
 
 	case "list_templates":

@@ -5,7 +5,23 @@ import '../components/cms-markdown-renderer/cms-markdown-renderer';
 import './cms-dialog';
 import './cms-media-library';
 import './cms-link-picker';
+import './cms-presence-bar';
 import { t, localized } from '../stores/admin-i18n';
+import {
+  announcePresence,
+  ensurePresenceConnected,
+  leavePresence,
+  requestLockTakeover,
+  subscribeLockTaken,
+  subscribeResourceUpdates,
+} from '../stores/presence-store';
+import {
+  cloneValue,
+  deepEqual,
+  mergeEntityThreeWay,
+  type EntitySnapshot,
+  type FieldConflict,
+} from './form/entity-merge';
 import {
   schemasSignal,
   componentsSignal,
@@ -72,6 +88,15 @@ export class CmsForm extends SignalWatcher(LitElement) {
   private loadedTargetSlug = signal<string>('');
   private isNewEntity = signal<boolean>(true);
   private conflictState = signal<ConflictState | null>(null);
+  private loadedSnapshot = signal<EntitySnapshot | null>(null);
+  private mergeConflicts = signal<FieldConflict[]>([]);
+  private remoteDeleted = signal<boolean>(false);
+  private lockDismissed = signal<boolean>(false);
+  private takenOverBy = signal<string>('');
+  private presenceUnsubs: Array<() => void> = [];
+  private lastAnnouncedKey = '';
+  private boundPresenceFocus = (e: Event) => this.handlePresenceFocus(e);
+  private boundPresenceEdit = () => this.syncPresenceState('editing');
   private slugInput = signal('');
   formValues = signal<Record<string, unknown>>({});
   bodyValue = signal('');
@@ -583,6 +608,19 @@ export class CmsForm extends SignalWatcher(LitElement) {
     super.connectedCallback();
     document.addEventListener('click', this.onDocumentClick);
     document.addEventListener('keydown', this.onDocumentKeydown);
+    this.addEventListener('focusin', this.boundPresenceFocus);
+    this.addEventListener('input', this.boundPresenceEdit);
+    this.addEventListener('change', this.boundPresenceEdit);
+    ensurePresenceConnected();
+    this.presenceUnsubs.push(
+      subscribeResourceUpdates((evt) => this.handleRemoteResourceUpdate(evt)),
+      subscribeLockTaken((evt) => {
+        if (evt.resource === this.currentResourceKey()) {
+          this.takenOverBy.set(evt.by_name || evt.by_email || 'Another editor');
+          this.lockDismissed.set(false);
+        }
+      }),
+    );
     const urlTab = new URLSearchParams(window.location.search).get('tab');
     if (urlTab === 'all' || urlTab === 'metadata' || urlTab === 'content' || urlTab === 'seo') {
       this.activeTab.set(urlTab);
@@ -629,7 +667,106 @@ export class CmsForm extends SignalWatcher(LitElement) {
   disconnectedCallback() {
     document.removeEventListener('click', this.onDocumentClick);
     document.removeEventListener('keydown', this.onDocumentKeydown);
+    this.removeEventListener('focusin', this.boundPresenceFocus);
+    this.removeEventListener('input', this.boundPresenceEdit);
+    this.removeEventListener('change', this.boundPresenceEdit);
+    for (const unsub of this.presenceUnsubs) {
+      unsub();
+    }
+    this.presenceUnsubs = [];
+    leavePresence();
     super.disconnectedCallback();
+  }
+
+  private currentResourceKey(): string {
+    if (this.isNewEntity.get()) return '';
+    const typeName = this.selectedType.get();
+    const targetSlug = this.loadedTargetSlug.get();
+    if (!typeName || !targetSlug) return '';
+    return `entity:${typeName}/${targetSlug}`;
+  }
+
+  private isFormDirty(): boolean {
+    const snap = this.loadedSnapshot.get();
+    if (!snap) return false;
+    return (
+      !deepEqual(this.formValues.get(), snap.frontmatter) ||
+      this.bodyValue.get() !== snap.body
+    );
+  }
+
+  private syncPresenceState(modeOverride?: 'viewing' | 'editing', fieldOverride?: string) {
+    const resource = this.currentResourceKey();
+    if (!resource) {
+      if (this.lastAnnouncedKey) {
+        leavePresence();
+        this.lastAnnouncedKey = '';
+      }
+      return;
+    }
+    const dirty = this.isFormDirty();
+    const mode: 'viewing' | 'editing' = dirty || modeOverride === 'editing' ? 'editing' : 'viewing';
+    const field = fieldOverride ?? '';
+    const dedupe = `${resource}|${mode}|${dirty}|${field}`;
+    if (dedupe === this.lastAnnouncedKey) return;
+    this.lastAnnouncedKey = dedupe;
+    void announcePresence({ resource, field, mode, dirty });
+  }
+
+  private handlePresenceFocus(e: Event) {
+    const el = e.target as HTMLElement | null;
+    if (!el || !this.currentResourceKey()) return;
+    const id = el.getAttribute('id') || el.getAttribute('name') || '';
+    const label = id.replace(/^f-/, '').trim();
+    if (label && label !== 'cms-type' && label !== 'cms-entity') {
+      this.syncPresenceState(this.isFormDirty() ? 'editing' : 'viewing', label);
+    }
+  }
+
+  private async handleTakeover() {
+    const resKey = this.currentResourceKey();
+    if (!resKey) return;
+    await requestLockTakeover(resKey);
+    this.lockDismissed.set(true);
+    this.takenOverBy.set('');
+  }
+
+  private handleRemoteResourceUpdate(evt: { resource: string; sha?: string; author?: string; deleted?: boolean }) {
+    const resKey = this.currentResourceKey();
+    if (!resKey || evt.resource !== resKey) return;
+    if (evt.deleted) {
+      this.remoteDeleted.set(true);
+      this.conflictState.set({
+        message: t('form.remote_deleted', undefined, 'This item was deleted by another editor.'),
+        lastAuthor: evt.author,
+      });
+      return;
+    }
+    if (evt.sha && evt.sha === this.loadedSHA.get()) {
+      return;
+    }
+    if (!this.isFormDirty()) {
+      const baseSlug = (this.slugInput.get() || this.selectedSlug.get()).trim();
+      const lang = String(this.formValues.get()['lang'] || this.selectedLang.get() || defaultLanguageSignal.get());
+      if (baseSlug) {
+        void this.loadEntityForLang(baseSlug, lang).then(() => {
+          this.feedback.set({
+            ok: true,
+            text: t(
+              'form.remote_updated_reloaded',
+              { author: evt.author || 'another editor' },
+              `Updated by ${evt.author || 'another editor'} — reloaded latest version.`,
+            ),
+          });
+        });
+      }
+      return;
+    }
+    this.conflictState.set({
+      message: t('form.conflict_body', undefined, 'This item was modified by another editor since you opened it.'),
+      currentSha: evt.sha || this.conflictState.get()?.currentSha,
+      lastAuthor: evt.author || this.conflictState.get()?.lastAuthor,
+    });
   }
 
   private async onTypeChange(typeName: string) {
@@ -645,6 +782,13 @@ export class CmsForm extends SignalWatcher(LitElement) {
     this.loadedTargetSlug.set('');
     this.isNewEntity.set(true);
     this.conflictState.set(null);
+    this.loadedSnapshot.set(null);
+    this.mergeConflicts.set([]);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
+    this.lastAnnouncedKey = '';
+    leavePresence();
     this.slugInput.set('');
     this.formValues.set(typeName === 'settings' ? {} : { lang: this.selectedLang.get() });
     this.bodyValue.set('');
@@ -669,6 +813,11 @@ export class CmsForm extends SignalWatcher(LitElement) {
       this.loadedTargetSlug.set('');
       this.isNewEntity.set(true);
       this.conflictState.set(null);
+      this.loadedSnapshot.set(null);
+      this.mergeConflicts.set([]);
+      this.remoteDeleted.set(false);
+      this.lastAnnouncedKey = '';
+      leavePresence();
       this.slugInput.set('');
       this.formValues.set(this.selectedType.get() === 'settings' ? {} : { lang });
       this.bodyValue.set('');
@@ -706,8 +855,15 @@ export class CmsForm extends SignalWatcher(LitElement) {
           this.loadedTargetSlug.set(baseSlug);
           this.isNewEntity.set(false);
           this.conflictState.set(null);
+          this.mergeConflicts.set([]);
+          this.remoteDeleted.set(false);
+          this.lockDismissed.set(false);
+          this.takenOverBy.set('');
           this.formValues.set(fbFm);
           this.bodyValue.set(fbData.body ?? '');
+          this.loadedSnapshot.set({ frontmatter: cloneValue(fbFm), body: fbData.body ?? '' });
+          this.lastAnnouncedKey = '';
+          this.syncPresenceState('viewing');
           return;
         }
       } else {
@@ -773,8 +929,15 @@ export class CmsForm extends SignalWatcher(LitElement) {
     this.loadedTargetSlug.set(targetSlug);
     this.isNewEntity.set(false);
     this.conflictState.set(null);
+    this.mergeConflicts.set([]);
+    this.remoteDeleted.set(false);
+    this.lockDismissed.set(false);
+    this.takenOverBy.set('');
     this.formValues.set(fm);
     this.bodyValue.set(data.body ?? '');
+    this.loadedSnapshot.set({ frontmatter: cloneValue(fm), body: data.body ?? '' });
+    this.lastAnnouncedKey = '';
+    this.syncPresenceState('viewing');
   }
 
   private async onEntitySelect(slug: string) {
@@ -905,10 +1068,72 @@ export class CmsForm extends SignalWatcher(LitElement) {
     const baseSlug = (this.slugInput.get() || this.selectedSlug.get()).trim();
     const lang = String(this.formValues.get()['lang'] || this.selectedLang.get() || defaultLanguageSignal.get());
     this.conflictState.set(null);
+    this.mergeConflicts.set([]);
+    this.remoteDeleted.set(false);
     this.saving.set(true);
     try {
       await this.loadEntityForLang(baseSlug, lang);
       this.feedback.set({ ok: true, text: t('form.conflict_reloaded') });
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  private async smartMergeAfterConflict() {
+    const typeName = this.selectedType.get();
+    const targetSlug = this.loadedTargetSlug.get();
+    const base = this.loadedSnapshot.get();
+    if (!typeName || !targetSlug || !base) {
+      await this.reloadLatestAfterConflict();
+      return;
+    }
+    this.saving.set(true);
+    try {
+      const res = await fetch(`/api/cms/entities/${typeName}/${targetSlug}`);
+      if (!res.ok) {
+        this.feedback.set({ ok: false, text: 'Failed to fetch latest version for merge.' });
+        return;
+      }
+      const data = await res.json();
+      const remoteFm = (data.frontmatter ?? {}) as Record<string, unknown>;
+      const remoteBody = typeof data.body === 'string' ? data.body : '';
+      const remoteSha = this.extractResponseSHA(data, res);
+      const result = mergeEntityThreeWay(
+        base,
+        { frontmatter: cloneValue(this.formValues.get()), body: this.bodyValue.get() },
+        { frontmatter: remoteFm, body: remoteBody },
+      );
+
+      this.formValues.set(result.frontmatter);
+      this.bodyValue.set(result.body);
+      if (remoteSha) {
+        this.loadedSHA.set(remoteSha);
+      }
+      this.loadedSnapshot.set({ frontmatter: cloneValue(remoteFm), body: remoteBody });
+      this.mergeConflicts.set(result.conflicts);
+
+      if (result.conflicts.length === 0) {
+        this.conflictState.set(null);
+        this.feedback.set({
+          ok: true,
+          text: t(
+            'form.conflict_merged_clean',
+            { fields: result.autoMergedFields.join(', ') || '—' },
+            `Merged remote changes cleanly (${result.autoMergedFields.join(', ') || '—'}). Review and save when ready.`,
+          ),
+        });
+      } else {
+        const conflictNames = result.conflicts.map((c) => c.field).join(', ');
+        this.conflictState.set({
+          ...this.conflictState.get(),
+          message: t(
+            'form.conflict_merged_partial',
+            { fields: conflictNames },
+            `Auto-merged non-overlapping fields. Both editors changed: ${conflictNames}. Your local edits were kept.`,
+          ),
+          currentSha: remoteSha || this.conflictState.get()?.currentSha,
+        });
+      }
     } finally {
       this.saving.set(false);
     }
@@ -1015,6 +1240,11 @@ export class CmsForm extends SignalWatcher(LitElement) {
       this.loadedTargetSlug.set(targetSlug);
       this.isNewEntity.set(false);
       this.conflictState.set(null);
+      this.mergeConflicts.set([]);
+      this.remoteDeleted.set(false);
+      this.loadedSnapshot.set({ frontmatter: cloneValue(frontmatter), body: this.bodyValue.get() });
+      this.lastAnnouncedKey = '';
+      this.syncPresenceState('viewing');
       if (typeName !== 'settings') {
         const curExisting = this.existingLangs.get();
         if (!curExisting.includes(lang)) {
@@ -1126,6 +1356,15 @@ export class CmsForm extends SignalWatcher(LitElement) {
               `
             : nothing}
         </div>
+        <cms-presence-bar
+          .resource=${this.currentResourceKey()}
+          .canWrite=${canWrite}
+          .lockDismissed=${this.lockDismissed.get()}
+          .takenOverBy=${this.takenOverBy.get()}
+          .onTakeover=${() => void this.handleTakeover()}
+          .onDismissLock=${() => this.lockDismissed.set(true)}
+          .onDismissTakenOver=${() => this.takenOverBy.set('')}
+        ></cms-presence-bar>
         ${!this.type
           ? html`
               <div class="field-group">
@@ -1341,6 +1580,7 @@ export class CmsForm extends SignalWatcher(LitElement) {
         ${(() => {
           const conflict = this.conflictState.get();
           if (!conflict) return nothing;
+          const mConflicts = this.mergeConflicts.get();
           return html`
             <div class="alert alert-error cms-conflict-alert" role="alert" aria-live="assertive">
               <p style="margin:0 0 0.35rem;font-weight:600;">&#9888;&#65039; ${t('form.conflict_title')}</p>
@@ -1350,7 +1590,25 @@ export class CmsForm extends SignalWatcher(LitElement) {
                     ${t('form.conflict_meta', { author: conflict.lastAuthor || 'Unknown', date: conflict.lastDate || '' })}
                   </p>`
                 : nothing}
+              ${mConflicts.length > 0
+                ? html`<p class="muted" style="margin:0.35rem 0 0;font-size:0.875rem;">
+                    <strong>${t('form.conflict_fields_label', undefined, 'Overlapping fields:')}</strong>
+                    ${mConflicts.map((c) => c.field).join(', ')}
+                  </p>`
+                : nothing}
               <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;">
+                ${!this.remoteDeleted.get() && this.loadedSnapshot.get()
+                  ? html`
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-secondary cms-smart-merge-btn"
+                        ?disabled=${this.saving.get()}
+                        @click=${() => void this.smartMergeAfterConflict()}
+                      >
+                        ${t('form.conflict_smart_merge', undefined, 'Smart merge')}
+                      </button>
+                    `
+                  : nothing}
                 <button
                   type="button"
                   class="btn btn-sm btn-primary"
@@ -1371,7 +1629,10 @@ export class CmsForm extends SignalWatcher(LitElement) {
                   type="button"
                   class="btn btn-sm btn-secondary"
                   ?disabled=${this.saving.get()}
-                  @click=${() => this.conflictState.set(null)}
+                  @click=${() => {
+                    this.conflictState.set(null);
+                    this.mergeConflicts.set([]);
+                  }}
                 >
                   ${t('form.conflict_dismiss')}
                 </button>

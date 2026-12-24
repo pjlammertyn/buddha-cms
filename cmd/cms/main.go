@@ -72,6 +72,7 @@ type cmsServer struct {
 	draftCacheSchemaFiles map[string][]byte
 	draftIndex            *draftindex.Index
 	lastSyncedSHA         string
+	collab                *collabHub
 
 	publishMu             sync.Mutex
 	scheduleCacheMu       sync.RWMutex
@@ -104,6 +105,9 @@ func (s *cmsServer) startBackgroundTask(fn func()) bool {
 // background Vite rebuilds and Git sync tasks to exit (bounded by ctx).
 func (s *cmsServer) Shutdown(ctx context.Context, httpSrv *http.Server) error {
 	var errs []error
+	if s.collab != nil {
+		s.collab.Close()
+	}
 	if httpSrv != nil {
 		if err := httpSrv.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
@@ -675,6 +679,7 @@ func main() {
 	srv := &cmsServer{
 		store:               store,
 		draftIndex:          draftIdx,
+		collab:              newCollabHub(),
 		rend:                rend,
 		auth:                authn,
 		mediaStore:          mediaStore,

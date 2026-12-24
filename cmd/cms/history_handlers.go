@@ -409,6 +409,13 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 		s.scheduleSearchRebuild("*")
 	}
 
+	if schemas, err := s.loadDraftSchemas(r.Context()); err == nil {
+		if resKey := resourceKeyForRepoPath(schemas, cleanPath); resKey != "" {
+			newSHA := s.resolveSavedSHA(r.Context(), cleanPath, oldFC.Content)
+			s.emitResourceUpdate(r, resKey, newSHA, "restore", false)
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"path":          cleanPath,

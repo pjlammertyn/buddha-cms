@@ -8,6 +8,8 @@ export interface AdminFileItem {
   overview_template?: string;
   content: string;
   css_content?: string;
+  sha?: string;
+  css_sha?: string;
   read_only?: boolean;
 }
 

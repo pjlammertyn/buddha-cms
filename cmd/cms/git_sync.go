@@ -486,6 +486,25 @@ func (s *cmsServer) tryDiffSyncFromGit(ctx context.Context, prevSHA, headSHA str
 		}
 	}
 
+	if s.collab != nil {
+		schemas, _ := s.loadDraftSchemas(ctx)
+		for _, p := range toFetch {
+			if resKey := resourceKeyForRepoPath(schemas, p); resKey != "" {
+				s.emitResourceUpdate(nil, resKey, s.resolveSavedSHA(ctx, p, fetched[p]), "git_sync", false)
+			}
+		}
+		for _, p := range contentToDelete {
+			if resKey := resourceKeyForRepoPath(schemas, p); resKey != "" {
+				s.emitResourceUpdate(nil, resKey, "", "git_sync", true)
+			}
+		}
+		for _, p := range assetsToDelete {
+			if resKey := resourceKeyForRepoPath(schemas, p); resKey != "" {
+				s.emitResourceUpdate(nil, resKey, "", "git_sync", true)
+			}
+		}
+	}
+
 	return changed, true, nil
 }
 

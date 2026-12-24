@@ -265,4 +265,16 @@ func (s *cmsServer) applyRevertedBatchEffects(ctx context.Context, batch []gitst
 	if needsSearchRebuild {
 		s.scheduleSearchRebuild("*")
 	}
+	if s.collab != nil {
+		schemas, _ := s.loadDraftSchemas(ctx)
+		for _, bf := range batch {
+			if resKey := resourceKeyForRepoPath(schemas, bf.Path); resKey != "" {
+				sha := ""
+				if !bf.Delete {
+					sha = s.resolveSavedSHA(ctx, bf.Path, bf.Content)
+				}
+				s.emitResourceUpdate(nil, resKey, sha, "revert", bf.Delete)
+			}
+		}
+	}
 }
