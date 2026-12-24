@@ -96,6 +96,11 @@ type Env struct {
 	GitLiveBranch  string
 	// Background Git sync interval in seconds on cmd/cms (0 disables polling; POST /api/admin/sync triggers immediate sync)
 	GitSyncIntervalSec float64
+	// Batched remote Git commit settings (0/off/false disables batching; accepts seconds or Go duration like 500ms)
+	GitCommitBatchWindowSec   float64
+	GitCommitBatchMaxDelaySec float64
+	GitCommitBatchMaxFiles    float64
+	GitCommitBatchMaxBytes    float64
 	// Feature flag: set OIDC_ENABLED=true (or pass -oidc) to require OIDC login & enforce site/content/permissions.yaml.
 	// Example Microsoft Entra ID issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
 	OidcEnabled       bool
@@ -240,6 +245,10 @@ func Load() (Env, error) {
 		{"GIT_DRAFT_BRANCH", &e.GitDraftBranch, true},
 		{"GIT_LIVE_BRANCH", &e.GitLiveBranch, true},
 		{"GIT_SYNC_INTERVAL_SEC", &e.GitSyncIntervalSec, true},
+		{"GIT_COMMIT_BATCH_WINDOW_SEC", &e.GitCommitBatchWindowSec, true},
+		{"GIT_COMMIT_BATCH_MAX_DELAY_SEC", &e.GitCommitBatchMaxDelaySec, true},
+		{"GIT_COMMIT_BATCH_MAX_FILES", &e.GitCommitBatchMaxFiles, true},
+		{"GIT_COMMIT_BATCH_MAX_BYTES", &e.GitCommitBatchMaxBytes, true},
 		{"OIDC_ENABLED", &e.OidcEnabled, true},
 		{"OIDC_ISSUER", &e.OidcIssuer, false},
 		{"OIDC_CLIENT_ID", &e.OidcClientId, false},

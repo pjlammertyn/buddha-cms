@@ -55,7 +55,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 USER $USERNAME
 WORKDIR /home/$USERNAME
 
-# Set PATH for Go, Go binaries, and user-local tools (rtk / gortex)
+# Set PATH for Go, Go binaries, and user-local tools (rtk / gortex / varlock)
 ENV GOPATH="/home/${USERNAME}/go"
 ENV PATH="/home/${USERNAME}/.local/bin:/usr/local/go/bin:${GOPATH}/bin:${PATH}"
 ENV GORTEX_DAEMON_SOCKET="/home/${USERNAME}/.gortex/cache/daemon.sock"
@@ -63,6 +63,13 @@ ENV GORTEX_DAEMON_SOCKET="/home/${USERNAME}/.gortex/cache/daemon.sock"
 # Install RTK (Rust Token Killer) and Gortex
 RUN curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh \
     && curl -fsSL https://get.gortex.dev | sh
+
+# Install Varlock CLI (standalone binary into ~/.local/bin, already on PATH)
+RUN curl -sSfL https://varlock.dev/install.sh | DO_NOT_TRACK=1 sh -s -- --dir="/home/${USERNAME}/.local/bin"
+
+# Install Delve Go debugger (required by VS Code F5 launch configs)
+RUN go install github.com/go-delve/delve/cmd/dlv@latest \
+    && go clean -cache -modcache
 
 # Disable Git credential helper inside the container
 RUN git config --global credential.helper ""
