@@ -96,6 +96,19 @@ export interface BranchDiff {
   files: DiffFile[];
 }
 
+export interface PublishSchedule {
+  active: boolean;
+  status?: 'scheduled' | 'failed' | '';
+  publish_at?: string;
+  title?: string;
+  body?: string;
+  scheduled_by?: string;
+  scheduled_name?: string;
+  scheduled_at?: string;
+  last_attempt_at?: string;
+  last_error?: string;
+}
+
 export const schemasSignal = signal<Schema[]>([]);
 export const componentsSignal = signal<ComponentSchema[]>([]);
 export const componentTemplatesSignal = signal<Record<string, string>>({});
@@ -104,6 +117,7 @@ export const languagesSignal = signal<string[]>(['nl', 'fr', 'en']);
 export const defaultLanguageSignal = signal<string>('nl');
 export const linkablePagesSignal = signal<SelectOption[]>([]);
 export const diffSignal = signal<BranchDiff | null>(null);
+export const publishScheduleSignal = signal<PublishSchedule | null>(null);
 export const authSignal = signal<AuthState | null>(null);
 export const cmsRefreshCounter = signal(0);
 
@@ -135,4 +149,11 @@ export async function refreshDiff(): Promise<void> {
   if (!res.ok) return;
   const data = await res.json();
   diffSignal.set(data);
+}
+
+export async function refreshPublishSchedule(): Promise<void> {
+  const res = await fetch('/api/review/schedule');
+  if (!res.ok) return;
+  const data = await res.json();
+  publishScheduleSignal.set(data);
 }

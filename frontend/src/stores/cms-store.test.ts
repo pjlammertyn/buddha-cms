@@ -8,8 +8,10 @@ import {
   entitiesByTypeSignal,
   languagesSignal,
   linkablePagesSignal,
+  publishScheduleSignal,
   refreshAuth,
   refreshDiff,
+  refreshPublishSchedule,
   refreshSchemas,
   schemasSignal,
 } from './cms-store';
@@ -25,6 +27,7 @@ describe('cms-store', () => {
     defaultLanguageSignal.set('nl');
     linkablePagesSignal.set([]);
     diffSignal.set(null);
+    publishScheduleSignal.set(null);
   });
 
   it('refreshAuth updates authSignal on ok response and ignores errors', async () => {
@@ -84,5 +87,24 @@ describe('cms-store', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('err', { status: 500 })));
     await refreshDiff();
     expect(diffSignal.get()).toEqual(diffPayload);
+  });
+
+  it('refreshPublishSchedule updates publishScheduleSignal on ok response and leaves prior value on failure', async () => {
+    const schedPayload = {
+      active: true,
+      status: 'scheduled' as const,
+      publish_at: '2026-12-25T10:00:00Z',
+      title: 'Holiday release',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(schedPayload), { status: 200 })),
+    );
+    await refreshPublishSchedule();
+    expect(publishScheduleSignal.get()).toEqual(schedPayload);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('err', { status: 500 })));
+    await refreshPublishSchedule();
+    expect(publishScheduleSignal.get()).toEqual(schedPayload);
   });
 });

@@ -72,6 +72,14 @@ type cmsServer struct {
 	draftCacheSchemaFiles map[string][]byte
 	draftIndex            *draftindex.Index
 	lastSyncedSHA         string
+
+	publishMu             sync.Mutex
+	scheduleCacheMu       sync.RWMutex
+	scheduleCache         *PublishSchedule
+	scheduleCacheLoaded   bool
+	scheduleCacheLoadedAt time.Time
+	scheduleWakeCh        chan struct{}
+	clockNow              func() time.Time
 }
 
 const cmsShutdownTimeout = 30 * time.Second
@@ -683,6 +691,8 @@ func main() {
 		srv.startGitSyncLoop(sigCtx, syncInterval)
 		log.Printf("git-sync: background sync enabled every %s (set GIT_SYNC_INTERVAL_SEC=0 to disable; POST /api/admin/sync for immediate sync)", syncInterval)
 	}
+	srv.startPublishSchedulerLoop(sigCtx, defaultPublishSchedulePollInterval)
+	log.Printf("publish-scheduler: background scheduler enabled every %s", defaultPublishSchedulePollInterval)
 
 	port := os.Getenv("PORT")
 	if port == "" {

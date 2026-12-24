@@ -307,7 +307,7 @@ Read and write access per content type is configured via `permissions.read`, `pe
 OIDC authentication is gated behind `-oidc` (or `OIDC_ENABLED=true`). When enabled:
 - Every `/admin/*` page and `/api/cms/*`, `/api/media*`, `/api/admin/*`, `/api/review/*`, `/api/mcp` endpoint requires a verified OIDC session (cookie or `Authorization: Bearer <jwt>`).
 - **Fail-closed RBAC:** If `content/permissions.yaml` is missing or omits an `allow:` map for a section, `AdminPermissions.AllowSection` and `ClaimRule.Allowed` **fail closed** (access is denied unless an explicit matching `allow` rule exists; `deny` always takes precedence over `allow`). Signed-in users without roles only see sections/schemas that explicitly allow access (with a **"No roles assigned — Read-only mode"** banner on `/admin/` when lacking write roles).
-- **Role-gated writes, Widgets isolation & history restore:** `content/permissions.yaml` and `schemas/*.yaml` (`permissions.write` / `permissions.deny`) enforce `allow` and `deny` claim rules on writes, deletes, and restores. Editing custom `.ts` widgets under `site/widgets/*/*.ts` requires the dedicated **`widgets`** permission (separate from `templates`) because saving triggers `node vite build` inside `cmd/cms` on Draft. `POST /api/admin/sync` and `POST /api/admin/search/rebuild` require at least one administrative/editorial section role (`templates`, `widgets`, `schemas`, `media`, or `publish`). `POST /api/admin/history/restore` blocks protected files (`permissions.yaml`, `media.yaml`), enforces content-type write claims, and runs `ValidateTemplate` before committing `.html` restores.
+- **Role-gated writes, Widgets isolation & history restore:** `content/permissions.yaml` and `schemas/*.yaml` (`permissions.write` / `permissions.deny`) enforce `allow` and `deny` claim rules on writes, deletes, and restores. Editing custom `.ts` widgets under `site/widgets/*/*.ts` requires the dedicated **`widgets`** permission (separate from `templates`) because saving triggers `node vite build` inside `cmd/cms` on Draft. `POST /api/admin/sync` and `POST /api/admin/search/rebuild` require at least one administrative/editorial section role (`templates`, `widgets`, `schemas`, `media`, or `publish`). `POST /api/admin/history/restore` blocks protected files (`permissions.yaml`, `media.yaml`, `publish-schedule.yaml`), enforces content-type write claims, and runs `ValidateTemplate` before committing `.html` restores.
 - **POST-only logout & canonical origins:** `POST /auth/logout` is required (both UI logout controls submit a `POST` form, and `/auth` is excluded from SPA prefetching/`speculationrules`). Session, OIDC transaction, and admin language cookies automatically set `Secure` behind HTTPS reverse proxies (`X-Forwarded-Proto: https` or `https://` `RedirectURL`/`SITE_URL`), and OIDC metadata uses `SITE_URL` / `RedirectURL` / validated `Host` instead of `X-Forwarded-Host`.
 
 ### Built-In Security Hardening
@@ -326,7 +326,7 @@ The default roles configured in [`content/permissions.yaml`](content/permissions
 | `cms.reader` | Explicit read-only user. Can browse all Admin sections, content, media, templates, schemas, CSS, history, and Draft→Live diffs without triggering the no-roles warning banner. |
 | `cms.editor` | Content & media author on `draft`. Can create, edit, and delete content items (`page`, `doctor`, `specialism`, `news`) and upload/delete Media Library assets. |
 | `cms.developer` | Technical studio developer on `draft`. Can edit and restore Schemas (`schemas/*.yaml`), HTML Templates (`templates/*.html`), Lit Widgets (`site/widgets/*/*.ts`, triggers Vite build), and Site CSS (`styles/custom.css`). |
-| `cms.reviewer` | Release approver. Can review `draft -> live` diffs and merge/publish approved changes to `live`. |
+| `cms.reviewer` | Release approver. Can review `draft -> live` diffs, revert pending draft changes, and trigger immediate or scheduled `draft -> live` publishing. |
 | `cms.admin` | Full CMS administrator. Write access to all content types (including `settings`), Media Library, Schemas, Templates, Widgets, Site CSS, version restore, and `draft -> live` publishing. |
 | `cms.mcp` | AI agent / MCP client gate for `POST /api/mcp`. Individual MCP tools still enforce the underlying content/template/CSS/media write roles; publishing to `live` is never exposed over MCP. |
 
@@ -345,9 +345,18 @@ The default roles configured in [`content/permissions.yaml`](content/permissions
 | Draft → Live Diff (`GET /api/review/diff`) | R | R | R | R | R | R | R *(with `cms.mcp`)* |
 | Undo Draft Changes (`POST /api/review/revert`) | — | — | — | — | **Yes** | **Yes** | **Never** |
 | Publish `Draft -> Live` (`POST /api/review/publish`) | — | — | — | — | **Yes** | **Yes** | **Never** |
+| Scheduled Publishing (`GET`/`POST`/`DELETE /api/review/schedule`) | R | R | R | R | **RW** | **RW** | **Never** |
 | MCP Server (`POST /api/mcp`) | — | — | — | — | — | — | **Yes** |
 
 > **Tip:** Users can hold multiple roles at once (for example, `cms.editor` + `cms.reviewer`, or `cms.mcp` + `cms.editor` for an AI authoring account). To inspect the exact claims and roles in your current OIDC session, visit `/api/auth/me` while signed in.
+
+### Scheduled Publishing (`Draft -> Live`)
+
+Reviewers with the `publish` permission can schedule, reschedule, or cancel a future `draft -> live` PR merge directly from the `<cms-review>` panel on `/admin/`:
+
+- **API Endpoints:** `GET /api/review/schedule` (read-only for signed-in users), `POST /api/review/schedule` (schedule/reschedule with a future RFC3339 `publish_at` timestamp, optional `title`, and optional `body`; requires pending changes and `publish` permission), and `DELETE /api/review/schedule` (cancel or dismiss a failed schedule; requires `publish` permission).
+- **Stateless Git Storage (`site/content/publish-schedule.yaml`):** Schedules are persisted on `draft` (legacy fallback: `content/publish-schedule.yaml`), hidden from `/api/review/diff`, and protected from singleton schemas, review reverts, and file history/restore.
+- **Automatic Execution & Safety:** `cmd/cms` runs a background scheduler loop (15s poll interval with immediate wake on save; 60s remote cache refresh) that deletes `publish-schedule.yaml` before calling `CreateAndMergePR` so `live` never receives it, preserves the scheduling OIDC user's commit attribution, auto-clears the schedule if no pending changes remain, and records `status: failed` with `last_error` (surfaced as a banner with **Reschedule** and **Dismiss**) without retrying infinitely. Triggering a manual `POST /api/review/publish` clears any active schedule first (and restores it if the merge fails).
 
 ### Draft-Only MCP Server for AI Agents (`POST /api/mcp`)
 
@@ -355,7 +364,7 @@ The default roles configured in [`content/permissions.yaml`](content/permissions
 - **Automatic OIDC Discovery:** Unauthenticated calls to `/api/mcp` return `401 Unauthorized` with `WWW-Authenticate: Bearer realm="cms-mcp", resource_metadata="https://<host>/.well-known/oauth-protected-resource"`, prompting MCP clients to sign in via your OIDC provider.
 - **Role-Gated (`cms.mcp`):** Access requires the `mcp` permission in [`content/permissions.yaml`](content/permissions.yaml) (`roles: [cms.mcp]`), and each tool call enforces the section/content-type RBAC rules and attributes Git commits on `draft` to the signed-in user.
 - **Optimistic Concurrency (`expected_sha`):** `get_content` returns the file's current `sha`, and `save_content` accepts an optional `expected_sha` argument to enforce atomic compare-and-swap (returning `ErrConflict` on concurrent edits instead of silently overwriting).
-- **Human-Only Merge to Live:** By design, MCP **never** exposes any `publish` / `draft -> live` merge tool. All agent edits land on `draft` and must be reviewed and merged by a human reviewer at `/admin/review/`.
+- **Human-Only Merge to Live:** By design, MCP **never** exposes any immediate or scheduled `publish` / `draft -> live` merge tool. All agent edits land on `draft` and must be reviewed and merged by a human reviewer at `/admin/review/`.
 
 ### 0. Microsoft Entra ID (Azure AD) OIDC Setup
 

@@ -257,6 +257,10 @@ func TestParseSchemaSecurityValidation(t *testing.T) {
 			yaml: "name: med\nlabel: Media\nfolder: content\nsingleton: true\nfile: content/media.yaml\n",
 		},
 		{
+			name: "target publish-schedule.yaml",
+			yaml: "name: sched\nlabel: Sched\nfolder: site/content\nsingleton: true\nfile: site/content/publish-schedule.yaml\n",
+		},
+		{
 			name: "target CI pipeline outside content",
 			yaml: "name: ci\nlabel: CI\nfolder: site/content\nsingleton: true\nfile: .gitlab-ci.yml\n",
 		},

@@ -18,7 +18,8 @@ func isProtectedContentFile(cleanPath string) bool {
 	low := strings.ToLower(strings.TrimSpace(cleanPath))
 	switch low {
 	case "site/content/permissions.yaml", "content/permissions.yaml",
-		"site/content/media.yaml", "content/media.yaml":
+		"site/content/media.yaml", "content/media.yaml",
+		"site/content/publish-schedule.yaml", "content/publish-schedule.yaml":
 		return true
 	default:
 		return false
@@ -85,7 +86,8 @@ func sanitizeHistoryRepoPath(raw string) (cleanPath string, section string, ok b
 	case (strings.HasPrefix(clean, "site/styles/themes/") || strings.HasPrefix(clean, "styles/themes/")) && strings.HasSuffix(clean, ".css"):
 		return clean, "css", true
 	case strings.HasPrefix(clean, "site/content/"), strings.HasPrefix(clean, "content/"):
-		if strings.EqualFold(clean, "site/content/permissions.yaml") || strings.EqualFold(clean, "content/permissions.yaml") {
+		if strings.EqualFold(clean, "site/content/permissions.yaml") || strings.EqualFold(clean, "content/permissions.yaml") ||
+			strings.EqualFold(clean, "site/content/publish-schedule.yaml") || strings.EqualFold(clean, "content/publish-schedule.yaml") {
 			return "", "", false
 		}
 		if !strings.HasSuffix(clean, ".md") && !strings.HasSuffix(clean, ".yaml") && !strings.HasSuffix(clean, ".yml") {

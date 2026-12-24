@@ -556,7 +556,9 @@ func ValidateSchema(s *Schema) error {
 		case "site/content/permissions.yaml", "content/permissions.yaml",
 			"site/content/permissions.yml", "content/permissions.yml",
 			"site/content/media.yaml", "content/media.yaml",
-			"site/content/media.yml", "content/media.yml":
+			"site/content/media.yml", "content/media.yml",
+			"site/content/publish-schedule.yaml", "content/publish-schedule.yaml",
+			"site/content/publish-schedule.yml", "content/publish-schedule.yml":
 			return fmt.Errorf("content: schema cannot target protected system file %q", s.SingletonFile())
 		}
 	}

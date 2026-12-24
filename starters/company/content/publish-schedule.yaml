@@ -1,0 +1,14 @@
+# Scheduled Publishing state (managed automatically by CMS Studio Review & Publish).
+# This file is optional: Buddha-CMS handles a missing or empty file safely (inactive).
+#
+# When a reviewer with `publish` permission schedules a Draft -> Live release from /admin/,
+# cmd/cms writes the active schedule here on the `draft` branch and removes it automatically
+# before merging to `live` once `publish_at` (UTC RFC3339) is reached.
+active: false
+# status: scheduled
+# publish_at: "2026-12-31T09:00:00Z"
+# title: "CMS Publish: draft -> live"
+# body: "Approved via CMS Studio review panel."
+# scheduled_by: "reviewer@example.com"
+# scheduled_name: "Site Reviewer"
+# scheduled_at: "2026-12-24T15:00:00Z"

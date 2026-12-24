@@ -27,22 +27,12 @@ func isCMSManagedPath(p string) bool {
 }
 
 func (s *cmsServer) handleReviewDiff(w http.ResponseWriter, r *http.Request) {
-	diff, err := s.store.CompareBranches(r.Context(), s.liveBranch, s.draftBranch)
+	filtered, err := s.filteredCMSDiffFiles(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	filtered := *diff
-	filtered.Files = make([]gitstore.DiffFile, 0, len(diff.Files))
-	for _, f := range diff.Files {
-		if isCMSManagedPath(f.Path) {
-			filtered.Files = append(filtered.Files, f)
-		}
-	}
-	if len(filtered.Files) == 0 {
-		filtered.AheadBy = 0
-	}
-	writeJSON(w, http.StatusOK, &filtered)
+	writeJSON(w, http.StatusOK, filtered)
 }
 
 func (s *cmsServer) handleReviewPublish(w http.ResponseWriter, r *http.Request) {
@@ -67,8 +57,24 @@ func (s *cmsServer) handleReviewPublish(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+
+	sched, schedPath, schedRaw, schedErr := s.loadPublishSchedule(r.Context())
+	shouldClearSchedule := schedErr == nil && schedPath != "" && sched != nil && (sched.Active || strings.TrimSpace(sched.Status) != "")
+	if shouldClearSchedule {
+		if delErr := s.deletePublishScheduleFile(s.commitContext(r), schedPath, "cms: clear scheduled publish before manual publish"); delErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": delErr.Error()})
+			return
+		}
+	}
+
 	pr, err := s.store.CreateAndMergePR(s.commitContext(r), s.draftBranch, s.liveBranch, req.Title, req.Body)
 	if err != nil {
+		if shouldClearSchedule {
+			_ = s.store.SaveFile(s.commitContext(r), s.draftBranch, schedPath, schedRaw, "cms: restore scheduled publish after failed manual publish")
+			s.invalidatePublishScheduleCache()
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -107,7 +113,7 @@ func (s *cmsServer) handleReviewRevert(w http.ResponseWriter, r *http.Request) {
 	pendingOrder := make([]string, 0, len(diff.Files))
 	for _, f := range diff.Files {
 		clean := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(f.Path)), "/")
-		if clean == "" || clean == "." || !isCMSManagedPath(clean) || isPermissionsFile(clean) {
+		if clean == "" || clean == "." || !isCMSManagedPath(clean) || isPermissionsFile(clean) || isPublishScheduleFile(clean) {
 			continue
 		}
 		if !pendingSet[clean] {
@@ -142,6 +148,10 @@ func (s *cmsServer) handleReviewRevert(w http.ResponseWriter, r *http.Request) {
 			}
 			if isPermissionsFile(clean) {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "permissions.yaml cannot be reverted via review API"})
+				return
+			}
+			if isPublishScheduleFile(clean) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "publish-schedule.yaml cannot be reverted via review API"})
 				return
 			}
 			if !pendingSet[clean] {

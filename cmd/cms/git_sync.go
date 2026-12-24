@@ -308,6 +308,7 @@ func (s *cmsServer) syncFromGitInternal(ctx context.Context, force bool) (int, e
 	if !force && headSHA != "" && headSHA == prevSHA {
 		return 0, nil
 	}
+	s.invalidatePublishScheduleCache()
 
 	if !force && prevSHA != "" && headSHA != "" && prevSHA != headSHA && s.isDraftCacheLoaded() {
 		changed, ok, err := s.tryDiffSyncFromGit(ctx, prevSHA, headSHA)

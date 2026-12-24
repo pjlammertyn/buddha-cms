@@ -136,6 +136,51 @@ body.admin-body {
   align-items: center;
 }
 
+.review-schedule-banner {
+  border: 1px solid var(--border, #d4d4d8);
+  border-left-width: 4px;
+  border-radius: 0.5rem;
+  padding: 0.85rem 1rem;
+  background: var(--surface, #f8fafc);
+}
+
+.review-schedule-active {
+  border-left-color: var(--primary, #0f766e);
+  background: color-mix(in srgb, var(--primary, #0f766e) 8%, var(--surface, #fff));
+}
+
+.review-schedule-failed {
+  border-left-color: #dc2626;
+  background: color-mix(in srgb, #dc2626 8%, var(--surface, #fff));
+}
+
+.review-schedule-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.review-schedule-meta {
+  margin: 0.35rem 0 0;
+  font-size: 0.875rem;
+  color: var(--muted, #475569);
+  word-break: break-word;
+}
+
+.review-schedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.review-schedule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
 .diff-patch {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8rem;

@@ -89,6 +89,9 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/review/diff", requireAPI(s.handleReviewDiff))
 	mux.HandleFunc("POST /api/review/publish", requireAPI(s.requireSectionAPI("publish", s.handleReviewPublish)))
 	mux.HandleFunc("POST /api/review/revert", requireAPI(s.requireSectionAPI("publish", s.handleReviewRevert)))
+	mux.HandleFunc("GET /api/review/schedule", requireAPI(s.handleGetReviewSchedule))
+	mux.HandleFunc("POST /api/review/schedule", requireAPI(s.requireSectionAPI("publish", s.handleSaveReviewSchedule)))
+	mux.HandleFunc("DELETE /api/review/schedule", requireAPI(s.requireSectionAPI("publish", s.handleCancelReviewSchedule)))
 
 	// Manual Pagefind Search Index Rebuild & Git Asset Sync API (Draft)
 	mux.HandleFunc("POST /api/admin/search/rebuild", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminSearchRebuild)))
