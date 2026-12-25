@@ -266,3 +266,129 @@ sections:
 		t.Fatalf("expected auth-disabled mode to allow takeover, got allowed=%v err=%v", allowed, err)
 	}
 }
+
+func TestCollabPresenceWriteLockAndLeaveOwnershipRBAC(t *testing.T) {
+	mem, err := gitstore.NewMemoryProvider()
+	if err != nil {
+		t.Fatalf("NewMemoryProvider: %v", err)
+	}
+	_ = mem.SaveFile(context.Background(), "draft", "site/schemas/page.yaml", []byte(`
+name: page
+folder: site/content/pages
+permissions:
+  read:
+    roles: [cms.reader, cms.editor]
+  write:
+    roles: [cms.editor]
+fields:
+  - name: title
+    type: text
+`), "init schema")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	hub := newCollabHubWithOptions(30*time.Second, 10*time.Second, time.Now)
+	defer hub.Close()
+	srv := &cmsServer{
+		store:       mem,
+		auth:        authn,
+		draftBranch: "draft",
+		liveBranch:  "live",
+		collab:      hub,
+	}
+	h := srv.routes()
+
+	readerSess := auth.UserSession{Sub: "reader-1", Name: "Reader", Email: "reader@example.test", Claims: map[string]any{"roles": []string{"cms.reader"}}}
+	editorSess := auth.UserSession{Sub: "editor-1", Name: "Editor", Email: "editor@example.test", Claims: map[string]any{"roles": []string{"cms.editor"}}}
+
+	postPresence := func(sess auth.UserSession, payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/presence", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		_ = authn.SetTestSessionCookie(req, sess)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Read-only user cannot acquire an advisory editing lock.
+	rec := postPresence(readerSess, map[string]any{
+		"client_id": "reader-tab",
+		"resource":  "entity:page/home-en",
+		"mode":      "editing",
+		"dirty":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reader presence downgrade, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		OK   bool          `json:"ok"`
+		Lock *ResourceLock `json:"lock"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode presence response: %v", err)
+	}
+	if out.Lock != nil {
+		t.Fatalf("expected read-only user not to acquire lock, got %+v", out.Lock)
+	}
+	pSnap, lSnap := hub.Snapshot(nil)
+	if len(lSnap) != 0 {
+		t.Fatalf("expected no locks after reader request, got %+v", lSnap)
+	}
+	entries := pSnap["entity:page/home-en"]
+	if len(entries) != 1 || entries[0].Mode != "viewing" || entries[0].Dirty {
+		t.Fatalf("expected reader presence downgraded to viewing/clean, got %+v", entries)
+	}
+
+	// 2. Authorized editor acquires the lock.
+	rec = postPresence(editorSess, map[string]any{
+		"client_id": "editor-tab",
+		"resource":  "entity:page/home-en",
+		"mode":      "editing",
+		"dirty":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for editor presence, got %d: %s", rec.Code, rec.Body.String())
+	}
+	_, lSnap = hub.Snapshot(nil)
+	if lk, ok := lSnap["entity:page/home-en"]; !ok || lk.HolderClientID != "editor-tab" {
+		t.Fatalf("expected editor-tab to hold lock, got %+v", lSnap)
+	}
+
+	// 3. Another user cannot leave/clear editor-tab's presence or lock.
+	rec = postPresence(readerSess, map[string]any{
+		"client_id": "editor-tab",
+		"action":    "leave",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for ignored cross-user leave, got %d", rec.Code)
+	}
+	pSnap, lSnap = hub.Snapshot(nil)
+	if lk, ok := lSnap["entity:page/home-en"]; !ok || lk.HolderClientID != "editor-tab" {
+		t.Fatalf("expected cross-user leave not to release editor lock, got locks=%+v presence=%+v", lSnap, pSnap)
+	}
+
+	// 4. Owning user can leave and release its own presence and lock.
+	rec = postPresence(editorSess, map[string]any{
+		"client_id": "editor-tab",
+		"action":    "leave",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for owner leave, got %d", rec.Code)
+	}
+	pSnap, lSnap = hub.Snapshot(nil)
+	if len(lSnap) != 0 {
+		t.Fatalf("expected lock cleared by owner leave, got %+v", lSnap)
+	}
+	for _, e := range pSnap["entity:page/home-en"] {
+		if e.ClientID == "editor-tab" {
+			t.Fatalf("expected editor-tab presence removed by owner leave, got %+v", pSnap["entity:page/home-en"])
+		}
+	}
+}

@@ -352,3 +352,211 @@ func TestRequireAuthPreservesReturnToAcrossOIDCLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieTypeConfusionAndAuthHardening(t *testing.T) {
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	issuer := "https://idp.example.test/application/o/cms"
+	kid := "key-1"
+
+	signJWT := func(sub, nonce string) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid, "typ": "JWT"})
+		claims, _ := json.Marshal(map[string]any{
+			"iss":   issuer,
+			"aud":   "cms-client",
+			"sub":   sub,
+			"name":  "Test User",
+			"email": "user@example.org",
+			"nonce": nonce,
+			"exp":   time.Now().Add(time.Hour).Unix(),
+		})
+		signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+		digest := sha256.Sum256([]byte(signingInput))
+		sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/application/o/cms/.well-known/openid-configuration":
+				_ = json.NewEncoder(rec).Encode(map[string]string{
+					"issuer":                 issuer,
+					"authorization_endpoint": issuer + "/authorize",
+					"token_endpoint":         issuer + "/token",
+					"jwks_uri":               issuer + "/jwks",
+				})
+			case "/application/o/cms/jwks":
+				_ = json.NewEncoder(rec).Encode(map[string]any{
+					"keys": []map[string]string{{
+						"kty": "RSA",
+						"kid": kid,
+						"alg": "RS256",
+						"n":   base64.RawURLEncoding.EncodeToString(privKey.N.Bytes()),
+						"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.E)).Bytes()),
+					}},
+				})
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	authn, err := NewAuthenticator(OIDCConfig{
+		Issuer:        issuer,
+		ClientID:      "cms-client",
+		PublicOrigin:  "https://draft.example.test",
+		SessionSecret: "super-secret-test-key",
+		HTTPClient:    client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. HandleLogin issues cms_oidc_tx with no-store headers.
+	loginReq := httptest.NewRequest(http.MethodGet, "/auth/login", nil)
+	loginRec := httptest.NewRecorder()
+	authn.HandleLogin(loginRec, loginReq)
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 from HandleLogin, got %d", loginRec.Code)
+	}
+	if got := loginRec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on HandleLogin, got %q", got)
+	}
+	var txCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == txCookieName {
+			txCookie = c
+			break
+		}
+	}
+	if txCookie == nil {
+		t.Fatal("expected cms_oidc_tx cookie")
+	}
+	// PublicOrigin https:// must mark cookies Secure even without RedirectURL or X-Forwarded-Proto.
+	if !txCookie.Secure {
+		t.Fatal("expected Secure cookie when PublicOrigin is https")
+	}
+
+	// 2. Renaming cms_oidc_tx to cms_session must be rejected by CurrentSession, RequireAuth, and RequireMCPAuth.
+	confusedReq := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	confusedReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: txCookie.Value})
+	if sess, ok := authn.CurrentSession(confusedReq); ok || sess != nil {
+		t.Fatalf("expected cms_oidc_tx renamed to cms_session to be rejected, got sess=%+v", sess)
+	}
+
+	authRec := httptest.NewRecorder()
+	authn.RequireAuth(true, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})(authRec, confusedReq)
+	if authRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 from RequireAuth for renamed tx cookie, got %d", authRec.Code)
+	}
+
+	mcpRec := httptest.NewRecorder()
+	authn.RequireMCPAuth(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})(mcpRec, confusedReq)
+	if mcpRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 from RequireMCPAuth for renamed tx cookie, got %d", mcpRec.Code)
+	}
+
+	// 3. Reverse direction: valid cms_session renamed to cms_oidc_tx must be rejected and cleared by HandleCallback.
+	validSessReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	if err := authn.SetTestSessionCookie(validSessReq, UserSession{Sub: "user-123", Email: "alice@example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	sessCookie, err := validSessReq.Cookie(sessionCookieName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cbURL := range []string{"/auth/callback?code=abc", "/auth/callback?code=abc&state=xyz"} {
+		cbReq := httptest.NewRequest(http.MethodGet, cbURL, nil)
+		cbReq.AddCookie(&http.Cookie{Name: txCookieName, Value: sessCookie.Value})
+		cbRec := httptest.NewRecorder()
+		authn.HandleCallback(cbRec, cbReq)
+		if cbRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 from HandleCallback(%s) with renamed session cookie, got %d", cbURL, cbRec.Code)
+		}
+		if got := cbRec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("expected Cache-Control: no-store on HandleCallback, got %q", got)
+		}
+		cleared := false
+		for _, c := range cbRec.Result().Cookies() {
+			if c.Name == txCookieName && c.MaxAge < 0 {
+				cleared = true
+				break
+			}
+		}
+		if !cleared {
+			t.Fatalf("expected cms_oidc_tx cookie cleared on failed HandleCallback(%s)", cbURL)
+		}
+	}
+
+	// 4. Forged/legacy session cookies signed with sessionKey missing typ, wrong typ, or empty sub must fail.
+	futureExp := time.Now().Add(time.Hour).Unix()
+	badPayloads := []map[string]any{
+		{"sub": "user-123", "exp": futureExp},
+		{"typ": cookieTypeOIDCTx, "sub": "user-123", "exp": futureExp},
+		{"typ": cookieTypeSession, "sub": "", "exp": futureExp},
+		{"typ": cookieTypeSession, "sub": "   ", "exp": futureExp},
+	}
+	for i, payload := range badPayloads {
+		tok, err := signWithKey(authn.sessionKey, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+		if sess, ok := authn.CurrentSession(req); ok || sess != nil {
+			t.Fatalf("case %d: expected invalid session payload rejected, got %+v", i, sess)
+		}
+	}
+
+	// 5. VerifyIDToken rejects empty or whitespace-only sub claims even when signature is valid.
+	for _, sub := range []string{"", "   "} {
+		if _, err := authn.VerifyIDToken(context.Background(), signJWT(sub, "n-1"), "n-1"); err == nil {
+			t.Fatalf("expected VerifyIDToken error for sub=%q", sub)
+		}
+	}
+
+	// 6. Bare Authorization: Bearer header must NOT fall back to a valid session cookie.
+	bearerReq := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	bearerReq.Header.Set("Authorization", "Bearer")
+	bearerReq.AddCookie(sessCookie)
+	if sess, ok := authn.CurrentSession(bearerReq); ok || sess != nil {
+		t.Fatalf("expected bare Authorization: Bearer to fail closed without cookie fallback, got %+v", sess)
+	}
+
+	// 7. HandleLogout and HandleMe emit Cache-Control: no-store.
+	logoutRec := httptest.NewRecorder()
+	authn.HandleLogout(logoutRec, httptest.NewRequest(http.MethodPost, "/auth/logout", nil))
+	if got := logoutRec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on HandleLogout, got %q", got)
+	}
+	meRec := httptest.NewRecorder()
+	authn.HandleMe(meRec, httptest.NewRequest(http.MethodGet, "/api/auth/me", nil))
+	if got := meRec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on HandleMe, got %q", got)
+	}
+
+	// 8. sanitizeReturnTo cleans dot-segments before blocking /auth paths.
+	if got := sanitizeReturnTo("/admin/../auth/login"); got != "/admin/" {
+		t.Fatalf("sanitizeReturnTo(/admin/../auth/login) = %q, want /admin/", got)
+	}
+
+	// 9. isSecureRequest honors https PublicOrigin without RedirectURL or X-Forwarded-Proto.
+	plainReq := httptest.NewRequest(http.MethodGet, "http://draft.example.test/admin/", nil)
+	if !authn.isSecureRequest(plainReq) {
+		t.Fatal("expected isSecureRequest to return true for https PublicOrigin")
+	}
+}

@@ -456,6 +456,15 @@ func csrfOriginProtection(next http.Handler) http.Handler {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
 				return
 			}
+			if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
+				return
+			}
+			isHTTPS := r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+			if isHTTPS && !strings.EqualFold(parsed.Scheme, "https") {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
+				return
+			}
 		}
 
 		if isJSONProtectedRoute(r.Method, r.URL.Path) {

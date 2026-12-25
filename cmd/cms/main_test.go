@@ -1262,12 +1262,30 @@ fields:
 		return out.Commits[1].SHA
 	}
 
+	adminSess := auth.UserSession{Sub: "a1", Claims: map[string]any{"roles": []string{"cms.admin"}}}
 	readerSess := auth.UserSession{Sub: "r1", Claims: map[string]any{"roles": []string{"cms.reader"}}}
 	editorSess := auth.UserSession{Sub: "e1", Claims: map[string]any{"roles": []string{"cms.editor"}}}
 	noRoleSess := auth.UserSession{Sub: "n1", Claims: map[string]any{"email": "none@example.com"}}
 
 	docV1 := getV1Ref("site/content/doctors/dr-jan-nl.md", readerSess)
-	setV1 := getV1Ref("site/content/settings.yaml", readerSess)
+	setV1 := getV1Ref("site/content/settings.yaml", adminSess)
+
+	// 0. Reader and zero-role users cannot read history, versions, or diffs for restricted settings.yaml
+	for _, sess := range []auth.UserSession{readerSess, noRoleSess} {
+		for _, urlStr := range []string{
+			"/api/admin/history?path=site/content/settings.yaml",
+			"/api/admin/history/version?path=site/content/settings.yaml&ref=" + setV1,
+			"/api/admin/history/diff?path=site/content/settings.yaml&from=" + setV1,
+		} {
+			req := httptest.NewRequest(http.MethodGet, urlStr, nil)
+			_ = authn.SetTestSessionCookie(req, sess)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 for %s on GET %s, got %d: %s", sess.Sub, urlStr, rec.Code, rec.Body.String())
+			}
+		}
+	}
 
 	// 1. Attempting to inspect or restore permissions.yaml is blocked
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/history/restore", strings.NewReader(`{"path":"site/content/permissions.yaml","ref":"v1"}`))
@@ -1390,6 +1408,15 @@ func TestP2SecurityHeadersCSRFOriginAndPostLogout(t *testing.T) {
 		t.Fatalf("expected 403 for mismatched Origin, got %d", origRec.Code)
 	}
 
+	// 4b. HTTP Origin on HTTPS request rejected with 403 (scheme downgrade)
+	schemeReq := httptest.NewRequest(http.MethodPost, "https://cms.example.test/api/admin/sync", nil)
+	schemeReq.Header.Set("Origin", "http://cms.example.test")
+	schemeRec := httptest.NewRecorder()
+	h.ServeHTTP(schemeRec, schemeReq)
+	if schemeRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for http Origin on https request, got %d", schemeRec.Code)
+	}
+
 	// 5. Simple text/plain Content-Type on JSON API rejected with 415
 	ctReq := httptest.NewRequest(http.MethodPost, "https://cms.example.test/api/admin/sync", strings.NewReader("{}"))
 	ctReq.Header.Set("Content-Type", "text/plain")
@@ -1397,6 +1424,72 @@ func TestP2SecurityHeadersCSRFOriginAndPostLogout(t *testing.T) {
 	h.ServeHTTP(ctRec, ctReq)
 	if ctRec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected 415 for text/plain on JSON API, got %d", ctRec.Code)
+	}
+}
+
+type oidcTestRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f oidcTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestOIDCTxCookieCannotBypassCMSAuth(t *testing.T) {
+	srv := newTestCMSServer(t)
+	issuer := "https://idp.example.test/cms"
+	fakeClient := &http.Client{
+		Transport: oidcTestRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
+				_ = json.NewEncoder(rec).Encode(map[string]string{
+					"issuer":                 issuer,
+					"authorization_endpoint": issuer + "/authorize",
+					"token_endpoint":         issuer + "/token",
+					"jwks_uri":               issuer + "/jwks",
+				})
+				return rec.Result(), nil
+			}
+			rec.WriteHeader(http.StatusNotFound)
+			return rec.Result(), nil
+		}),
+	}
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        issuer,
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret-key",
+		HTTPClient:    fakeClient,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, "https://cms.example.test/auth/login", nil))
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 from /auth/login, got %d", loginRec.Code)
+	}
+	var txVal string
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == "cms_oidc_tx" {
+			txVal = c.Value
+			break
+		}
+	}
+	if txVal == "" {
+		t.Fatal("expected cms_oidc_tx cookie from /auth/login")
+	}
+
+	for _, ep := range []string{"/api/cms/schemas", "/api/admin/templates", "/api/cms/entities/doctor/dr-jan"} {
+		req := httptest.NewRequest(http.MethodGet, "https://cms.example.test"+ep, nil)
+		req.AddCookie(&http.Cookie{Name: "cms_session", Value: txVal})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on GET %s with renamed tx cookie, got %d: %s", ep, rec.Code, rec.Body.String())
+		}
 	}
 }
 

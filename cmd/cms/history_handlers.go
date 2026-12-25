@@ -125,8 +125,34 @@ func resolveContentSchemaForPath(schemas []*content.Schema, cleanPath string) *c
 }
 
 func (s *cmsServer) checkHistoryPermission(w http.ResponseWriter, r *http.Request, cleanPath, section string) bool {
-	// Viewing file history/diff is read-only (allowed for all signed-in admin users).
+	// Viewing history/diff for non-content sections (templates, schemas, widgets, css)
+	// is read-only for all signed-in admin users. Content files enforce schema read RBAC.
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if section != "" {
+			return true
+		}
+		if strings.EqualFold(cleanPath, "site/content/media.yaml") || strings.EqualFold(cleanPath, "content/media.yaml") {
+			return true
+		}
+		schemas, err := s.loadDraftSchemas(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return false
+		}
+		matchedSchema := resolveContentSchemaForPath(schemas, cleanPath)
+		if matchedSchema == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden: cannot read unmanaged content file"})
+			return false
+		}
+		allowed, err := s.checkSchemaAccess(r.Context(), r, matchedSchema.Name, false)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return false
+		}
+		if !allowed {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden: insufficient OIDC claims for content type " + matchedSchema.Name})
+			return false
+		}
 		return true
 	}
 	if isProtectedContentFile(cleanPath) {

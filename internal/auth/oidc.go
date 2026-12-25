@@ -2,15 +2,18 @@ package auth
 
 import (
 	"context"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +25,13 @@ import (
 const (
 	txCookieName      = "cms_oidc_tx"
 	sessionCookieName = "cms_session"
+
+	cookieTypeSession = "session"
+	cookieTypeOIDCTx  = "oidc_tx"
+
+	cookieHKDFSalt    = "buddha-cms-auth-hkdf-v1"
+	cookieInfoSession = "buddha-cms:cookie:session:v1"
+	cookieInfoOIDCTx  = "buddha-cms:cookie:oidc_tx:v1"
 )
 
 // OIDCConfig configures OpenID Connect authentication for the CMS.
@@ -45,7 +55,13 @@ type UserSession struct {
 	ExpiresAt int64          `json:"exp"`
 }
 
+type signedSessionCookie struct {
+	Typ string `json:"typ"`
+	UserSession
+}
+
 type txState struct {
+	Typ          string `json:"typ"`
 	State        string `json:"state"`
 	Nonce        string `json:"nonce"`
 	CodeVerifier string `json:"code_verifier"`
@@ -65,7 +81,8 @@ func sanitizeReturnTo(raw string) string {
 	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" || !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
 		return "/admin/"
 	}
-	if parsed.Path == "/auth" || strings.HasPrefix(parsed.Path, "/auth/") {
+	cleanPath := path.Clean(parsed.Path)
+	if cleanPath == "/auth" || strings.HasPrefix(cleanPath, "/auth/") {
 		return "/admin/"
 	}
 	return parsed.RequestURI()
@@ -77,6 +94,7 @@ type Authenticator struct {
 	cfg        OIDCConfig
 	enabled    bool
 	sessionKey []byte
+	txKey      []byte
 	client     *http.Client
 	mu         sync.Mutex
 	provider   *oidc.Provider
@@ -93,22 +111,31 @@ func NewAuthenticator(cfg OIDCConfig) (*Authenticator, error) {
 		cfg.Scopes = "openid profile email"
 	}
 
-	var key []byte
+	var ikm []byte
 	if cfg.SessionSecret != "" {
-		sum := sha256.Sum256([]byte(cfg.SessionSecret))
-		key = sum[:]
+		ikm = []byte(cfg.SessionSecret)
 	} else {
-		key = make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
+		ikm = make([]byte, 32)
+		if _, err := rand.Read(ikm); err != nil {
 			return nil, fmt.Errorf("auth: generate ephemeral session key: %w", err)
 		}
+	}
+
+	sessionKey, err := hkdf.Key(sha256.New, ikm, []byte(cookieHKDFSalt), cookieInfoSession, 32)
+	if err != nil {
+		return nil, fmt.Errorf("auth: derive session key: %w", err)
+	}
+	txKey, err := hkdf.Key(sha256.New, ikm, []byte(cookieHKDFSalt), cookieInfoOIDCTx, 32)
+	if err != nil {
+		return nil, fmt.Errorf("auth: derive tx key: %w", err)
 	}
 
 	enabled := strings.TrimSpace(cfg.Issuer) != "" && strings.TrimSpace(cfg.ClientID) != ""
 	return &Authenticator{
 		cfg:        cfg,
 		enabled:    enabled,
-		sessionKey: key,
+		sessionKey: sessionKey,
+		txKey:      txKey,
 		client:     cfg.HTTPClient,
 	}, nil
 }
@@ -165,24 +192,30 @@ func randomBase64URL(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func (a *Authenticator) signPayload(v any) (string, error) {
+func setNoStoreHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("Pragma", "no-cache")
+}
+
+func signWithKey(key []byte, v any) (string, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
 	payload := base64.RawURLEncoding.EncodeToString(raw)
-	mac := hmac.New(sha256.New, a.sessionKey)
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(payload))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return payload + "." + sig, nil
 }
 
-func (a *Authenticator) verifyPayload(token string, dst any) error {
+func verifyWithKey(key []byte, token string, dst any) error {
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 {
 		return errors.New("auth: malformed cookie token")
 	}
-	mac := hmac.New(sha256.New, a.sessionKey)
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(parts[0]))
 	expectedSig := mac.Sum(nil)
 	actualSig, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -199,6 +232,65 @@ func (a *Authenticator) verifyPayload(token string, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
+func (a *Authenticator) signSession(sess UserSession) (string, error) {
+	if strings.TrimSpace(sess.Sub) == "" {
+		return "", errors.New("auth: empty session subject")
+	}
+	if sess.ExpiresAt <= 0 {
+		return "", errors.New("auth: missing session expiry")
+	}
+	return signWithKey(a.sessionKey, signedSessionCookie{
+		Typ:         cookieTypeSession,
+		UserSession: sess,
+	})
+}
+
+func (a *Authenticator) verifySession(token string) (*UserSession, error) {
+	var env signedSessionCookie
+	if err := verifyWithKey(a.sessionKey, token, &env); err != nil {
+		return nil, err
+	}
+	if env.Typ != cookieTypeSession {
+		return nil, errors.New("auth: invalid session cookie type")
+	}
+	if strings.TrimSpace(env.Sub) == "" {
+		return nil, errors.New("auth: empty session subject")
+	}
+	if env.ExpiresAt <= time.Now().Unix() {
+		return nil, errors.New("auth: session expired")
+	}
+	sess := env.UserSession
+	return &sess, nil
+}
+
+func (a *Authenticator) signTx(tx txState) (string, error) {
+	tx.Typ = cookieTypeOIDCTx
+	if tx.State == "" || tx.Nonce == "" || tx.CodeVerifier == "" {
+		return "", errors.New("auth: incomplete OIDC transaction state")
+	}
+	if tx.ExpiresAt <= 0 {
+		return "", errors.New("auth: missing OIDC transaction expiry")
+	}
+	return signWithKey(a.txKey, tx)
+}
+
+func (a *Authenticator) verifyTx(token string) (*txState, error) {
+	var tx txState
+	if err := verifyWithKey(a.txKey, token, &tx); err != nil {
+		return nil, err
+	}
+	if tx.Typ != cookieTypeOIDCTx {
+		return nil, errors.New("auth: invalid OIDC transaction cookie type")
+	}
+	if tx.State == "" || tx.Nonce == "" || tx.CodeVerifier == "" {
+		return nil, errors.New("auth: incomplete OIDC transaction state")
+	}
+	if tx.ExpiresAt <= time.Now().Unix() {
+		return nil, errors.New("auth: expired OIDC transaction")
+	}
+	return &tx, nil
+}
+
 // VerifyIDToken validates a raw OIDC ID token using coreos/go-oidc/v3 and checks the nonce.
 func (a *Authenticator) VerifyIDToken(ctx context.Context, rawJWT, expectedNonce string) (*UserSession, error) {
 	_, verifier, err := a.initProvider(ctx)
@@ -211,7 +303,10 @@ func (a *Authenticator) VerifyIDToken(ctx context.Context, rawJWT, expectedNonce
 	if err != nil {
 		return nil, fmt.Errorf("auth: verify id_token: %w", err)
 	}
-	if expectedNonce != "" && idToken.Nonce != expectedNonce {
+	if strings.TrimSpace(idToken.Subject) == "" {
+		return nil, errors.New("auth: missing subject claim")
+	}
+	if expectedNonce != "" && subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(expectedNonce)) != 1 {
 		return nil, errors.New("auth: nonce mismatch")
 	}
 
@@ -352,11 +447,16 @@ func (a *Authenticator) isSecureRequest(r *http.Request) bool {
 	if r != nil && (r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
 		return true
 	}
-	return a != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.cfg.RedirectURL)), "https://")
+	if a == nil {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.cfg.RedirectURL)), "https://") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.cfg.PublicOrigin)), "https://")
 }
 
 // HandleLogin initiates the OIDC Authorization Code + PKCE redirect.
 func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w)
 	returnTo := sanitizeReturnTo(r.URL.Query().Get("next"))
 	if !a.Enabled() {
 		http.Redirect(w, r, returnTo, http.StatusFound)
@@ -380,7 +480,7 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	verifier := oauth2.GenerateVerifier()
 
-	txToken, err := a.signPayload(txState{
+	txToken, err := a.signTx(txState{
 		State:        state,
 		Nonce:        nonce,
 		CodeVerifier: verifier,
@@ -413,9 +513,15 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 // HandleCallback completes the OIDC code exchange, verifies the ID token, and sets the session cookie.
 func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w)
 	if !a.Enabled() {
 		http.Redirect(w, r, "/admin/", http.StatusFound)
 		return
+	}
+
+	secureCookie := a.isSecureRequest(r)
+	clearTxCookie := func() {
+		http.SetCookie(w, &http.Cookie{Name: txCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secureCookie, MaxAge: -1})
 	}
 
 	cookie, err := r.Cookie(txCookieName)
@@ -423,18 +529,21 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing OIDC transaction cookie", http.StatusBadRequest)
 		return
 	}
-	var tx txState
-	if err := a.verifyPayload(cookie.Value, &tx); err != nil || tx.ExpiresAt < time.Now().Unix() {
+	tx, err := a.verifyTx(cookie.Value)
+	if err != nil {
+		clearTxCookie()
 		http.Error(w, "invalid or expired OIDC transaction", http.StatusBadRequest)
 		return
 	}
-	if r.URL.Query().Get("state") != tx.State {
+	if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("state")), []byte(tx.State)) != 1 {
+		clearTxCookie()
 		http.Error(w, "OIDC state mismatch", http.StatusBadRequest)
 		return
 	}
 
 	code := r.URL.Query().Get("code")
 	if code == "" {
+		clearTxCookie()
 		http.Error(w, "missing authorization code", http.StatusBadRequest)
 		return
 	}
@@ -449,30 +558,33 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	oauthCfg := a.oauth2Config(provider, r)
 	oauthToken, err := oauthCfg.Exchange(oidcCtx, code, oauth2.VerifierOption(tx.CodeVerifier))
 	if err != nil {
+		clearTxCookie()
 		http.Error(w, "token exchange failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 
 	rawIDToken, ok := oauthToken.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
+		clearTxCookie()
 		http.Error(w, "missing id_token in token response", http.StatusBadGateway)
 		return
 	}
 
 	sess, err := a.VerifyIDToken(r.Context(), rawIDToken, tx.Nonce)
 	if err != nil {
+		clearTxCookie()
 		http.Error(w, "ID token verification failed: "+err.Error(), http.StatusUnauthorized)
 		return
 	}
 
-	sessToken, err := a.signPayload(sess)
+	sessToken, err := a.signSession(*sess)
 	if err != nil {
+		clearTxCookie()
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	secureCookie := a.isSecureRequest(r)
-	http.SetCookie(w, &http.Cookie{Name: txCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secureCookie, MaxAge: -1})
+	clearTxCookie()
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    sessToken,
@@ -488,6 +600,7 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 // HandleLogout clears the CMS session cookie.
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w)
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -513,8 +626,11 @@ func (a *Authenticator) CurrentSession(r *http.Request) (*UserSession, bool) {
 		}, true
 	}
 
-	if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-		rawJWT := strings.TrimSpace(authz[7:])
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); strings.EqualFold(authz, "Bearer") || (len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ")) {
+		rawJWT := ""
+		if len(authz) > 7 {
+			rawJWT = strings.TrimSpace(authz[7:])
+		}
 		if rawJWT != "" {
 			if sess, err := a.VerifyBearerToken(r.Context(), rawJWT); err == nil && sess != nil {
 				return sess, true
@@ -527,18 +643,16 @@ func (a *Authenticator) CurrentSession(r *http.Request) (*UserSession, bool) {
 	if err != nil {
 		return nil, false
 	}
-	var sess UserSession
-	if err := a.verifyPayload(cookie.Value, &sess); err != nil {
+	sess, err := a.verifySession(cookie.Value)
+	if err != nil {
 		return nil, false
 	}
-	if sess.ExpiresAt <= time.Now().Unix() {
-		return nil, false
-	}
-	return &sess, true
+	return sess, true
 }
 
 // HandleMe returns the current authentication status and user claims as JSON.
 func (a *Authenticator) HandleMe(w http.ResponseWriter, r *http.Request) {
+	setNoStoreHeaders(w)
 	w.Header().Set("Content-Type", "application/json")
 	sess, ok := a.CurrentSession(r)
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -581,7 +695,7 @@ func (a *Authenticator) SetTestSessionCookie(req *http.Request, sess UserSession
 	if sess.ExpiresAt == 0 {
 		sess.ExpiresAt = time.Now().Add(time.Hour).Unix()
 	}
-	tok, err := a.signPayload(sess)
+	tok, err := a.signSession(sess)
 	if err != nil {
 		return err
 	}

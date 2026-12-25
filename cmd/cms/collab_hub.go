@@ -426,6 +426,43 @@ func (h *collabHub) Leave(clientID string) {
 	h.dispatch(subs, events)
 }
 
+// LeaveOwned removes a tab's presence and releases any advisory lock it holds only when owned by userID.
+func (h *collabHub) LeaveOwned(clientID, userID string) {
+	if clientID == "" || userID == "" {
+		return
+	}
+	var events []collabEvent
+
+	h.mu.Lock()
+	var oldResource string
+	if prev, ok := h.presence[clientID]; ok && prev.UserID == userID {
+		oldResource = prev.Resource
+		delete(h.presence, clientID)
+	}
+	if oldResource != "" {
+		events = append(events, h.buildPresenceEventLocked(oldResource))
+	}
+	for res, lk := range h.locks {
+		if lk.HolderClientID == clientID && lk.HolderUserID == userID {
+			delete(h.locks, res)
+			events = append(events, collabEvent{
+				Type:     "lock",
+				Resource: res,
+				Payload: map[string]any{
+					"resource": res,
+					"lock":     nil,
+				},
+			})
+		}
+	}
+	subs := h.snapshotSubsLocked()
+	h.mu.Unlock()
+
+	if len(events) > 0 {
+		h.dispatch(subs, events)
+	}
+}
+
 // Takeover transfers the advisory lock on resource to requester and emits lock_taken to the prior holder.
 func (h *collabHub) Takeover(resource string, requester PresenceEntry) (ResourceLock, string) {
 	now := h.nowFn()
@@ -863,7 +900,12 @@ func (s *cmsServer) handleAdminPresence(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if strings.EqualFold(strings.TrimSpace(payload.Action), "leave") {
-		s.collab.Leave(clientID)
+		if s.auth != nil && s.auth.Enabled() {
+			userID, _, _ := s.resolveCollabIdentity(r, clientID, "")
+			s.collab.LeaveOwned(clientID, userID)
+		} else {
+			s.collab.Leave(clientID)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
@@ -873,15 +915,21 @@ func (s *cmsServer) handleAdminPresence(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid resource key"})
 		return
 	}
-	if !s.canObserveResource(r.Context(), s.userClaims(r), resource) {
+	claims := s.userClaims(r)
+	if !s.canObserveResource(r.Context(), claims, resource) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient claims for resource"})
 		return
 	}
 
 	userID, name, email := s.resolveCollabIdentity(r, clientID, payload.DisplayName)
 	mode := "viewing"
-	if strings.EqualFold(strings.TrimSpace(payload.Mode), "editing") || payload.Dirty {
-		mode = "editing"
+	dirty := payload.Dirty
+	if strings.EqualFold(strings.TrimSpace(payload.Mode), "editing") || dirty {
+		if canWrite, err := s.canWriteResource(r.Context(), claims, resource); err == nil && canWrite {
+			mode = "editing"
+		} else {
+			dirty = false
+		}
 	}
 
 	lock := s.collab.UpsertPresence(PresenceEntry{
@@ -892,7 +940,7 @@ func (s *cmsServer) handleAdminPresence(w http.ResponseWriter, r *http.Request) 
 		Resource: resource,
 		Field:    sanitizeBoundedString(payload.Field, maxPresenceFieldLen),
 		Mode:     mode,
-		Dirty:    payload.Dirty,
+		Dirty:    dirty,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
