@@ -2,7 +2,7 @@
 # Note: cmd/api and internal/api are intentionally excluded so the dynamic public Site API
 # runs in its own isolated container (cmd/api/Dockerfile).
 
-FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
+FROM docker.io/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -24,7 +24,7 @@ COPY internal/renderer ./internal/renderer
 COPY internal/searchindex ./internal/searchindex
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/cms ./cmd/cms
 
-FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+FROM docker.io/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 LABEL org.opencontainers.image.title="Buddha-CMS Admin & Live Preview" \
       org.opencontainers.image.description="Buddha-CMS — Be zen with your website security." \
       org.opencontainers.image.source="https://github.com/pjlammertyn/buddha-cms" \
