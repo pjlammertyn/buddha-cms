@@ -64,8 +64,8 @@ func sanitizeSiteComponentFilePath(raw string) (compName, fileName, repoPath str
 }
 
 var (
-	importMetaGlobRegex = regexp.MustCompile(`\bimport\s*\.\s*meta\s*\.\s*glob(?:Eager)?\b`)
-	tsSpecifierRegex    = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(?:'([^']*)'|"([^"]*)"|` + "`([^`]*)`" + `)`)
+	importMetaRegex  = regexp.MustCompile(`\bimport\s*\.\s*meta\b`)
+	tsSpecifierRegex = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(?:'([^']*)'|"([^"]*)"|` + "`([^`]*)`" + `)`)
 )
 
 var nodeBuiltinModules = map[string]bool{
@@ -81,12 +81,13 @@ var nodeBuiltinModules = map[string]bool{
 	"worker_threads": true, "zlib": true,
 }
 
-// validateWidgetTypeScript performs pre-save validation on custom site widget/component
-// TypeScript files to reject disallowed import specifiers and dynamic glob imports.
-// Vite's realpath confinement plugin remains the authoritative bundler-time guard.
+// validateWidgetTypeScript performs pre-save defense-in-depth validation on custom site
+// widget/component TypeScript files to reject disallowed import specifiers and import.meta usage.
+// Neither pre-save validation nor Vite hooks are a security boundary; the isolated, secret-less
+// cmd/widget-builder sidecar (WIDGET_BUILDER_URL) is the authoritative isolation boundary.
 func validateWidgetTypeScript(src string) error {
-	if importMetaGlobRegex.MatchString(src) {
-		return errors.New("import.meta.glob is forbidden in site widgets/components")
+	if importMetaRegex.MatchString(src) {
+		return errors.New("import.meta is forbidden in site widgets/components")
 	}
 	for _, m := range tsSpecifierRegex.FindAllStringSubmatch(src, -1) {
 		spec := m[1]
@@ -333,6 +334,10 @@ func (s *cmsServer) triggerFrontendRebuild() bool {
 				log.Printf("studio: remote widget rebuild complete and asset manifest reloaded")
 			}
 		})
+	}
+	if s.auth != nil && s.auth.Enabled() {
+		log.Printf("studio: refusing in-process Vite widget rebuild while OIDC is enabled without WIDGET_BUILDER_URL; configure the isolated widget-builder sidecar or set WIDGET_BUILD_ENABLED=false")
+		return false
 	}
 	if strings.TrimSpace(s.frontendDir) == "" {
 		return false

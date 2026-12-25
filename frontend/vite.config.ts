@@ -194,7 +194,7 @@ export const SITE_IMPORT_BLOCKED_PREFIX = '[buddha-cms security]';
 
 const JS_OR_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
 const CSS_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|postcss)$/i;
-const IMPORT_META_GLOB_RE = /\bimport\s*\.\s*meta\s*\.\s*glob(?:Eager)?\b/;
+const IMPORT_META_RE = /\bimport\s*\.\s*meta\b/;
 
 const NODE_BUILTINS = new Set<string>();
 for (const mod of builtinModules) {
@@ -305,6 +305,190 @@ function isCSSFile(filePath: string): boolean {
   return CSS_EXT_RE.test(filePath);
 }
 
+function stripCSSComments(code: string): string {
+  return code.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+function unescapeCSS(code: string): string {
+  return code
+    .replace(/\\(?:\r\n|\r|\n|\f)/g, '')
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_match, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) {
+        return '\0';
+      }
+      return String.fromCodePoint(cp);
+    })
+    .replace(/\\([^\r\n\f])/g, '$1');
+}
+
+function extractImageSetBodies(css: string): string[] {
+  const bodies: string[] = [];
+  const startRe = /(?:-webkit-)?image-set\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = startRe.exec(css)) !== null) {
+    let depth = 1;
+    let i = match.index + match[0].length;
+    const bodyStart = i;
+    let quote: string | null = null;
+    while (i < css.length && depth > 0) {
+      const ch = css[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else {
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+      }
+      i++;
+    }
+    bodies.push(css.slice(bodyStart, depth === 0 ? i - 1 : i));
+  }
+  return bodies;
+}
+
+function validateCSSRef(
+  rawRef: string,
+  kind: 'url' | 'image-set' | 'import',
+  cssFilePath: string,
+  ownerRoot: string,
+): void {
+  const trimmed = rawRef.trim();
+  if (!trimmed) return;
+
+  if (
+    trimmed.includes('\\') ||
+    trimmed.includes('\0') ||
+    /%2e%2e|%2f|%5c/i.test(trimmed) ||
+    /^file:/i.test(trimmed) ||
+    trimmed.startsWith('/@fs/')
+  ) {
+    throw new Error(
+      `${SITE_IMPORT_BLOCKED_PREFIX} Disallowed CSS ${kind} reference in site widget/component: ${rawRef}`,
+    );
+  }
+
+  const noQuery = stripQueryAndHash(trimmed);
+  if (kind === 'url' || kind === 'image-set') {
+    if (
+      trimmed.startsWith('#') ||
+      /^data:/i.test(trimmed) ||
+      /^https?:\/\//i.test(trimmed)
+    ) {
+      return;
+    }
+  } else if (
+    trimmed.startsWith('#') ||
+    /^data:/i.test(trimmed) ||
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith('//') ||
+    noQuery.startsWith('/') ||
+    path.isAbsolute(noQuery)
+  ) {
+    throw new Error(
+      `${SITE_IMPORT_BLOCKED_PREFIX} Disallowed CSS @import target in site widget/component: ${rawRef}`,
+    );
+  }
+
+  if (trimmed.startsWith('//')) {
+    throw new Error(
+      `${SITE_IMPORT_BLOCKED_PREFIX} Protocol-relative CSS ${kind} reference is forbidden: ${rawRef}`,
+    );
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(noQuery);
+  } catch {
+    throw new Error(
+      `${SITE_IMPORT_BLOCKED_PREFIX} Malformed percent-encoding in CSS ${kind} reference: ${rawRef}`,
+    );
+  }
+
+  if (
+    decoded.includes('\\') ||
+    decoded.includes('\0') ||
+    /^file:/i.test(decoded) ||
+    decoded.startsWith('/@fs/')
+  ) {
+    throw new Error(
+      `${SITE_IMPORT_BLOCKED_PREFIX} Disallowed CSS ${kind} reference in site widget/component: ${rawRef}`,
+    );
+  }
+
+  if (decoded.startsWith('/')) {
+    const norm = path.posix.normalize(decoded);
+    const hasDotDot = decoded.split('/').includes('..') || norm.split('/').includes('..');
+    if (
+      hasDotDot ||
+      (!norm.startsWith('/static/') && !norm.startsWith('/styles/')) ||
+      fsSync.existsSync(decoded) ||
+      fsSync.existsSync(norm)
+    ) {
+      throw new Error(
+        `${SITE_IMPORT_BLOCKED_PREFIX} Blocked CSS ${kind} root-relative path in site widget/component: ${rawRef}`,
+      );
+    }
+    return;
+  }
+
+  if (path.isAbsolute(decoded)) {
+    throw new Error(
+      `${SITE_IMPORT_BLOCKED_PREFIX} Blocked absolute CSS ${kind} path in site widget/component: ${rawRef}`,
+    );
+  }
+
+  const resolved = path.resolve(path.dirname(cssFilePath), decoded);
+  if (!isWithinRoot(resolved, ownerRoot)) {
+    throw new Error(
+      `${SITE_IMPORT_BLOCKED_PREFIX} CSS ${kind} reference escapes site root: ${rawRef}`,
+    );
+  }
+}
+
+export function validateSiteCSSAssets(
+  code: string,
+  cssFilePath: string,
+  ownerRoot: string,
+): void {
+  const stripped = stripCSSComments(code);
+  const views = [stripped];
+  const unescaped = unescapeCSS(stripped);
+  if (unescaped !== stripped) {
+    views.push(unescaped);
+  }
+
+  const urlRe = /\burl\s*\(\s*(?:'([^']*)'|"([^"]*)"|([^)'"\s]+))\s*\)/gi;
+  const importRe =
+    /@import\s+(?:url\s*\(\s*(?:'([^']*)'|"([^"]*)"|([^)'"\s]+))\s*\)|'([^']*)'|"([^"]*)")/gi;
+  const quotedRe = /'([^']*)'|"([^"]*)"/g;
+
+  for (const view of views) {
+    let m: RegExpExecArray | null;
+    urlRe.lastIndex = 0;
+    while ((m = urlRe.exec(view)) !== null) {
+      const ref = m[1] ?? m[2] ?? m[3] ?? '';
+      validateCSSRef(ref, 'url', cssFilePath, ownerRoot);
+    }
+    importRe.lastIndex = 0;
+    while ((m = importRe.exec(view)) !== null) {
+      const ref = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '';
+      validateCSSRef(ref, 'import', cssFilePath, ownerRoot);
+    }
+    for (const body of extractImageSetBodies(view)) {
+      quotedRe.lastIndex = 0;
+      while ((m = quotedRe.exec(body)) !== null) {
+        const ref = m[1] ?? m[2] ?? '';
+        validateCSSRef(ref, 'image-set', cssFilePath, ownerRoot);
+      }
+    }
+  }
+}
+
 export function confineSiteModuleImports(
   frontendRoot?: string,
   siteDir?: string,
@@ -348,6 +532,9 @@ export function confineSiteModuleImports(
             `${SITE_IMPORT_BLOCKED_PREFIX} Disallowed import scheme or path syntax in site widget/component: ${source}`,
           );
         }
+        const ownerRoot = isWithinRoot(importerPath, roots.siteWidgets)
+          ? roots.siteWidgets
+          : roots.siteComponents;
         if (isJSOrTSFile(importerPath)) {
           if (decodedClean.startsWith('/') || path.isAbsolute(decodedClean)) {
             throw new Error(
@@ -356,14 +543,18 @@ export function confineSiteModuleImports(
           }
           if (decodedClean.startsWith('.')) {
             const target = path.resolve(path.dirname(importerPath), decodedClean);
-            if (
-              !isWithinRoot(target, roots.siteComponents) &&
-              !isWithinRoot(target, roots.siteWidgets)
-            ) {
+            if (!isWithinRoot(target, ownerRoot)) {
               throw new Error(
-                `${SITE_IMPORT_BLOCKED_PREFIX} Relative import escapes site components/widgets root: ${source}`,
+                `${SITE_IMPORT_BLOCKED_PREFIX} Relative import escapes site root: ${source}`,
               );
             }
+          }
+        } else if (isCSSFile(importerPath) && decodedClean.startsWith('.')) {
+          const target = path.resolve(path.dirname(importerPath), decodedClean);
+          if (!isWithinRoot(target, ownerRoot)) {
+            throw new Error(
+              `${SITE_IMPORT_BLOCKED_PREFIX} Relative CSS import escapes site root: ${source}`,
+            );
           }
         }
       }
@@ -396,10 +587,19 @@ export function confineSiteModuleImports(
       return null;
     },
     transform(code, id) {
-      if (isSiteModulePath(id, roots) && IMPORT_META_GLOB_RE.test(code)) {
+      if (!isSiteModulePath(id, roots)) return null;
+      const filePath = extractFilePathFromModuleId(id);
+      if (!filePath) return null;
+      if (isJSOrTSFile(filePath) && IMPORT_META_RE.test(code)) {
         throw new Error(
-          `${SITE_IMPORT_BLOCKED_PREFIX} import.meta.glob is forbidden in site widgets/components: ${id}`,
+          `${SITE_IMPORT_BLOCKED_PREFIX} import.meta is forbidden in site widgets/components: ${id}`,
         );
+      }
+      if (isCSSFile(filePath)) {
+        const ownerRoot = isWithinRoot(filePath, roots.siteWidgets)
+          ? roots.siteWidgets
+          : roots.siteComponents;
+        validateSiteCSSAssets(code, filePath, ownerRoot);
       }
       return null;
     },

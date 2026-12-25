@@ -191,26 +191,26 @@ func (rl *rateLimiter) allow(ip string) bool {
 }
 
 type botServer struct {
-	index          *rag.Index
-	botCfg         rag.BotConfig
-	embedClient    *rag.EmbedClient
-	embedTimeout   time.Duration
-	llmURL         string
-	llmModel       string
-	llmAPIKey      string
-	llmKeepAlive   string
-	llmThink       bool
-	minScore       float64
+	index               *rag.Index
+	botCfg              rag.BotConfig
+	embedClient         *rag.EmbedClient
+	embedTimeout        time.Duration
+	llmURL              string
+	llmModel            string
+	llmAPIKey           string
+	llmKeepAlive        string
+	llmThink            bool
+	minScore            float64
 	limiter             *rateLimiter
 	trustedProxies      []*net.IPNet
 	trustCFConnectingIP bool
 	sem                 chan struct{}
-	cacheMu        sync.RWMutex
-	cache          map[string]cacheEntry
-	cacheTTL       time.Duration
-	inflightMu     sync.Mutex
-	inflight       map[string]*inflightCall
-	httpClient     *http.Client
+	cacheMu             sync.RWMutex
+	cache               map[string]cacheEntry
+	cacheTTL            time.Duration
+	inflightMu          sync.Mutex
+	inflight            map[string]*inflightCall
+	httpClient          *http.Client
 }
 
 // parseKeepAlive returns an integer when v parses as an int (e.g. -1 or 0 for Ollama)
@@ -978,10 +978,10 @@ func main() {
 		trustedProxies:      parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
 		trustCFConnectingIP: trustCF,
 		sem:                 make(chan struct{}, maxConc),
-		cache:          make(map[string]cacheEntry),
-		cacheTTL:       time.Duration(cacheTTLMin) * time.Minute,
-		inflight:       make(map[string]*inflightCall),
-		httpClient:     &http.Client{Timeout: time.Duration(timeoutSec) * time.Second},
+		cache:               make(map[string]cacheEntry),
+		cacheTTL:            time.Duration(cacheTTLMin) * time.Minute,
+		inflight:            make(map[string]*inflightCall),
+		httpClient:          &http.Client{Timeout: time.Duration(timeoutSec) * time.Second},
 	}
 
 	go bot.warmupModel()

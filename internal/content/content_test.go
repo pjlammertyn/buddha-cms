@@ -213,9 +213,9 @@ func TestNormalizeSettingsSanitizesInvalidLanguages(t *testing.T) {
 
 func TestLoadFromFilesLinksTranslationsOutsideGlobalSettingsLanguages(t *testing.T) {
 	files := map[string][]byte{
-		"site/content/settings.yaml":         []byte("site_title: Test\ndefault_language: nl\nlanguages:\n  - nl\n"),
-		"site/content/pages/contact-nl.md":   []byte("---\nlang: nl\nurl: /contact\ntitle: Contact\n---\n\nNL\n"),
-		"site/content/pages/contact-fr.md":   []byte("---\nlang: fr\nurl: /fr/contact\ntitle: Contactez-nous\n---\n\nFR\n"),
+		"site/content/settings.yaml":       []byte("site_title: Test\ndefault_language: nl\nlanguages:\n  - nl\n"),
+		"site/content/pages/contact-nl.md": []byte("---\nlang: nl\nurl: /contact\ntitle: Contact\n---\n\nNL\n"),
+		"site/content/pages/contact-fr.md": []byte("---\nlang: fr\nurl: /fr/contact\ntitle: Contactez-nous\n---\n\nFR\n"),
 	}
 	schemas := []*Schema{
 		{Name: "page", Folder: "site/content/pages"},
@@ -352,12 +352,12 @@ func TestIncrementalUpsertAndDeleteEquivalence(t *testing.T) {
 	}
 
 	files := map[string][]byte{
-		"site/content/settings.yaml":              []byte("site_title: Clinic\ndefault_language: nl\nlanguages: [nl, fr, en]\n"),
-		"site/content/specialisms/cardio.md":      []byte("---\nlang: nl\ntitle: Cardio Base\nurl: /specialismen/cardio-base/\n---\nBase\n"),
-		"site/content/specialisms/cardio-fr.md":   []byte("---\nlang: fr\ntitle: Cardiologie FR\nurl: /fr/specialites/cardio/\n---\nFR\n"),
-		"site/content/doctors/dr-jan-nl.md":       []byte("---\nlang: nl\ntitle: Dr. Jan\norder: \"10\"\nurl: /dokters/jan/\nspecialisms: [cardio]\n---\nJan\n"),
-		"site/content/doctors/dr-jan-fr.md":       []byte("---\nlang: fr\ntitle: Dr. Jan FR\norder: \"10\"\nurl: /fr/medecins/jan/\nspecialisms: [cardio]\n---\nJan FR\n"),
-		"site/content/pages/home-nl.md":           []byte("---\nlang: nl\ntitle: Home\nurl: /\n---\nHome\n"),
+		"site/content/settings.yaml":            []byte("site_title: Clinic\ndefault_language: nl\nlanguages: [nl, fr, en]\n"),
+		"site/content/specialisms/cardio.md":    []byte("---\nlang: nl\ntitle: Cardio Base\nurl: /specialismen/cardio-base/\n---\nBase\n"),
+		"site/content/specialisms/cardio-fr.md": []byte("---\nlang: fr\ntitle: Cardiologie FR\nurl: /fr/specialites/cardio/\n---\nFR\n"),
+		"site/content/doctors/dr-jan-nl.md":     []byte("---\nlang: nl\ntitle: Dr. Jan\norder: \"10\"\nurl: /dokters/jan/\nspecialisms: [cardio]\n---\nJan\n"),
+		"site/content/doctors/dr-jan-fr.md":     []byte("---\nlang: fr\ntitle: Dr. Jan FR\norder: \"10\"\nurl: /fr/medecins/jan/\nspecialisms: [cardio]\n---\nJan FR\n"),
+		"site/content/pages/home-nl.md":         []byte("---\nlang: nl\ntitle: Home\nurl: /\n---\nHome\n"),
 	}
 
 	inc, err := LoadFromFilesWithSchemas(files, schemas)

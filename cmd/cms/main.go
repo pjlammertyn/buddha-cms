@@ -632,6 +632,8 @@ func main() {
 					log.Printf("startup: built frontend bundle via remote widget-builder in %s", time.Since(viteStart).Round(time.Millisecond))
 				}
 				buildCancel()
+			} else if *oidcEnabled {
+				log.Printf("startup: refusing in-process Vite widget build while OIDC is enabled without WIDGET_BUILDER_URL; configure the isolated widget-builder sidecar (WIDGET_BUILDER_URL) or set WIDGET_BUILD_ENABLED=false")
 			} else {
 				viteStart := time.Now()
 				if ran, vErr := runFrontendViteBuild("./frontend/dist", *siteDir); vErr != nil {
@@ -692,6 +694,9 @@ func main() {
 		normalizeConfiguredHost(*previewHost) != "" &&
 		!hostMatches(*previewHost, *adminHost) {
 		log.Printf("warning: OIDC is enabled with separate CMS_ADMIN_HOST and CMS_PREVIEW_HOST while DRAFT_PREVIEW_PUBLIC=false; because cms_session is host-only on CMS_ADMIN_HOST, Draft preview requests on CMS_PREVIEW_HOST will fail auth — set DRAFT_PREVIEW_PUBLIC=true with reverse-proxy authentication on CMS_PREVIEW_HOST, or use single-origin Draft for in-app session auth and Visual Edit")
+	}
+	if authn.Enabled() && *widgetBuildEnabled && strings.TrimSpace(*widgetBuilderURL) == "" {
+		log.Printf("security: OIDC is enabled without WIDGET_BUILDER_URL; in-process Vite widget builds are refused (configure the isolated secret-less widget-builder sidecar via WIDGET_BUILDER_URL or set WIDGET_BUILD_ENABLED=false)")
 	}
 
 	var draftIdx *draftindex.Index

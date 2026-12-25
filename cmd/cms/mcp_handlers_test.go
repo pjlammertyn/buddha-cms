@@ -3,12 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"buddha-cms/internal/auth"
 	"buddha-cms/internal/gitstore"
@@ -445,5 +452,155 @@ fields:
 	_ = oidcAuth.SetTestSessionCookie(req, auth.UserSession{Sub: "m1", Claims: map[string]any{"roles": []any{"cms.mcp"}}})
 	if sc, errMsg := failSrv.resolveMCPContentSchema(ctx, req, "doctor", false); sc != nil || errMsg == "" {
 		t.Fatalf("expected resolveMCPContentSchema to fail closed on permissions error, got sc=%v err=%q", sc, errMsg)
+	}
+}
+
+type mcpTestRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f mcpTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestMCPBearerTokenScopedOnlyToMCPAndBlockedOnPublish(t *testing.T) {
+	ctx := context.Background()
+	mem, err := gitstore.NewMemoryProvider()
+	if err != nil {
+		t.Fatalf("NewMemoryProvider: %v", err)
+	}
+	_ = mem.SaveFile(ctx, "live", "content/pages/home-nl.md", []byte("---\nlang: nl\nurl: /\ntitle: Live v1\n---\nLive\n"), "seed live")
+	_ = mem.SaveFile(ctx, "draft", "content/pages/home-nl.md", []byte("---\nlang: nl\nurl: /\ntitle: Draft v2\n---\nDraft\n"), "seed draft")
+	_ = mem.SaveFile(ctx, "draft", "content/permissions.yaml", []byte(`
+mcp:
+  allow:
+    roles: [cms.mcp]
+publish:
+  allow:
+    roles: [cms.admin, cms.reviewer]
+widgets:
+  allow:
+    roles: [cms.admin]
+`), "seed perms")
+
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := "https://idp.example.test/application/o/cms"
+	kid := "mcp-scope-key-1"
+
+	httpClient := &http.Client{
+		Transport: mcpTestRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/application/o/cms/.well-known/openid-configuration":
+				_ = json.NewEncoder(rec).Encode(map[string]string{
+					"issuer":                 issuer,
+					"authorization_endpoint": issuer + "/authorize",
+					"token_endpoint":         issuer + "/token",
+					"jwks_uri":               issuer + "/jwks",
+				})
+			case "/application/o/cms/jwks":
+				_ = json.NewEncoder(rec).Encode(map[string]any{
+					"keys": []map[string]string{{
+						"kty": "RSA",
+						"kid": kid,
+						"alg": "RS256",
+						"n":   base64.RawURLEncoding.EncodeToString(privKey.N.Bytes()),
+						"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.E)).Bytes()),
+					}},
+				})
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	oidcAuth, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        issuer,
+		ClientID:      "cms-client",
+		PublicOrigin:  "https://draft.example.test",
+		SessionSecret: "test-secret-key",
+		HTTPClient:    httpClient,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid, "typ": "JWT"})
+	claims, _ := json.Marshal(map[string]any{
+		"iss":   issuer,
+		"aud":   "https://draft.example.test/api/mcp",
+		"sub":   "ai-agent-1",
+		"email": "agent@example.test",
+		"roles": []string{"cms.mcp", "cms.admin", "cms.reviewer"},
+		"exp":   time.Now().Add(time.Hour).Unix(),
+	})
+	signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	bearerJWT := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+
+	srv := &cmsServer{
+		store:       mem,
+		auth:        oidcAuth,
+		draftBranch: "draft",
+		liveBranch:  "live",
+	}
+	h := srv.routes()
+
+	// 1. Valid MCP Bearer token succeeds on POST /api/mcp.
+	mcpReq := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+bearerJWT)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpRec := httptest.NewRecorder()
+	h.ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /api/mcp with valid MCP Bearer token, got %d: %s", mcpRec.Code, mcpRec.Body.String())
+	}
+
+	// 2. Same MCP Bearer token (even with cms.admin + cms.reviewer roles) MUST be rejected on /api/review/publish.
+	pubReq := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/review/publish", strings.NewReader(`{}`))
+	pubReq.Header.Set("Authorization", "Bearer "+bearerJWT)
+	pubReq.Header.Set("Content-Type", "application/json")
+	pubRec := httptest.NewRecorder()
+	h.ServeHTTP(pubRec, pubReq)
+	if pubRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on POST /api/review/publish with MCP Bearer token, got %d: %s", pubRec.Code, pubRec.Body.String())
+	}
+	liveFC, err := mem.GetFile(ctx, "live", "content/pages/home-nl.md")
+	if err != nil || !strings.Contains(string(liveFC.Content), "Live v1") {
+		t.Fatalf("expected Live branch untouched after rejected Bearer publish, got err=%v content=%q", err, string(liveFC.Content))
+	}
+
+	// 3. Same MCP Bearer token MUST be rejected on /api/cms/schemas and /api/admin/components/save.
+	schemasReq := httptest.NewRequest(http.MethodGet, "https://draft.example.test/api/cms/schemas", nil)
+	schemasReq.Header.Set("Authorization", "Bearer "+bearerJWT)
+	schemasRec := httptest.NewRecorder()
+	h.ServeHTTP(schemasRec, schemasReq)
+	if schemasRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on GET /api/cms/schemas with MCP Bearer token, got %d: %s", schemasRec.Code, schemasRec.Body.String())
+	}
+
+	saveReq := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/admin/components/save", strings.NewReader(`{"path":"site/widgets/x/x.ts","content":"export const x = 1;"}`))
+	saveReq.Header.Set("Authorization", "Bearer "+bearerJWT)
+	saveReq.Header.Set("Content-Type", "application/json")
+	saveRec := httptest.NewRecorder()
+	h.ServeHTTP(saveRec, saveReq)
+	if saveRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on POST /api/admin/components/save with MCP Bearer token, got %d: %s", saveRec.Code, saveRec.Body.String())
+	}
+
+	// 4. GET /api/auth/me with MCP Bearer token must report authenticated: false.
+	meReq := httptest.NewRequest(http.MethodGet, "https://draft.example.test/api/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+bearerJWT)
+	meRec := httptest.NewRecorder()
+	h.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK || !strings.Contains(meRec.Body.String(), `"authenticated":false`) {
+		t.Fatalf("expected 200 with authenticated:false on GET /api/auth/me with MCP Bearer token, got %d: %s", meRec.Code, meRec.Body.String())
 	}
 }

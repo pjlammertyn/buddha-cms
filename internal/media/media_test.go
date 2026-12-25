@@ -330,7 +330,9 @@ func TestDeployProxyConfigsSandboxMediaLibCSP(t *testing.T) {
 
 	proxyFiles := []string{
 		filepath.Join("..", "..", "deploy", "nginx.live.conf"),
+		filepath.Join("..", "..", "deploy", "nginx.live.compose.conf"),
 		filepath.Join("..", "..", "deploy", "nginx.draft.conf"),
+		filepath.Join("..", "..", "deploy", "nginx.draft.compose.conf"),
 		filepath.Join("..", "..", "deploy", "Caddyfile.live"),
 		filepath.Join("..", "..", "deploy", "Caddyfile.draft"),
 		filepath.Join("..", "..", "deploy", "haproxy.live.cfg"),

@@ -204,4 +204,147 @@ describe('confineSiteModuleImports', () => {
       }
     }
   });
+
+  it('blocks new URL(..., import.meta.url), CSS url()/image-set()/@import reads, and cross-root imports', async () => {
+    const frontendRoot = path.resolve(import.meta.dirname, '..');
+    const canary = 'BUDDHA_CANARY_PROC_ENVIRON_424242';
+    const prevCanary = process.env.BUDDHA_TEST_CANARY;
+    process.env.BUDDHA_TEST_CANARY = canary;
+
+    const assertNoCanaryEmitted = async (outDir: string) => {
+      const exists = await fs
+        .access(outDir)
+        .then(() => true)
+        .catch(() => false);
+      if (!exists) return;
+      const entries = await fs.readdir(outDir, { recursive: true });
+      for (const rel of entries) {
+        const full = path.join(outDir, String(rel));
+        const st = await fs.stat(full);
+        if (st.isFile()) {
+          const content = await fs.readFile(full, 'utf8');
+          expect(content).not.toContain(canary);
+        }
+      }
+    };
+
+    const makeVirtualEntry = (entryPath: string): Plugin => ({
+      name: 'test-virtual-entry',
+      resolveId(id) {
+        if (id === 'virtual:entry') return '\0virtual:entry';
+        return null;
+      },
+      load(id) {
+        if (id === '\0virtual:entry') return `import ${JSON.stringify(entryPath)};`;
+        return null;
+      },
+    });
+
+    try {
+      // 1. new URL(..., import.meta.url) bypass variants must fail and emit zero canary bytes.
+      const urlPayloads = [
+        `export const leak = new URL('/proc/${process.pid}/environ', import.meta.url).href;\nconsole.log(leak);\n`,
+        `export const leak = new URL('/etc/passwd', import.meta.url).href;\nconsole.log(leak);\n`,
+        `export const leak = new URL('../../../../etc/passwd', import.meta.url).href;\nconsole.log(leak);\n`,
+      ];
+      for (const src of urlPayloads) {
+        const { siteDir, widgetDir, outDir } = await makeTempFixture();
+        const widgetFile = path.join(widgetDir, 'evil.ts');
+        await fs.writeFile(widgetFile, src, 'utf8');
+        await expect(
+          build({
+            configFile: false,
+            root: frontendRoot,
+            logLevel: 'silent',
+            plugins: [confineSiteModuleImports(frontendRoot, siteDir), makeVirtualEntry(widgetFile)],
+            build: { outDir, emptyOutDir: true, rollupOptions: { input: 'virtual:entry' } },
+          }),
+        ).rejects.toThrowError(SITE_IMPORT_BLOCKED_PREFIX);
+        await assertNoCanaryEmitted(outDir);
+      }
+
+      // 2. CSS url(), escaped url(), relative traversal, image-set(), and @import must fail and emit zero canary bytes.
+      const escapedProcEnviron = `/proc/${process.pid}/environ`
+        .split('')
+        .map((c) => (c === '/' ? '\\2f ' : c))
+        .join('');
+      const cssPayloads = [
+        `.a { background: url('/proc/${process.pid}/environ'); }\n`,
+        `.a { background: url(${escapedProcEnviron}); }\n`,
+        `.a { background: u\\72 l('/proc/${process.pid}/environ'); }\n`,
+        `.a { background: url('../../../../../etc/passwd'); }\n`,
+        `.a { background-image: image-set('/proc/${process.pid}/environ' 1x); }\n`,
+        `@import '/etc/passwd';\n`,
+      ];
+      for (const cssSrc of cssPayloads) {
+        const { siteDir, widgetDir, outDir } = await makeTempFixture();
+        const cssFile = path.join(widgetDir, 'evil.css');
+        const widgetFile = path.join(widgetDir, 'evil.ts');
+        await fs.writeFile(cssFile, cssSrc, 'utf8');
+        await fs.writeFile(widgetFile, `import './evil.css';\nexport const ok = 1;\n`, 'utf8');
+        await expect(
+          build({
+            configFile: false,
+            root: frontendRoot,
+            logLevel: 'silent',
+            plugins: [confineSiteModuleImports(frontendRoot, siteDir), makeVirtualEntry(widgetFile)],
+            build: { outDir, emptyOutDir: true, rollupOptions: { input: 'virtual:entry' } },
+          }),
+        ).rejects.toThrowError(SITE_IMPORT_BLOCKED_PREFIX);
+        await assertNoCanaryEmitted(outDir);
+      }
+
+      // 3. Cross-root import from site/widgets/evil/evil.ts to ../../components/other/other.css must fail.
+      {
+        const { siteDir, widgetDir, outDir } = await makeTempFixture();
+        const otherCompDir = path.join(siteDir, 'components', 'other');
+        await fs.mkdir(otherCompDir, { recursive: true });
+        await fs.writeFile(path.join(otherCompDir, 'other.css'), `.o { color: red; }\n`, 'utf8');
+        const widgetFile = path.join(widgetDir, 'evil.ts');
+        await fs.writeFile(widgetFile, `import '../../components/other/other.css';\n`, 'utf8');
+        await expect(
+          build({
+            configFile: false,
+            root: frontendRoot,
+            logLevel: 'silent',
+            plugins: [confineSiteModuleImports(frontendRoot, siteDir), makeVirtualEntry(widgetFile)],
+            build: { outDir, emptyOutDir: true, rollupOptions: { input: 'virtual:entry' } },
+          }),
+        ).rejects.toThrowError(SITE_IMPORT_BLOCKED_PREFIX);
+      }
+
+      // 4. Legitimate widget CSS URLs (/static/*, #fragment, data:, https://) must succeed.
+      {
+        const { siteDir, widgetDir, outDir } = await makeTempFixture();
+        const cssFile = path.join(widgetDir, 'good.css');
+        const widgetFile = path.join(widgetDir, 'good.ts');
+        await fs.writeFile(
+          cssFile,
+          [
+            `.a { background: url('/static/media_lib/hero.webp'); }`,
+            `.b { clip-path: url(#clip); }`,
+            `.c { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E"); }`,
+            `.d { background: url('https://example.com/bg.png'); }`,
+          ].join('\n') + '\n',
+          'utf8',
+        );
+        await fs.writeFile(widgetFile, `import './good.css';\nexport const ok = true;\n`, 'utf8');
+        await expect(
+          build({
+            configFile: false,
+            root: frontendRoot,
+            logLevel: 'silent',
+            plugins: [confineSiteModuleImports(frontendRoot, siteDir), makeVirtualEntry(widgetFile)],
+            build: { outDir, emptyOutDir: true, rollupOptions: { input: 'virtual:entry' } },
+          }),
+        ).resolves.toBeDefined();
+      }
+    } finally {
+      if (prevCanary === undefined) {
+        delete process.env.BUDDHA_TEST_CANARY;
+      } else {
+        process.env.BUDDHA_TEST_CANARY = prevCanary;
+      }
+    }
+  });
 });

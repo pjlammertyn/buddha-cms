@@ -3,21 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
-	"net"
-	"os"
-	"time"
 	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
 	"log"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"buddha-cms/internal/auth"
 	"buddha-cms/internal/content"
@@ -1882,6 +1883,8 @@ func TestWidgetBuildSecuritySanitizedEnvValidationAndOptOut(t *testing.T) {
 		`import fs from 'node:fs'; export { fs };`,
 		`import fs from 'fs'; export { fs };`,
 		`const m = import.meta.glob('/proc/*/environ', { query: '?raw' }); export { m };`,
+		`export const leak = new URL('/proc/1/environ', import.meta.url).href;`,
+		`export const metaUrl = import.meta.url;`,
 	}
 	srv := newTestCMSServer(t)
 	h := srv.routes()
@@ -1925,6 +1928,88 @@ export class GoodWidget extends LitElement {
 	}
 	if called {
 		t.Fatal("expected viteBuildFn not to be called when widgetBuildDisabled=true")
+	}
+}
+
+func TestWidgetBuildRefusedInProcessWhenOIDCEnabled(t *testing.T) {
+	tmp := t.TempDir()
+	viteDir := filepath.Join(tmp, "node_modules", "vite", "bin")
+	if err := os.MkdirAll(viteDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	markerPath := filepath.Join(tmp, "vite-ran.marker")
+	fakeVite := "const fs = require('node:fs'); fs.writeFileSync(" + strconv.Quote(markerPath) + ", 'ran');\n"
+	if err := os.WriteFile(filepath.Join(viteDir, "vite.js"), []byte(fakeVite), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	oidcAuth, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test/v2.0",
+		ClientID:      "cms-client",
+		SessionSecret: "test-session-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newTestCMSServer(t)
+	srv.auth = oidcAuth
+	srv.widgetBuildDisabled = false
+	srv.widgetBuilderURL = ""
+	srv.frontendDir = filepath.Join(tmp, "dist")
+
+	if srv.triggerFrontendRebuild() {
+		t.Fatal("expected triggerFrontendRebuild to refuse in-process build when OIDC is enabled without WIDGET_BUILDER_URL")
+	}
+	srv.bgWg.Wait()
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("expected fake vite.js not to execute, stat err=%v", err)
+	}
+
+	// With WIDGET_BUILDER_URL configured, OIDC-enabled server delegates to the isolated sidecar.
+	sockDir, err := os.MkdirTemp("", "wb-oidc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "b.sock")
+
+	sidecarCalled := make(chan struct{}, 1)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unixSrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/build" {
+				select {
+				case sidecarCalled <- struct{}{}:
+				default:
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}),
+	}
+	go func() { _ = unixSrv.Serve(ln) }()
+	defer func() {
+		_ = unixSrv.Close()
+		_ = os.Remove(sockPath)
+	}()
+
+	srv.widgetBuilderURL = "unix://" + sockPath
+	if !srv.triggerFrontendRebuild() {
+		t.Fatal("expected triggerFrontendRebuild to invoke sidecar when OIDC and WIDGET_BUILDER_URL are enabled")
+	}
+	select {
+	case <-sidecarCalled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for sidecar POST /build")
+	}
+	srv.bgWg.Wait()
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("expected fake local vite.js not to execute when sidecar is configured, stat err=%v", err)
 	}
 }
 

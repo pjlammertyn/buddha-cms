@@ -228,19 +228,19 @@ func (e *Entity) SEO() SEOData {
 
 // SiteSettings holds theme tokens, layout presets, languages, SEO defaults, and composable home blocks from content/settings.yaml.
 type SiteSettings struct {
-	SiteTitle          string         `yaml:"site_title" json:"site_title"`
-	SiteURL            string         `yaml:"site_url,omitempty" json:"site_url,omitempty"`
-	SEOMetaTitle       string         `yaml:"seo_meta_title,omitempty" json:"seo_meta_title,omitempty"`
-	SEOMetaDescription string         `yaml:"seo_meta_description,omitempty" json:"seo_meta_description,omitempty"`
-	SEOKeywords        string         `yaml:"seo_keywords,omitempty" json:"seo_keywords,omitempty"`
-	SEOOGImage         string         `yaml:"seo_og_image,omitempty" json:"seo_og_image,omitempty"`
-	AccentColor        string         `yaml:"accent_color" json:"accent_color"`
-	EntityLayout       string         `yaml:"entity_layout" json:"entity_layout"` // sidebar | centered
+	SiteTitle          string            `yaml:"site_title" json:"site_title"`
+	SiteURL            string            `yaml:"site_url,omitempty" json:"site_url,omitempty"`
+	SEOMetaTitle       string            `yaml:"seo_meta_title,omitempty" json:"seo_meta_title,omitempty"`
+	SEOMetaDescription string            `yaml:"seo_meta_description,omitempty" json:"seo_meta_description,omitempty"`
+	SEOKeywords        string            `yaml:"seo_keywords,omitempty" json:"seo_keywords,omitempty"`
+	SEOOGImage         string            `yaml:"seo_og_image,omitempty" json:"seo_og_image,omitempty"`
+	AccentColor        string            `yaml:"accent_color" json:"accent_color"`
+	EntityLayout       string            `yaml:"entity_layout" json:"entity_layout"` // sidebar | centered
 	DefaultLanguage    string            `yaml:"default_language" json:"default_language"`
 	Languages          []string          `yaml:"languages" json:"languages"`
 	SearchRoutes       map[string]string `yaml:"search_routes,omitempty" json:"search_routes,omitempty"`
-	ShowContactOnHome  bool           `yaml:"show_contact_on_home" json:"show_contact_on_home"`
-	HomeBlocks         []ContentBlock `yaml:"home_blocks" json:"home_blocks"`
+	ShowContactOnHome  bool              `yaml:"show_contact_on_home" json:"show_contact_on_home"`
+	HomeBlocks         []ContentBlock    `yaml:"home_blocks" json:"home_blocks"`
 }
 
 var (

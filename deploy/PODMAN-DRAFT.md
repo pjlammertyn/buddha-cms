@@ -156,10 +156,11 @@ OIDC_SESSION_SECRET=${OIDC_SESSION_SECRET_DRAFT}
 # CMS_ADMIN_HOST=admin-draft.example.com
 # CMS_PREVIEW_HOST=preview-draft.example.com
 
-# Optional (Recommended for untrusted widget authors): Delegate Vite widget builds to
-# the isolated, secret-less cms-widget-builder sidecar (see Quadlet below), or disable:
+# Isolated secret-less cms-widget-builder sidecar (REQUIRED when OIDC_ENABLED=true;
+# in-process Vite builds are refused while OIDC is enabled). Set WIDGET_BUILD_ENABLED=false
+# instead if you do not compile custom TypeScript widgets on Draft.
 # WIDGET_BUILD_ENABLED=false
-# WIDGET_BUILDER_URL=unix:///run/cms-builder/builder.sock
+WIDGET_BUILDER_URL=unix:///run/cms-builder/builder.sock
 EOF
 
 chmod 600 ~/api.env ~/cms.env
@@ -293,16 +294,64 @@ RestartSec=5
 WantedBy=default.target
 EOF
 
+cat <<'EOF' > "$D/cms-draft-site-components.volume"
+[Volume]
+VolumeName=cms-draft-site-components
+EOF
+
+cat <<'EOF' > "$D/cms-draft-site-widgets.volume"
+[Volume]
+VolumeName=cms-draft-site-widgets
+EOF
+
+cat <<'EOF' > "$D/cms-draft-frontend-dist.volume"
+[Volume]
+VolumeName=cms-draft-frontend-dist
+EOF
+
+cat <<'EOF' > "$D/cms-draft-builder-ipc.volume"
+[Volume]
+VolumeName=cms-draft-builder-ipc
+EOF
+
+cat <<'EOF' > "$D/cms-widget-builder.container"
+[Unit]
+Description=Buddha-CMS Isolated Secret-Less Widget Builder
+After=local-fs.target
+
+[Container]
+ContainerName=cms-widget-builder
+Image=ghcr.io/pjlammertyn/buddha-cms/widget-builder@sha256:<digest>
+Network=none
+NoNewPrivileges=true
+Volume=cms-draft-site-components.volume:/app/site/components:ro,Z
+Volume=cms-draft-site-widgets.volume:/app/site/widgets:ro,Z
+Volume=cms-draft-frontend-dist.volume:/app/frontend/dist:Z
+Volume=cms-draft-builder-ipc.volume:/run/cms-builder:Z
+PodmanArgs=--memory=512m --cpus=1.0
+
+[Service]
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
 cat <<'EOF' > "$D/cms-draft.container"
 [Unit]
 Description=Buddha-CMS Draft Admin & Preview
-After=network-online.target cms-api-draft.service
+After=network-online.target cms-api-draft.service cms-widget-builder.service
 
 [Container]
 ContainerName=cms-draft
 Image=ghcr.io/pjlammertyn/buddha-cms/cms@sha256:<digest>
 Pod=cms-draft-pod.pod
 EnvironmentFile=%h/cms.env
+Volume=cms-draft-site-components.volume:/app/site/components:Z
+Volume=cms-draft-site-widgets.volume:/app/site/widgets:Z
+Volume=cms-draft-frontend-dist.volume:/app/frontend/dist:ro,Z
+Volume=cms-draft-builder-ipc.volume:/run/cms-builder:Z
 # Uncomment for internal corporate Root CA:
 # Environment=SSL_CERT_DIR=/etc/ssl/certs:/etc/ssl/custom-certs
 # Volume=%h/example.com-root-ca.crt:/etc/ssl/custom-certs/example.com-root-ca.crt:ro,Z
@@ -425,33 +474,6 @@ TimeoutStartSec=900
 WantedBy=default.target
 EOF
 
-# Optional: Isolated secret-less Vite widget builder (zero secrets, Network=none, own PID namespace)
-# Uncomment WIDGET_BUILDER_URL=unix:///run/cms-builder/builder.sock in ~/cms.env and mount the same
-# volumes into cms-draft.container (components/widgets :rw, frontend/dist :ro, builder-ipc :rw).
-cat <<'EOF' > "$D/cms-widget-builder.container"
-[Unit]
-Description=Buddha-CMS Isolated Secret-Less Widget Builder
-After=local-fs.target
-
-[Container]
-ContainerName=cms-widget-builder
-Image=ghcr.io/pjlammertyn/buddha-cms/widget-builder@sha256:<digest>
-Network=none
-NoNewPrivileges=true
-Volume=cms-draft-site-components.volume:/app/site/components:ro,Z
-Volume=cms-draft-site-widgets.volume:/app/site/widgets:ro,Z
-Volume=cms-draft-frontend-dist.volume:/app/frontend/dist:Z
-Volume=cms-draft-builder-ipc.volume:/run/cms-builder:Z
-PodmanArgs=--memory=512m --cpus=1.0
-
-[Service]
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-
 # Optional Draft RAG Chat Bot
 cat <<'EOF' > "$D/cms-bot-draft.container"
 [Unit]
@@ -528,7 +550,7 @@ Routing enforced by `cmd/cms` when both hostnames differ:
 - **Health probes:** `/api/cms/health` remains accessible on any host so container probes (`127.0.0.1:8080`) continue working.
 - **Cookie & CSRF isolation:** `cms_session` is host-only (no `Domain` attribute) with `Secure` and `SameSite=Lax`, and mutating routes reject cross-site `Sec-Fetch-Site` / mismatched `Origin` headers as well as non-`application/json` payloads (`415`).
   - *Note:* When preview runs on its own origin without `/api/auth/me` or `/admin/*`, the on-page Visual Edit overlay is disabled on `preview-draft.example.com`; editors use `admin-draft.example.com` directly.
-- **Preview authentication in dual-origin mode:** Because `cms_session` is host-only on `CMS_ADMIN_HOST` and `/auth/login` returns `404` on `CMS_PREVIEW_HOST`, running dual-origin mode with `OIDC_ENABLED=true` requires setting `DRAFT_PREVIEW_PUBLIC=true` and enforcing access control (VPN/IP allowlist, `auth_request`/`forward_auth`, or SSO proxy) on `CMS_PREVIEW_HOST` at the reverse proxy. For single-origin on-prem Draft, keep `DRAFT_PREVIEW_PUBLIC=false` (default) so `cmd/cms` protects preview pages and assets directly with the OIDC session while preserving the on-page Visual Edit overlay.
+- **Preview authentication in dual-origin mode:** Because `cms_session` is host-only on `CMS_ADMIN_HOST` and `/auth/login` returns `404` on `CMS_PREVIEW_HOST`, running dual-origin mode with `OIDC_ENABLED=true` requires setting `DRAFT_PREVIEW_PUBLIC=true` and enforcing access control (VPN/IP allowlist, `auth_request`/`forward_auth`, or SSO proxy) on `CMS_PREVIEW_HOST` at the reverse proxy. For single-origin on-prem Draft, keep `DRAFT_PREVIEW_PUBLIC=false` (default) so `cmd/cms` protects preview pages and assets directly with the OIDC session while preserving the on-page Visual Edit overlay. Note that Draft preview checks for a valid login (no specific role is required), so enable **"Assignment required = Yes"** on your Entra ID Enterprise Application if not every tenant user should view drafts.
 
 Verify origin separation:
 

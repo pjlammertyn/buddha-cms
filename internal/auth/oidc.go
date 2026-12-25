@@ -679,12 +679,15 @@ func (a *Authenticator) HandleProtectedResourceMetadata(w http.ResponseWriter, r
 	})
 }
 
+type mcpSessionContextKey struct{}
+
 // RequireMCPAuth enforces OIDC Bearer token (or session cookie) authentication for /api/mcp.
 // Unauthenticated requests receive HTTP 401 with an RFC 9728 WWW-Authenticate header so
 // MCP clients automatically prompt the user to sign in via OIDC.
 func (a *Authenticator) RequireMCPAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := a.CurrentSession(r); !ok {
+		sess, ok := a.CurrentMCPSession(r)
+		if !ok || sess == nil {
 			metaURL := "/.well-known/oauth-protected-resource"
 			if origin := a.canonicalOrigin(r); origin != "" {
 				metaURL = origin + "/.well-known/oauth-protected-resource"
@@ -700,7 +703,8 @@ func (a *Authenticator) RequireMCPAuth(next http.HandlerFunc) http.HandlerFunc {
 			})
 			return
 		}
-		next(w, r)
+		ctx := context.WithValue(r.Context(), mcpSessionContextKey{}, sess)
+		next(w, r.WithContext(ctx))
 	}
 }
 
@@ -880,29 +884,73 @@ func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// CurrentSession extracts and verifies the signed session cookie or OIDC Authorization Bearer JWT.
-func (a *Authenticator) CurrentSession(r *http.Request) (*UserSession, bool) {
+func parseBearerHeader(r *http.Request) (rawJWT string, isBearer bool) {
+	if r == nil {
+		return "", false
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.EqualFold(authz, "Bearer") {
+		return "", true
+	}
+	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		return strings.TrimSpace(authz[7:]), true
+	}
+	return "", false
+}
+
+func (a *Authenticator) localDevSession() *UserSession {
+	return &UserSession{
+		Sub:   "local-dev",
+		Name:  "Local Dev",
+		Email: "dev@localhost",
+		Claims: map[string]any{
+			"roles": []string{"cms.admin", "cms.mcp"},
+		},
+	}
+}
+
+// CurrentMCPSession extracts and verifies either an OAuth 2.0 Bearer access token
+// or a signed browser session cookie. Used exclusively by RequireMCPAuth (/api/mcp).
+func (a *Authenticator) CurrentMCPSession(r *http.Request) (*UserSession, bool) {
 	if !a.Enabled() {
-		return &UserSession{
-			Sub:   "local-dev",
-			Name:  "Local Dev",
-			Email: "dev@localhost",
-			Claims: map[string]any{
-				"roles": []string{"cms.admin", "cms.mcp"},
-			},
-		}, true
+		return a.localDevSession(), true
 	}
 
-	if authz := strings.TrimSpace(r.Header.Get("Authorization")); strings.EqualFold(authz, "Bearer") || (len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ")) {
-		rawJWT := ""
-		if len(authz) > 7 {
-			rawJWT = strings.TrimSpace(authz[7:])
+	if rawJWT, isBearer := parseBearerHeader(r); isBearer {
+		if rawJWT == "" {
+			return nil, false
 		}
-		if rawJWT != "" {
-			if sess, err := a.VerifyBearerTokenForRequest(r.Context(), r, rawJWT); err == nil && sess != nil {
-				return sess, true
-			}
+		sess, err := a.VerifyBearerTokenForRequest(r.Context(), r, rawJWT)
+		if err != nil || sess == nil {
+			return nil, false
 		}
+		return sess, true
+	}
+
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return nil, false
+	}
+	sess, err := a.verifySession(cookie.Value)
+	if err != nil {
+		return nil, false
+	}
+	return sess, true
+}
+
+// CurrentSession extracts and verifies the signed browser session cookie (or an
+// MCP session already verified and stamped onto the request context by RequireMCPAuth).
+// Authorization: Bearer tokens are strictly rejected outside RequireMCPAuth.
+func (a *Authenticator) CurrentSession(r *http.Request) (*UserSession, bool) {
+	if !a.Enabled() {
+		return a.localDevSession(), true
+	}
+
+	if sess, ok := r.Context().Value(mcpSessionContextKey{}).(*UserSession); ok && sess != nil {
+		return sess, true
+	}
+
+	if _, isBearer := parseBearerHeader(r); isBearer {
 		return nil, false
 	}
 

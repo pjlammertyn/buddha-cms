@@ -708,15 +708,73 @@ func TestSessionRevocationCompactCookieAndMCPBearerValidation(t *testing.T) {
 	} {
 		r := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/mcp", nil)
 		r.Header.Set("Authorization", "Bearer "+tok)
-		if got, ok := authn.CurrentSession(r); ok || got != nil {
-			t.Fatalf("%s: expected bearer token rejected, got %+v", name, got)
+		if got, ok := authn.CurrentMCPSession(r); ok || got != nil {
+			t.Fatalf("%s: expected bearer token rejected by CurrentMCPSession, got %+v", name, got)
+		}
+		rec := httptest.NewRecorder()
+		authn.RequireMCPAuth(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})(rec, r)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: expected 401 from RequireMCPAuth, got %d", name, rec.Code)
 		}
 	}
 
 	okReq := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/mcp", nil)
 	okReq.Header.Set("Authorization", "Bearer "+validMCPBearer)
-	if got, ok := authn.CurrentSession(okReq); !ok || got.Sub != "mcp-1" {
-		t.Fatalf("expected valid MCP access token accepted, got ok=%v sess=%+v", ok, got)
+	if got, ok := authn.CurrentMCPSession(okReq); !ok || got.Sub != "mcp-1" {
+		t.Fatalf("expected valid MCP access token accepted by CurrentMCPSession, got ok=%v sess=%+v", ok, got)
+	}
+	mcpOK := false
+	okRec := httptest.NewRecorder()
+	authn.RequireMCPAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s, ok := authn.CurrentSession(r); ok && s.Sub == "mcp-1" {
+			mcpOK = true
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	})(okRec, okReq)
+	if !mcpOK || okRec.Code != http.StatusOK {
+		t.Fatalf("expected RequireMCPAuth to propagate verified MCP session to downstream CurrentSession, got ok=%v code=%d", mcpOK, okRec.Code)
+	}
+
+	// Valid MCP Bearer access token must be REJECTED on non-MCP routes (CurrentSession, RequireAuth, HandleMe),
+	// even when paired with a valid session cookie.
+	cookieReq := httptest.NewRequest(http.MethodGet, "https://draft.example.test/api/cms/schemas", nil)
+	if err := authn.SetTestSessionCookie(cookieReq, UserSession{Sub: "browser-user", Email: "browser@example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	validBrowserCookie, err := cookieReq.Cookie(sessionCookieName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/api/review/publish", "/api/cms/schemas"} {
+		for _, withCookie := range []bool{false, true} {
+			nr := httptest.NewRequest(http.MethodPost, "https://draft.example.test"+target, nil)
+			nr.Header.Set("Authorization", "Bearer "+validMCPBearer)
+			if withCookie {
+				nr.AddCookie(validBrowserCookie)
+			}
+			if got, ok := authn.CurrentSession(nr); ok || got != nil {
+				t.Fatalf("expected MCP bearer rejected on %s (withCookie=%v), got %+v", target, withCookie, got)
+			}
+			nRec := httptest.NewRecorder()
+			authn.RequireAuth(true, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})(nRec, nr)
+			if nRec.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401 from RequireAuth on %s (withCookie=%v), got %d", target, withCookie, nRec.Code)
+			}
+		}
+	}
+	meBearerReq := httptest.NewRequest(http.MethodGet, "https://draft.example.test/api/auth/me", nil)
+	meBearerReq.Header.Set("Authorization", "Bearer "+validMCPBearer)
+	meBearerReq.AddCookie(validBrowserCookie)
+	meBearerRec := httptest.NewRecorder()
+	authn.HandleMe(meBearerRec, meBearerReq)
+	if !strings.Contains(meBearerRec.Body.String(), `"authenticated":false`) {
+		t.Fatalf("expected HandleMe to reject Bearer token without falling back to cookie, got %s", meBearerRec.Body.String())
 	}
 
 	// 4. Explicit MCPAudience (e.g. api://cms-mcp) overrides default resource URL audience.
@@ -735,8 +793,8 @@ func TestSessionRevocationCompactCookieAndMCPBearerValidation(t *testing.T) {
 	apiAudTok := signClaims(map[string]any{"iss": issuer, "aud": "api://cms-mcp", "sub": "mcp-2", "scope": "cms.mcp", "exp": exp})
 	apiReq := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/mcp", nil)
 	apiReq.Header.Set("Authorization", "Bearer "+apiAudTok)
-	if got, ok := customAuthn.CurrentSession(apiReq); !ok || got.Sub != "mcp-2" {
-		t.Fatalf("expected explicit MCPAudience token accepted, got ok=%v sess=%+v", ok, got)
+	if got, ok := customAuthn.CurrentMCPSession(apiReq); !ok || got.Sub != "mcp-2" {
+		t.Fatalf("expected explicit MCPAudience token accepted by CurrentMCPSession, got ok=%v sess=%+v", ok, got)
 	}
 
 	metaRec := httptest.NewRecorder()

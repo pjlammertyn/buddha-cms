@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	altcha "github.com/altcha-org/altcha-lib-go"
 	"buddha-cms/internal/forms"
+	altcha "github.com/altcha-org/altcha-lib-go"
 	"golang.org/x/time/rate"
 )
 
