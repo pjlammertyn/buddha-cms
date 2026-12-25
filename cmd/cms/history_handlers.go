@@ -382,6 +382,11 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot restore invalid schema YAML: " + err.Error()})
 			return
 		}
+	case (strings.HasPrefix(cleanPath, "site/components/") || strings.HasPrefix(cleanPath, "site/widgets/")) && strings.HasSuffix(strings.ToLower(cleanPath), ".ts"):
+		if err := validateWidgetTypeScript(string(oldFC.Content)); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot restore disallowed widget TypeScript: " + err.Error()})
+			return
+		}
 	case (strings.HasPrefix(cleanPath, "site/components/") || strings.HasPrefix(cleanPath, "site/widgets/")) && (strings.HasSuffix(cleanPath, ".yaml") || strings.HasSuffix(cleanPath, ".yml")):
 		if _, err := content.ParseComponent(oldFC.Content); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot restore invalid component YAML: " + err.Error()})

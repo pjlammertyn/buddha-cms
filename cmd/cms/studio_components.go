@@ -59,9 +59,116 @@ func sanitizeSiteComponentFilePath(raw string) (compName, fileName, repoPath str
 	return parts[0], parts[1], clean, true
 }
 
+var (
+	importMetaGlobRegex = regexp.MustCompile(`\bimport\s*\.\s*meta\s*\.\s*glob(?:Eager)?\b`)
+	tsSpecifierRegex    = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(?:'([^']*)'|"([^"]*)"|` + "`([^`]*)`" + `)`)
+)
+
+var nodeBuiltinModules = map[string]bool{
+	"assert": true, "async_hooks": true, "buffer": true, "child_process": true,
+	"cluster": true, "console": true, "constants": true, "crypto": true,
+	"dgram": true, "diagnostics_channel": true, "dns": true, "domain": true,
+	"events": true, "fs": true, "http": true, "http2": true, "https": true,
+	"inspector": true, "module": true, "net": true, "os": true, "path": true,
+	"perf_hooks": true, "process": true, "punycode": true, "querystring": true,
+	"readline": true, "repl": true, "stream": true, "string_decoder": true,
+	"sys": true, "timers": true, "tls": true, "trace_events": true, "tty": true,
+	"url": true, "util": true, "v8": true, "vm": true, "wasi": true,
+	"worker_threads": true, "zlib": true,
+}
+
+// validateWidgetTypeScript performs pre-save validation on custom site widget/component
+// TypeScript files to reject disallowed import specifiers and dynamic glob imports.
+// Vite's realpath confinement plugin remains the authoritative bundler-time guard.
+func validateWidgetTypeScript(src string) error {
+	if importMetaGlobRegex.MatchString(src) {
+		return errors.New("import.meta.glob is forbidden in site widgets/components")
+	}
+	for _, m := range tsSpecifierRegex.FindAllStringSubmatch(src, -1) {
+		spec := m[1]
+		if spec == "" {
+			spec = m[2]
+		}
+		if spec == "" {
+			spec = m[3]
+		}
+		trimmed := strings.TrimSpace(spec)
+		if trimmed == "" {
+			continue
+		}
+		clean := trimmed
+		if idx := strings.IndexByte(clean, '#'); idx >= 0 {
+			clean = clean[:idx]
+		}
+		if idx := strings.IndexByte(clean, '?'); idx >= 0 {
+			clean = clean[:idx]
+		}
+		lower := strings.ToLower(clean)
+		if strings.ContainsRune(clean, 0) ||
+			strings.Contains(clean, "\\") ||
+			strings.HasPrefix(lower, "/@fs/") ||
+			strings.HasPrefix(lower, "file:") ||
+			strings.HasPrefix(lower, "node:") ||
+			strings.Contains(lower, "%2f") ||
+			strings.Contains(lower, "%5c") ||
+			strings.Contains(lower, "%2e%2e") {
+			return fmt.Errorf("disallowed import specifier in site widget/component: %q", spec)
+		}
+		if strings.HasPrefix(clean, "/") {
+			return fmt.Errorf("absolute import specifier is forbidden in site widgets/components: %q", spec)
+		}
+		if strings.HasPrefix(clean, ".") {
+			rel := path.Clean(clean)
+			if rel == "../.." || strings.HasPrefix(rel, "../../") {
+				return fmt.Errorf("relative import escapes site widget/component directory: %q", spec)
+			}
+			continue
+		}
+		head := clean
+		if idx := strings.IndexByte(head, '/'); idx >= 0 {
+			head = head[:idx]
+		}
+		if nodeBuiltinModules[head] {
+			return fmt.Errorf("node built-in import is forbidden in site widgets/components: %q", spec)
+		}
+	}
+	return nil
+}
+
+// sanitizedViteBuildEnv constructs an allowlisted environment for child Node/Vite processes
+// so secrets such as GIT_TOKEN, OIDC_SESSION_SECRET, and API keys are never inherited.
+func sanitizedViteBuildEnv(siteDir string) []string {
+	pathVal := strings.TrimSpace(os.Getenv("PATH"))
+	if pathVal == "" {
+		pathVal = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	tmpDir := strings.TrimSpace(os.TempDir())
+	if tmpDir == "" {
+		tmpDir = "/tmp"
+	}
+	env := []string{
+		"PATH=" + pathVal,
+		"HOME=/tmp",
+		"TMPDIR=" + tmpDir,
+		"NODE_ENV=production",
+		"NPM_CONFIG_CACHE=/tmp/.npm",
+		"NPM_CONFIG_UPDATE_NOTIFIER=false",
+	}
+	if trimmedSite := strings.TrimSpace(siteDir); trimmedSite != "" {
+		absSite := trimmedSite
+		if resolved, err := filepath.Abs(trimmedSite); err == nil {
+			absSite = resolved
+		} else {
+			absSite = filepath.Clean(trimmedSite)
+		}
+		env = append(env, "SITE_DIR="+absSite)
+	}
+	return env
+}
+
 // runFrontendViteBuild runs Vite build synchronously if Vite is installed locally.
 // Used at startup when remote Git hydration populates site/components/*/*.ts or site/widgets/*/*.ts.
-func runFrontendViteBuild(frontendDistDir string) (bool, error) {
+func runFrontendViteBuild(frontendDistDir, siteDir string) (bool, error) {
 	if strings.TrimSpace(frontendDistDir) == "" {
 		return false, nil
 	}
@@ -74,6 +181,7 @@ func runFrontendViteBuild(frontendDistDir string) (bool, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", viteBin, "build")
 	cmd.Dir = frontendRoot
+	cmd.Env = sanitizedViteBuildEnv(siteDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return true, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -83,6 +191,9 @@ func runFrontendViteBuild(frontendDistDir string) (bool, error) {
 // triggerFrontendRebuild runs Vite build in the background when site/components/*.ts changes
 // and Vite is installed locally (skipped safely in minimal containers without Vite).
 func (s *cmsServer) triggerFrontendRebuild() bool {
+	if s.widgetBuildDisabled {
+		return false
+	}
 	if s.viteBuildFn != nil {
 		return s.startBackgroundTask(func() {
 			s.viteBuildMu.Lock()
@@ -102,6 +213,7 @@ func (s *cmsServer) triggerFrontendRebuild() bool {
 	if _, err := os.Stat(viteBin); err != nil {
 		return false
 	}
+	siteDir := siteRootFromTemplatesDir(s.templatesDir)
 	return s.startBackgroundTask(func() {
 		s.viteBuildMu.Lock()
 		defer s.viteBuildMu.Unlock()
@@ -109,6 +221,7 @@ func (s *cmsServer) triggerFrontendRebuild() bool {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "node", viteBin, "build")
 		cmd.Dir = frontendRoot
+		cmd.Env = sanitizedViteBuildEnv(siteDir)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			log.Printf("studio: vite rebuild failed: %v\n%s", err, strings.TrimSpace(string(out)))
 			return
@@ -511,6 +624,14 @@ func (s *cmsServer) handleAdminSaveComponentFile(w http.ResponseWriter, r *http.
 				"ok":    false,
 				"error": err.Error(),
 				"line":  extractYAMLErrorLine(err),
+			})
+			return
+		}
+	case ".ts":
+		if err := validateWidgetTypeScript(payload.Content); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":    false,
+				"error": err.Error(),
 			})
 			return
 		}

@@ -1,7 +1,10 @@
 import { defineConfig, type Plugin } from 'vite';
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 const COMPRESSIBLE_EXTS = new Set(['.js', '.css', '.wasm', '.svg', '.html', '.json']);
@@ -187,7 +190,223 @@ const resolvedSiteDir = path.isAbsolute(rawSiteDir)
 const normSiteDir = resolvedSiteDir.replace(/\\/g, '/').replace(/\/+$/, '');
 const normSiteDirLower = normSiteDir.toLowerCase();
 
-async function discoverSiteTSModules(
+export const SITE_IMPORT_BLOCKED_PREFIX = '[buddha-cms security]';
+
+const JS_OR_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
+const CSS_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|postcss)$/i;
+const IMPORT_META_GLOB_RE = /\bimport\s*\.\s*meta\s*\.\s*glob(?:Eager)?\b/;
+
+const NODE_BUILTINS = new Set<string>();
+for (const mod of builtinModules) {
+  NODE_BUILTINS.add(mod);
+  NODE_BUILTINS.add(mod.startsWith('node:') ? mod.slice(5) : `node:${mod}`);
+}
+
+export interface AllowedBuildRoots {
+  frontendSrc: string;
+  frontendNodeModules: string;
+  siteComponents: string;
+  siteWidgets: string;
+}
+
+function realpathOrResolve(targetPath: string): string {
+  const abs = path.resolve(targetPath);
+  try {
+    return fsSync.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+export function createAllowedBuildRoots(
+  frontendRoot: string,
+  siteDir: string,
+): AllowedBuildRoots {
+  return {
+    frontendSrc: realpathOrResolve(path.join(frontendRoot, 'src')),
+    frontendNodeModules: realpathOrResolve(path.join(frontendRoot, 'node_modules')),
+    siteComponents: realpathOrResolve(path.join(siteDir, 'components')),
+    siteWidgets: realpathOrResolve(path.join(siteDir, 'widgets')),
+  };
+}
+
+export function isWithinRoot(candidatePath: string, root: string): boolean {
+  const normRoot = realpathOrResolve(root);
+  const normCandidate = realpathOrResolve(candidatePath);
+  const rel =
+    process.platform === 'win32'
+      ? path.relative(normRoot.toLowerCase(), normCandidate.toLowerCase())
+      : path.relative(normRoot, normCandidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function stripQueryAndHash(raw: string): string {
+  const hashIdx = raw.indexOf('#');
+  const noHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const queryIdx = noHash.indexOf('?');
+  return queryIdx >= 0 ? noHash.slice(0, queryIdx) : noHash;
+}
+
+export function extractFilePathFromModuleId(rawId: string): string | null {
+  if (!rawId || rawId.startsWith('\0')) return null;
+  let cleaned = stripQueryAndHash(rawId);
+  if (/^file:/i.test(cleaned)) {
+    try {
+      cleaned = fileURLToPath(cleaned);
+    } catch {
+      throw new Error(`${SITE_IMPORT_BLOCKED_PREFIX} Invalid file: URL in import: ${rawId}`);
+    }
+  } else if (cleaned.startsWith('/@fs/')) {
+    cleaned = cleaned.slice('/@fs'.length);
+    if (/^\/[A-Za-z]:\//.test(cleaned)) {
+      cleaned = cleaned.slice(1);
+    }
+  }
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    throw new Error(`${SITE_IMPORT_BLOCKED_PREFIX} Malformed percent-encoding in import: ${rawId}`);
+  }
+  return path.isAbsolute(cleaned) ? cleaned : null;
+}
+
+export function isNodeBuiltinSpecifier(spec: string): boolean {
+  const clean = stripQueryAndHash(spec).trim();
+  if (!clean) return false;
+  if (/^node:/i.test(clean)) return true;
+  if (NODE_BUILTINS.has(clean)) return true;
+  const head = clean.split('/')[0];
+  return NODE_BUILTINS.has(head);
+}
+
+function isSiteModulePath(id: string, roots: AllowedBuildRoots): boolean {
+  const filePath = extractFilePathFromModuleId(id);
+  if (!filePath) return false;
+  return (
+    isWithinRoot(filePath, roots.siteComponents) ||
+    isWithinRoot(filePath, roots.siteWidgets)
+  );
+}
+
+export function isAllowedBuildFilePath(filePath: string, roots: AllowedBuildRoots): boolean {
+  return (
+    isWithinRoot(filePath, roots.frontendSrc) ||
+    isWithinRoot(filePath, roots.frontendNodeModules) ||
+    isWithinRoot(filePath, roots.siteComponents) ||
+    isWithinRoot(filePath, roots.siteWidgets)
+  );
+}
+
+function isJSOrTSFile(filePath: string): boolean {
+  return JS_OR_TS_EXT_RE.test(filePath);
+}
+
+function isCSSFile(filePath: string): boolean {
+  return CSS_EXT_RE.test(filePath);
+}
+
+export function confineSiteModuleImports(
+  frontendRoot?: string,
+  siteDir?: string,
+): Plugin {
+  const roots = createAllowedBuildRoots(
+    frontendRoot ?? process.cwd(),
+    siteDir ?? resolvedSiteDir,
+  );
+  return {
+    name: 'confine-site-module-imports',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (!source || source.startsWith('\0')) return null;
+
+      let decodedClean: string;
+      const rawClean = stripQueryAndHash(source);
+      try {
+        decodedClean = decodeURIComponent(rawClean);
+      } catch {
+        throw new Error(
+          `${SITE_IMPORT_BLOCKED_PREFIX} Malformed percent-encoding in import: ${source}`,
+        );
+      }
+
+      const importerPath = importer ? extractFilePathFromModuleId(importer) : null;
+      const fromSite = Boolean(importerPath && isSiteModulePath(importerPath, roots));
+
+      if (fromSite && importerPath) {
+        if (isNodeBuiltinSpecifier(decodedClean)) {
+          throw new Error(
+            `${SITE_IMPORT_BLOCKED_PREFIX} Node built-in imports are forbidden in site widgets/components: ${source}`,
+          );
+        }
+        if (
+          /^file:/i.test(decodedClean) ||
+          decodedClean.startsWith('/@fs/') ||
+          decodedClean.includes('\\') ||
+          decodedClean.includes('\0')
+        ) {
+          throw new Error(
+            `${SITE_IMPORT_BLOCKED_PREFIX} Disallowed import scheme or path syntax in site widget/component: ${source}`,
+          );
+        }
+        if (isJSOrTSFile(importerPath)) {
+          if (decodedClean.startsWith('/') || path.isAbsolute(decodedClean)) {
+            throw new Error(
+              `${SITE_IMPORT_BLOCKED_PREFIX} Absolute imports are forbidden in site widgets/components: ${source}`,
+            );
+          }
+          if (decodedClean.startsWith('.')) {
+            const target = path.resolve(path.dirname(importerPath), decodedClean);
+            if (
+              !isWithinRoot(target, roots.siteComponents) &&
+              !isWithinRoot(target, roots.siteWidgets)
+            ) {
+              throw new Error(
+                `${SITE_IMPORT_BLOCKED_PREFIX} Relative import escapes site components/widgets root: ${source}`,
+              );
+            }
+          }
+        }
+      }
+
+      const isExplicitFSProtocol = /^file:/i.test(rawClean) || rawClean.startsWith('/@fs/');
+      const sourceFilePath = extractFilePathFromModuleId(source);
+      if (sourceFilePath) {
+        const importerIsCSS = Boolean(importerPath && isCSSFile(importerPath));
+        const shouldCheck =
+          isExplicitFSProtocol ||
+          !importerIsCSS ||
+          fsSync.existsSync(sourceFilePath);
+        if (shouldCheck && !isAllowedBuildFilePath(sourceFilePath, roots)) {
+          throw new Error(
+            `${SITE_IMPORT_BLOCKED_PREFIX} Blocked import outside allowed frontend/site roots: ${source}`,
+          );
+        }
+      }
+
+      return null;
+    },
+    load(id) {
+      if (!id || id.startsWith('\0')) return null;
+      const filePath = extractFilePathFromModuleId(id);
+      if (filePath && !isAllowedBuildFilePath(filePath, roots)) {
+        throw new Error(
+          `${SITE_IMPORT_BLOCKED_PREFIX} Blocked module load outside allowed frontend/site roots: ${id}`,
+        );
+      }
+      return null;
+    },
+    transform(code, id) {
+      if (isSiteModulePath(id, roots) && IMPORT_META_GLOB_RE.test(code)) {
+        throw new Error(
+          `${SITE_IMPORT_BLOCKED_PREFIX} import.meta.glob is forbidden in site widgets/components: ${id}`,
+        );
+      }
+      return null;
+    },
+  };
+}
+
+export async function discoverSiteTSModules(
   baseDir: string,
   subDir: 'components' | 'widgets',
 ): Promise<Array<{ key: string; absPath: string }>> {
@@ -200,8 +419,9 @@ async function discoverSiteTSModules(
   }
   const results: Array<{ key: string; absPath: string }> = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     const compDir = path.join(targetDir, entry.name);
+    if (!isWithinRoot(compDir, targetDir)) continue;
     let files;
     try {
       files = await fs.readdir(compDir, { withFileTypes: true });
@@ -209,13 +429,15 @@ async function discoverSiteTSModules(
       continue;
     }
     for (const file of files) {
-      if (!file.isFile()) continue;
+      if (file.isSymbolicLink() || !file.isFile()) continue;
       if (!file.name.endsWith('.ts') || file.name.endsWith('.d.ts') || file.name.endsWith('.test.ts')) {
         continue;
       }
+      const absPath = path.join(compDir, file.name);
+      if (!isWithinRoot(absPath, targetDir)) continue;
       results.push({
         key: `/${subDir}/${entry.name}/${file.name}`,
-        absPath: path.join(compDir, file.name).replace(/\\/g, '/'),
+        absPath: absPath.replace(/\\/g, '/'),
       });
     }
   }
@@ -262,6 +484,7 @@ function siteWidgetsVirtualModule(): Plugin {
 
 function resolveSiteComponentDeps(): Plugin {
   const frontendEntry = path.resolve(process.cwd(), 'src', 'main.ts');
+  const roots = createAllowedBuildRoots(process.cwd(), resolvedSiteDir);
   return {
     name: 'resolve-site-component-deps',
     async resolveId(source, importer, options) {
@@ -277,7 +500,16 @@ function resolveSiteComponentDeps(): Plugin {
           normImporterLower.includes('/site/components/') ||
           normImporterLower.includes('/site/widgets/'))
       ) {
-        return this.resolve(source, frontendEntry, { ...options, skipSelf: true });
+        const resolved = await this.resolve(source, frontendEntry, { ...options, skipSelf: true });
+        if (resolved && !resolved.id.startsWith('\0')) {
+          const resolvedPath = extractFilePathFromModuleId(resolved.id);
+          if (resolvedPath && !isAllowedBuildFilePath(resolvedPath, roots)) {
+            throw new Error(
+              `${SITE_IMPORT_BLOCKED_PREFIX} Blocked dependency resolution outside allowed frontend/site roots: ${source} -> ${resolved.id}`,
+            );
+          }
+        }
+        return resolved;
       }
       return null;
     },
@@ -291,7 +523,12 @@ export default defineConfig({
       allow: ['..', resolvedSiteDir],
     },
   },
-  plugins: [siteWidgetsVirtualModule(), resolveSiteComponentDeps(), stableImportMapAndPrecompress()],
+  plugins: [
+    confineSiteModuleImports(),
+    siteWidgetsVirtualModule(),
+    resolveSiteComponentDeps(),
+    stableImportMapAndPrecompress(),
+  ],
   oxc: {
     target: 'es2022',
     decorator: {

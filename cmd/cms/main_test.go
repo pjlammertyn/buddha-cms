@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -1490,6 +1491,98 @@ func TestOIDCTxCookieCannotBypassCMSAuth(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("expected 401 on GET %s with renamed tx cookie, got %d: %s", ep, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestWidgetBuildSecuritySanitizedEnvValidationAndOptOut(t *testing.T) {
+	// 1. sanitizedViteBuildEnv strips secrets and preserves required build vars.
+	t.Setenv("GIT_TOKEN", "canary-git-token")
+	t.Setenv("OIDC_SESSION_SECRET", "canary-session-secret")
+	t.Setenv("OIDC_CLIENT_SECRET", "canary-client-secret")
+	t.Setenv("LIVE_API_SECRET", "canary-live-api-secret")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "canary-aws-secret")
+
+	envList := sanitizedViteBuildEnv("./site")
+	envMap := make(map[string]string, len(envList))
+	for _, entry := range envList {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			envMap[k] = v
+		}
+	}
+	for _, forbidden := range []string{
+		"GIT_TOKEN",
+		"OIDC_SESSION_SECRET",
+		"OIDC_CLIENT_SECRET",
+		"LIVE_API_SECRET",
+		"AWS_SECRET_ACCESS_KEY",
+	} {
+		if _, exists := envMap[forbidden]; exists {
+			t.Fatalf("expected %s stripped from sanitizedViteBuildEnv", forbidden)
+		}
+	}
+	for _, required := range []string{"PATH", "HOME", "TMPDIR", "NODE_ENV", "SITE_DIR"} {
+		if strings.TrimSpace(envMap[required]) == "" {
+			t.Fatalf("expected %s present in sanitizedViteBuildEnv, got %+v", required, envMap)
+		}
+	}
+	if envMap["NODE_ENV"] != "production" {
+		t.Fatalf("expected NODE_ENV=production, got %q", envMap["NODE_ENV"])
+	}
+
+	// 2. validateWidgetTypeScript & POST /api/admin/components/save block secret-exfiltrating imports.
+	badWidgets := []string{
+		`import x from '/proc/self/environ?raw'; export { x };`,
+		`import x from "/etc/passwd?raw"; export { x };`,
+		`import x from '../../../../etc/passwd?raw'; export { x };`,
+		`import x from '/@fs/etc/passwd'; export { x };`,
+		`import x from 'file:///etc/passwd'; export { x };`,
+		`import fs from 'node:fs'; export { fs };`,
+		`import fs from 'fs'; export { fs };`,
+		`const m = import.meta.glob('/proc/*/environ', { query: '?raw' }); export { m };`,
+	}
+	srv := newTestCMSServer(t)
+	h := srv.routes()
+
+	for _, badSrc := range badWidgets {
+		if err := validateWidgetTypeScript(badSrc); err == nil {
+			t.Fatalf("expected validateWidgetTypeScript to reject %q", badSrc)
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"path":    "site/widgets/evil/evil.ts",
+			"content": badSrc,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/components/save", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on malicious widget save %q, got %d: %s", badSrc, rec.Code, rec.Body.String())
+		}
+	}
+
+	goodWidget := `import { LitElement, html } from 'lit';
+import { helper } from './helper';
+export class GoodWidget extends LitElement {
+  override render() { return html` + "`<p>${helper()}</p>`" + `; }
+}
+`
+	if err := validateWidgetTypeScript(goodWidget); err != nil {
+		t.Fatalf("expected valid Lit widget accepted, got %v", err)
+	}
+
+	// 3. widgetBuildDisabled prevents background Vite rebuilds.
+	called := false
+	srv.widgetBuildDisabled = true
+	srv.viteBuildFn = func(ctx context.Context) error {
+		called = true
+		return nil
+	}
+	if srv.triggerFrontendRebuild() {
+		t.Fatal("expected triggerFrontendRebuild to return false when widgetBuildDisabled=true")
+	}
+	if called {
+		t.Fatal("expected viteBuildFn not to be called when widgetBuildDisabled=true")
 	}
 }
 

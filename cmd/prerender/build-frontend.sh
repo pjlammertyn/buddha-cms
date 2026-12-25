@@ -2,17 +2,39 @@
 set -eu
 
 OUT_DIR="${1:-}"
-
-export HOME=/tmp
-export NPM_CONFIG_CACHE=/tmp/.npm
-export NPM_CONFIG_UPDATE_NOTIFIER=false
+CLEAN_PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+CLEAN_SITE_DIR="${SITE_DIR:-/app/site}"
 
 cd /app/frontend
-./node_modules/.bin/tsc --noEmit
+env -i \
+  PATH="$CLEAN_PATH" \
+  HOME=/tmp \
+  TMPDIR=/tmp \
+  NODE_ENV=production \
+  SITE_DIR="$CLEAN_SITE_DIR" \
+  NPM_CONFIG_CACHE=/tmp/.npm \
+  NPM_CONFIG_UPDATE_NOTIFIER=false \
+  ./node_modules/.bin/tsc --noEmit
 
 if [ -n "$OUT_DIR" ]; then
   mkdir -p "$OUT_DIR"
-  ./node_modules/.bin/vite build --bypass-lock --outDir "$OUT_DIR" --emptyOutDir
+  env -i \
+    PATH="$CLEAN_PATH" \
+    HOME=/tmp \
+    TMPDIR=/tmp \
+    NODE_ENV=production \
+    SITE_DIR="$CLEAN_SITE_DIR" \
+    NPM_CONFIG_CACHE=/tmp/.npm \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    ./node_modules/.bin/vite build --bypass-lock --outDir "$OUT_DIR" --emptyOutDir
 else
-  ./node_modules/.bin/vite build --bypass-lock
+  env -i \
+    PATH="$CLEAN_PATH" \
+    HOME=/tmp \
+    TMPDIR=/tmp \
+    NODE_ENV=production \
+    SITE_DIR="$CLEAN_SITE_DIR" \
+    NPM_CONFIG_CACHE=/tmp/.npm \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    ./node_modules/.bin/vite build --bypass-lock
 fi
