@@ -353,6 +353,152 @@ func TestOIDCSchemaClaimPermissions(t *testing.T) {
 	}
 }
 
+func TestSchemaWriteDeniedByDefaultForReaderWhenSchemaOmitsWriteList(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	// Seed page schema with NO permissions.write block and settings schema with NO permissions block.
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/page.yaml", []byte("name: page\nlabel: Page\nfolder: site/content/pages\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed page schema")
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/settings.yaml", []byte("name: settings\nlabel: Settings\nfolder: site/content\nsingleton: true\nfile: site/content/settings.yaml\nfields:\n  - name: site_title\n    label: Site Title\n    type: text\n"), "seed settings schema")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/pages/home.md", []byte("---\ntitle: Home v1\n---\n\nInitial.\n"), "v1 page")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/pages/home.md", []byte("---\ntitle: Home v2\n---\n\nUpdated.\n"), "v2 page")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+content_types:
+  page:
+    allow:
+      roles: [cms.reader, cms.editor, cms.admin]
+  settings:
+    allow:
+      roles: [cms.admin]
+`), "seed permissions")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	readerSess := auth.UserSession{Sub: "r1", Claims: map[string]any{"roles": []string{"cms.reader"}}}
+	editorSess := auth.UserSession{Sub: "e1", Claims: map[string]any{"roles": []string{"cms.editor"}}}
+	adminSess := auth.UserSession{Sub: "a1", Claims: map[string]any{"roles": []string{"cms.admin"}}}
+
+	// 1. Reader can still read page entity.
+	req := httptest.NewRequest(http.MethodGet, "/api/cms/entities/page/home", nil)
+	_ = authn.SetTestSessionCookie(req, readerSess)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reader GET page/home, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Reader sees page with can_write=false in /api/cms/schemas and does NOT see admin-only settings.
+	req = httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	_ = authn.SetTestSessionCookie(req, readerSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reader GET /api/cms/schemas, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var schemasResp struct {
+		Schemas []struct {
+			Name     string `json:"name"`
+			CanWrite bool   `json:"can_write"`
+		} `json:"schemas"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &schemasResp); err != nil {
+		t.Fatalf("decode /api/cms/schemas: %v", err)
+	}
+	sawPage := false
+	for _, sc := range schemasResp.Schemas {
+		if sc.Name == "settings" {
+			t.Fatal("expected settings schema hidden from cms.reader by content_types.settings")
+		}
+		if sc.Name == "page" {
+			sawPage = true
+			if sc.CanWrite {
+				t.Fatal("expected page schema can_write=false when permissions.write is omitted")
+			}
+		}
+	}
+	if !sawPage {
+		t.Fatal("expected page schema visible to cms.reader")
+	}
+
+	// 3. Reader is denied save, delete, new-entity page, and history restore on page.
+	req = httptest.NewRequest(http.MethodGet, "/api/admin/history?path=site/content/pages/home.md", nil)
+	_ = authn.SetTestSessionCookie(req, readerSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reader history GET, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var hist struct {
+		Commits []struct {
+			SHA string `json:"sha"`
+		} `json:"commits"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &hist)
+	if len(hist.Commits) < 2 {
+		t.Fatalf("expected >=2 commits for home.md, got %+v", hist)
+	}
+	restoreBody, _ := json.Marshal(map[string]string{"path": "site/content/pages/home.md", "ref": hist.Commits[1].SHA})
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/cms/entities/page/home", `{"frontmatter":{"title":"Hacked"},"body":""}`},
+		{http.MethodDelete, "/api/cms/entities/page/home", ``},
+		{http.MethodGet, "/admin/entities/page/new", ``},
+		{http.MethodPost, "/api/admin/history/restore", string(restoreBody)},
+	} {
+		req = httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		_ = authn.SetTestSessionCookie(req, readerSess)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for cms.reader on %s %s, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Even cms.editor and cms.admin are denied writes/deletes when permissions.write is omitted.
+	for _, tc := range []struct {
+		label string
+		sess  auth.UserSession
+	}{
+		{"cms.editor", editorSess},
+		{"cms.admin", adminSess},
+	} {
+		for _, op := range []struct {
+			method string
+			body   string
+		}{
+			{http.MethodPost, `{"frontmatter":{"title":"Should Fail"},"body":""}`},
+			{http.MethodDelete, ``},
+		} {
+			req = httptest.NewRequest(op.method, "/api/cms/entities/page/home", strings.NewReader(op.body))
+			if op.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			_ = authn.SetTestSessionCookie(req, tc.sess)
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 for %s on %s /api/cms/entities/page/home without permissions.write, got %d: %s", tc.label, op.method, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
+
 func TestMediaDeleteUsageCheckAndSuccess(t *testing.T) {
 	srv := newTestCMSServer(t)
 	ctx := t.Context()

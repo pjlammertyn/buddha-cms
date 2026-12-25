@@ -421,6 +421,9 @@ func FindSchema(schemas []*Schema, nameOrFolder string) *Schema {
 // CanRead reports whether the provided OIDC claims grant read access to this schema.
 // Deny rules always take precedence. Write permissions also imply read access.
 func (s *Schema) CanRead(claims map[string]any) bool {
+	if s == nil {
+		return false
+	}
 	if len(s.Permissions.Deny) > 0 && matchesAnyClaim(s.Permissions.Deny, claims) {
 		return false
 	}
@@ -434,13 +437,16 @@ func (s *Schema) CanRead(claims map[string]any) bool {
 }
 
 // CanWrite reports whether the provided OIDC claims grant write access to this schema.
-// Deny rules always take precedence.
+// Deny rules always take precedence, and writes fail closed when permissions.write is omitted or empty.
 func (s *Schema) CanWrite(claims map[string]any) bool {
+	if s == nil {
+		return false
+	}
 	if len(s.Permissions.Deny) > 0 && matchesAnyClaim(s.Permissions.Deny, claims) {
 		return false
 	}
 	if len(s.Permissions.Write) == 0 {
-		return true
+		return false
 	}
 	return matchesAnyClaim(s.Permissions.Write, claims)
 }

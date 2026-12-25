@@ -159,6 +159,16 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	claims := s.userClaims(r)
+	var perms *content.AdminPermissions
+	authEnabled := s.auth != nil && s.auth.Enabled()
+	if authEnabled {
+		var permsErr error
+		perms, permsErr = s.loadAdminPermissions(r.Context())
+		if permsErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": permsErr.Error()})
+			return
+		}
+	}
 	type schemaWithAccess struct {
 		*content.Schema
 		CanWrite bool `json:"can_write"`
@@ -169,7 +179,7 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 		if sc == nil {
 			continue
 		}
-		if s.auth != nil && s.auth.Enabled() && !sc.CanRead(claims) {
+		if authEnabled && (!perms.AllowContentType(sc.Name, claims) || !sc.CanRead(claims)) {
 			continue
 		}
 		cloned := *sc
@@ -183,8 +193,8 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		canWrite := true
-		if s.auth != nil && s.auth.Enabled() {
-			canWrite = cloned.CanWrite(claims)
+		if authEnabled {
+			canWrite = perms.AllowContentType(sc.Name, claims) && cloned.CanWrite(claims)
 		}
 		visibleSchemas = append(visibleSchemas, schemaWithAccess{
 			Schema:   &cloned,

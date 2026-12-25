@@ -43,6 +43,7 @@ mcp:
     roles: [cms.mcp]
   deny: {}
 
+# Gates access to each content type; writes fail closed unless the schema explicitly defines permissions.write.
 content_types:
   page:
     allow:

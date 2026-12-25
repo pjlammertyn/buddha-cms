@@ -95,6 +95,65 @@ func TestParseSchema(t *testing.T) {
 	}
 }
 
+func TestSchemaCanWriteFailsClosedWhenWritePermissionsMissingOrEmpty(t *testing.T) {
+	reader := map[string]any{"roles": []any{"cms.reader"}}
+	editor := map[string]any{"roles": []any{"cms.editor"}}
+	admin := map[string]any{"roles": []any{"cms.admin"}}
+
+	// 1. Nil *Schema denies both read and write.
+	var nilSchema *Schema
+	if nilSchema.CanRead(admin) || nilSchema.CanWrite(admin) {
+		t.Fatal("expected nil schema to deny read and write")
+	}
+
+	// 2. Schema omitting permissions: entirely allows read for signed-in claims, denies write for all.
+	noPerms, err := ParseSchema([]byte("name: page\nlabel: Page\nfolder: content/pages\nfields:\n  - name: title\n    label: Title\n    type: text\n"))
+	if err != nil {
+		t.Fatalf("ParseSchema noPerms failed: %v", err)
+	}
+	for _, claims := range []map[string]any{reader, editor, admin, nil} {
+		if !noPerms.CanRead(claims) {
+			t.Fatalf("expected read allowed when both read and write omitted for %+v", claims)
+		}
+		if noPerms.CanWrite(claims) {
+			t.Fatalf("expected write denied when permissions omitted for %+v", claims)
+		}
+	}
+
+	// 3. Schema with permissions.read only allows matching readers, denies write for all.
+	readOnly, err := ParseSchema([]byte("name: page\nlabel: Page\nfolder: content/pages\npermissions:\n  read:\n    roles: [cms.reader]\nfields:\n  - name: title\n    label: Title\n    type: text\n"))
+	if err != nil {
+		t.Fatalf("ParseSchema readOnly failed: %v", err)
+	}
+	if !readOnly.CanRead(reader) {
+		t.Fatal("expected cms.reader allowed to read")
+	}
+	for _, claims := range []map[string]any{reader, editor, admin, nil} {
+		if readOnly.CanWrite(claims) {
+			t.Fatalf("expected write denied when permissions.write omitted for %+v", claims)
+		}
+	}
+
+	// 4. Explicit empty write maps/slices still deny write for all.
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"empty_map", "name: page\nlabel: Page\nfolder: content/pages\npermissions:\n  write: {}\nfields:\n  - name: title\n    label: Title\n    type: text\n"},
+		{"empty_roles_slice", "name: page\nlabel: Page\nfolder: content/pages\npermissions:\n  write:\n    roles: []\nfields:\n  - name: title\n    label: Title\n    type: text\n"},
+	} {
+		sc, err := ParseSchema([]byte(tc.raw))
+		if err != nil {
+			t.Fatalf("ParseSchema %s failed: %v", tc.name, err)
+		}
+		for _, claims := range []map[string]any{reader, editor, admin, nil} {
+			if sc.CanWrite(claims) {
+				t.Fatalf("%s: expected write denied for %+v", tc.name, claims)
+			}
+		}
+	}
+}
+
 func TestMultilingualRoutingAndMarkdownLinks(t *testing.T) {
 	if got := NormalizeRoute("/dokters/sofie claes"); got != "/dokters/sofie-claes/" {
 		t.Fatalf("expected /dokters/sofie-claes/, got %q", got)
