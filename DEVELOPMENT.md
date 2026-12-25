@@ -147,8 +147,14 @@ From inside `frontend/`:
    ```
 2. **Update packages** (pick one):
    - **Safe updates only (minor/patch within `^` ranges):**
+     Plain `npm update` only updates `package-lock.json` and `node_modules`. Pass `--save` (or `-S`) to also rewrite `package.json`:
      ```sh
-     npm update
+     npm update --save --dry-run   # optional preview
+     npm update --save
+     ```
+   - **Single package to latest (including major version):**
+     ```sh
+     npm install <pkg>@latest
      ```
    - **All packages to absolute latest (including major versions + updating `package.json`):**
      ```sh
@@ -163,10 +169,29 @@ From inside `frontend/`:
      ```
 3. **Verify & audit before committing:**
    ```sh
-   npm run build
-   npm audit
+   npm run typecheck && npm run test:coverage && npm run build && npm run verify:bundle
+   npm audit --omit=dev --audit-level=high
    ```
    After any major version bump (especially `vite`, `marked`, or `typescript`), also smoke-test `cmd/prerender` against a starter or `./site`. Always commit **`frontend/package.json`** and **`frontend/package-lock.json`** together because CI runs `npm ci`.
+
+### Updating Go Modules (`go.mod`)
+
+From the repository root:
+
+1. **Check available updates** (direct dependencies):
+   ```sh
+   go list -u -m -f '{{if and (not .Indirect) .Update}}{{.Path}} {{.Version}} -> {{.Update.Version}}{{end}}' all
+   ```
+2. **Update modules** (pick one):
+   - **Patch releases only:** `go get -u=patch ./...`
+   - **Minor & patch updates:** `go get -u ./...`
+   - **Single module:** `go get <module>@latest` *(major `v2+` bumps require updating `<module>/vN` import paths in `.go` files first)*
+3. **Tidy, verify, and audit before committing:**
+   ```sh
+   go mod tidy && go vet ./... && go test -race ./...
+   go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+   ```
+   Always commit **`go.mod`** and **`go.sum`** together.
 
 ---
 

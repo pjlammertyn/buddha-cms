@@ -29,9 +29,20 @@ type Env struct {
 	// When distinct, Preview serves public preview pages + shared assets only (Admin/API return 404), and Admin redirects GET preview routes to Preview.
 	CmsAdminHost   *string
 	CmsPreviewHost *string
-	// Trusted reverse-proxy CIDRs/IPs for X-Forwarded-For / X-Real-IP / CF-Connecting-IP in cmd/api & cmd/bot
+	// Require an authenticated OIDC session for Draft preview routes when OIDC_ENABLED=true.
+	// Set to true only when Draft preview access is enforced by the reverse proxy (e.g. dual-origin mode).
+	DraftPreviewPublic bool
+	// Custom TypeScript widget builds on Draft: when OIDC_ENABLED=true, in-process Vite builds are refused.
+	// Point WIDGET_BUILDER_URL at the isolated secret-less cmd/widget-builder sidecar, or set false to disable.
+	WidgetBuildEnabled bool
+	WidgetBuilderUrl   *string
+	// Optional Bearer token sent to WIDGET_BUILDER_URL when using HTTP instead of a Unix socket.
+	WidgetBuilderToken *string
+	// Trusted reverse-proxy CIDRs/IPs for X-Forwarded-For / X-Real-IP in cmd/api & cmd/bot
 	// (empty = loopback + RFC 1918/ULA defaults; set explicit proxy CIDRs for cloud LBs/CDNs, or "none" when exposed directly)
 	TrustedProxies *string
+	// Opt-in: only enable when running behind Cloudflare with origin ingress restricted to Cloudflare IPs.
+	TrustCfConnectingIp bool
 	// Base URL of the cmd/api service used by Draft Admin to read Draft form submissions ("Inzendingen (Draft)") and, in local dev without Nginx/HAProxy, to forward non-CMS /api/* requests;
 	// and BOT_API_URL to forward /api/chat* requests to the isolated cmd/bot service.
 	SiteApiUrl *string
@@ -102,13 +113,26 @@ type Env struct {
 	GitCommitBatchMaxFiles    float64
 	GitCommitBatchMaxBytes    float64
 	// Feature flag: set OIDC_ENABLED=true (or pass -oidc) to require OIDC login & enforce site/content/permissions.yaml.
+	// Remote Git-backed cmd/cms refuses to start with OIDC_ENABLED=false unless CMS_ALLOW_INSECURE_DEV_AUTH=true.
 	// Example Microsoft Entra ID issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
-	OidcEnabled       bool
-	OidcIssuer        *string
-	OidcClientId      *string
-	OidcClientSecret  *string
-	OidcRedirectUrl   string
-	OidcScopes        string
+	OidcEnabled bool
+	// Dev/test only: never set true in production.
+	CmsAllowInsecureDevAuth bool
+	OidcIssuer              *string
+	OidcClientId            *string
+	OidcClientSecret        *string
+	// At least one valid http(s) origin (SITE_URL or OIDC_REDIRECT_URL) is required when OIDC_ENABLED=true.
+	OidcRedirectUrl string
+	OidcScopes      string
+	// Allowed audience(s) for /api/mcp OAuth 2.0 Bearer access tokens (defaults to <SITE_URL>/api/mcp).
+	OidcMcpAudience *string
+	// Optional required scope(s) in scp/scope claim for /api/mcp Bearer access tokens.
+	OidcMcpRequiredScope *string
+	// Optional scopes advertised in /.well-known/oauth-protected-resource.
+	OidcMcpScopes *string
+	// Optional extra JWT claim keys retained in server-side sessions.
+	OidcAllowedClaims *string
+	// Required when OIDC_ENABLED=true (minimum 32 characters; e.g. openssl rand -hex 32).
 	OidcSessionSecret *string
 	// Supported backends: local (default), git (commits /media_lib directly to Git repo), s3, sftp
 	MediaStorage       string
@@ -172,7 +196,7 @@ type Env struct {
 }
 
 // SensitiveKeys marks which keys hold sensitive values — use to build your own redaction / leak-scanning.
-var SensitiveKeys = map[string]bool{"FORMS_S3_SECRET_KEY": true, "FORMS_SFTP_PASSWORD": true, "FORMS_SFTP_KEY": true, "FORM_RESULTS_SECRET": true, "LIVE_API_SECRET": true, "DRAFT_API_SECRET": true, "GIT_TOKEN": true, "OIDC_CLIENT_SECRET": true, "OIDC_SESSION_SECRET": true, "MEDIA_S3_SECRET_KEY": true, "MEDIA_SFTP_PASSWORD": true, "MEDIA_SFTP_KEY": true, "RAG_EMBED_API_KEY": true, "LLM_API_KEY": true, "ALTCHA_HMAC_SECRET": true}
+var SensitiveKeys = map[string]bool{"WIDGET_BUILDER_TOKEN": true, "FORMS_S3_SECRET_KEY": true, "FORMS_SFTP_PASSWORD": true, "FORMS_SFTP_KEY": true, "FORM_RESULTS_SECRET": true, "LIVE_API_SECRET": true, "DRAFT_API_SECRET": true, "GIT_TOKEN": true, "OIDC_CLIENT_SECRET": true, "OIDC_SESSION_SECRET": true, "MEDIA_S3_SECRET_KEY": true, "MEDIA_SFTP_PASSWORD": true, "MEDIA_SFTP_KEY": true, "RAG_EMBED_API_KEY": true, "LLM_API_KEY": true, "ALTCHA_HMAC_SECRET": true}
 
 // Load parses the __VARLOCK_ENV blob (injected by `varlock run`) into a typed, coerced Env.
 func Load() (Env, error) {
@@ -204,7 +228,12 @@ func Load() (Env, error) {
 		{"SITE_URL", &e.SiteUrl, false},
 		{"CMS_ADMIN_HOST", &e.CmsAdminHost, false},
 		{"CMS_PREVIEW_HOST", &e.CmsPreviewHost, false},
+		{"DRAFT_PREVIEW_PUBLIC", &e.DraftPreviewPublic, true},
+		{"WIDGET_BUILD_ENABLED", &e.WidgetBuildEnabled, true},
+		{"WIDGET_BUILDER_URL", &e.WidgetBuilderUrl, false},
+		{"WIDGET_BUILDER_TOKEN", &e.WidgetBuilderToken, false},
 		{"TRUSTED_PROXIES", &e.TrustedProxies, false},
+		{"TRUST_CF_CONNECTING_IP", &e.TrustCfConnectingIp, true},
 		{"SITE_API_URL", &e.SiteApiUrl, false},
 		{"BOT_API_URL", &e.BotApiUrl, false},
 		{"FORM_DB_PATH", &e.FormDbPath, true},
@@ -250,11 +279,16 @@ func Load() (Env, error) {
 		{"GIT_COMMIT_BATCH_MAX_FILES", &e.GitCommitBatchMaxFiles, true},
 		{"GIT_COMMIT_BATCH_MAX_BYTES", &e.GitCommitBatchMaxBytes, true},
 		{"OIDC_ENABLED", &e.OidcEnabled, true},
+		{"CMS_ALLOW_INSECURE_DEV_AUTH", &e.CmsAllowInsecureDevAuth, true},
 		{"OIDC_ISSUER", &e.OidcIssuer, false},
 		{"OIDC_CLIENT_ID", &e.OidcClientId, false},
 		{"OIDC_CLIENT_SECRET", &e.OidcClientSecret, false},
 		{"OIDC_REDIRECT_URL", &e.OidcRedirectUrl, true},
 		{"OIDC_SCOPES", &e.OidcScopes, true},
+		{"OIDC_MCP_AUDIENCE", &e.OidcMcpAudience, false},
+		{"OIDC_MCP_REQUIRED_SCOPE", &e.OidcMcpRequiredScope, false},
+		{"OIDC_MCP_SCOPES", &e.OidcMcpScopes, false},
+		{"OIDC_ALLOWED_CLAIMS", &e.OidcAllowedClaims, false},
 		{"OIDC_SESSION_SECRET", &e.OidcSessionSecret, false},
 		{"MEDIA_STORAGE", &e.MediaStorage, true},
 		{"MEDIA_LOCAL_DIR", &e.MediaLocalDir, true},
