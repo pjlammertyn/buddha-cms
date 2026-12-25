@@ -23,7 +23,8 @@ LABEL org.opencontainers.image.title="Buddha-CMS Isolated Widget Builder" \
       org.opencontainers.image.source="https://github.com/pjlammertyn/buddha-cms" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
-RUN groupadd --system --gid 10001 nonroot \
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+ && groupadd --system --gid 10001 nonroot \
  && useradd --system --uid 10001 --gid nonroot nonroot \
  && mkdir -p /app/site/components /app/site/widgets /run/cms-builder \
  && chown -R nonroot:nonroot /app/site /run/cms-builder

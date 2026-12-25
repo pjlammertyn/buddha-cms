@@ -33,6 +33,7 @@ LABEL org.opencontainers.image.title="Buddha-CMS Admin & Live Preview" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg \
  && groupadd --system --gid 10001 nonroot && useradd --system --uid 10001 --gid nonroot nonroot \
  && mkdir -p /app/dist /app/site/media_lib /app/site/content /app/site/schemas /app/site/forms /app/site/templates /app/site/styles /app/site/components /app/site/widgets /app/site/static /run/cms-builder \
  && chown -R nonroot:nonroot /app/dist /app/site /run/cms-builder
