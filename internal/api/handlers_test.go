@@ -125,7 +125,8 @@ func TestCORSMiddlewareAndClientIP(t *testing.T) {
 		t.Fatalf("expected empty Access-Control-Allow-Origin, got %q", got)
 	}
 
-	// clientIP priority: CF-Connecting-IP > X-Real-IP > rightmost X-Forwarded-For > RemoteAddr
+	// clientIP priority: X-Real-IP > rightmost X-Forwarded-For > RemoteAddr
+	// CF-Connecting-IP is ignored by default unless explicitly opted in.
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "10.0.0.1:1234"
 	r.Header.Set("X-Forwarded-For", "1.1.1.1, 2.2.2.2")
@@ -137,8 +138,17 @@ func TestCORSMiddlewareAndClientIP(t *testing.T) {
 		t.Fatalf("expected X-Real-IP 3.3.3.3, got %q", got)
 	}
 	r.Header.Set("CF-Connecting-IP", "4.4.4.4")
-	if got := clientIP(r); got != "4.4.4.4" {
-		t.Fatalf("expected CF-Connecting-IP 4.4.4.4, got %q", got)
+	if got := clientIP(r); got != "3.3.3.3" {
+		t.Fatalf("expected CF-Connecting-IP ignored by default (X-Real-IP 3.3.3.3), got %q", got)
+	}
+	if got := clientIPWithOptions(r, DefaultTrustedProxies(), true); got != "4.4.4.4" {
+		t.Fatalf("expected CF-Connecting-IP 4.4.4.4 when opt-in enabled from trusted peer, got %q", got)
+	}
+	rUntrusted := httptest.NewRequest(http.MethodGet, "/", nil)
+	rUntrusted.RemoteAddr = "198.51.100.42:4321"
+	rUntrusted.Header.Set("CF-Connecting-IP", "4.4.4.4")
+	if got := clientIPWithOptions(rUntrusted, DefaultTrustedProxies(), true); got != "198.51.100.42" {
+		t.Fatalf("expected CF-Connecting-IP ignored from untrusted peer even when opt-in enabled, got %q", got)
 	}
 }
 
@@ -177,6 +187,26 @@ func TestTrustedProxyClientIPAndLimiterBounds(t *testing.T) {
 	req4.Header.Set("X-Real-IP", "203.0.113.88")
 	if got := clientIPWithTrusted(req4, customProxies); got != "203.0.113.88" {
 		t.Fatalf("expected configured CIDR proxy to honor valid X-Real-IP, got %q", got)
+	}
+
+	// Rotating spoofed CF-Connecting-IP behind a trusted proxy must NOT bypass rate limiting when opt-in is false.
+	cfRL := NewIPRateLimiter(rate.Every(time.Minute), 2)
+	cfHandler := cfRL.MiddlewareWithOptions(DefaultTrustedProxies(), false, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	for i := 0; i < 3; i++ {
+		cfReq := httptest.NewRequest(http.MethodGet, "/api/challenge", nil)
+		cfReq.RemoteAddr = "10.0.0.2:4321"
+		cfReq.Header.Set("X-Forwarded-For", "198.51.100.77")
+		cfReq.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", i+1))
+		cfRec := httptest.NewRecorder()
+		cfHandler.ServeHTTP(cfRec, cfReq)
+		if i < 2 && cfRec.Code != http.StatusOK {
+			t.Fatalf("expected request %d allowed, got %d", i+1, cfRec.Code)
+		}
+		if i == 2 && cfRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 when rotating spoofed CF-Connecting-IP, got %d", cfRec.Code)
+		}
 	}
 
 	// RateLimiter enforces maxClients memory bound.

@@ -322,6 +322,7 @@ func requireFormResultsAccess(
 	allowedIPs []*net.IPNet,
 	secret string,
 	trusted []*net.IPNet,
+	trustCF bool,
 	limiter *IPRateLimiter,
 	next http.HandlerFunc,
 ) http.HandlerFunc {
@@ -336,7 +337,7 @@ func requireFormResultsAccess(
 			return
 		}
 
-		ipStr := clientIPWithTrusted(r, trusted)
+		ipStr := clientIPWithOptions(r, trusted, trustCF)
 		ip := net.ParseIP(ipStr)
 		if !isTrustedIP(ip, allowedIPs) {
 			writeJSON(w, http.StatusForbidden, JSONResponse{
@@ -423,7 +424,7 @@ func registerFormRoutes(
 	})
 
 	// Public form submission endpoint -> validates & writes to SQLite
-	mux.HandleFunc("POST /api/forms/{id}", contactLimiter.MiddlewareWithTrusted(trusted, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/forms/{id}", contactLimiter.MiddlewareWithOptions(trusted, cfg.TrustCFConnectingIP, func(w http.ResponseWriter, r *http.Request) {
 		formID := strings.TrimSpace(r.PathValue("id"))
 		form, ok := registry.Get(formID)
 		if !ok {
@@ -488,7 +489,7 @@ func registerFormRoutes(
 			Data:        cleaned,
 			SourcePage:  sanitizeSourcePage(req.SourcePage),
 			Lang:        sanitizeLang(req.Lang),
-			ClientIP:    clientIPWithTrusted(r, trusted),
+			ClientIP:    clientIPWithOptions(r, trusted, cfg.TrustCFConnectingIP),
 			UserAgent:   ua,
 			CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 		})
@@ -511,7 +512,7 @@ func registerFormRoutes(
 
 	// Protected Live form results read/delete endpoints (used by Draft Admin server-side)
 	protect := func(h http.HandlerFunc) http.HandlerFunc {
-		return requireFormResultsAccess(cfg.FormResultsAllowedIPs, cfg.FormResultsSecret, trusted, resultsLimiter, h)
+		return requireFormResultsAccess(cfg.FormResultsAllowedIPs, cfg.FormResultsSecret, trusted, cfg.TrustCFConnectingIP, resultsLimiter, h)
 	}
 
 	mux.HandleFunc("GET /api/form-results/forms", protect(func(w http.ResponseWriter, r *http.Request) {

@@ -245,10 +245,17 @@ func (rl *IPRateLimiter) Middleware(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // MiddlewareWithTrusted wraps an http.HandlerFunc with per-IP rate limiting,
-// honoring forwarded headers only from peers in trusted.
+// honoring forwarded headers (excluding CF-Connecting-IP) only from peers in trusted.
 func (rl *IPRateLimiter) MiddlewareWithTrusted(trusted []*net.IPNet, next http.HandlerFunc) http.HandlerFunc {
+	return rl.MiddlewareWithOptions(trusted, false, next)
+}
+
+// MiddlewareWithOptions wraps an http.HandlerFunc with per-IP rate limiting,
+// honoring forwarded headers only from peers in trusted and CF-Connecting-IP
+// only when trustCF is true.
+func (rl *IPRateLimiter) MiddlewareWithOptions(trusted []*net.IPNet, trustCF bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !rl.Allow(clientIPWithTrusted(r, trusted)) {
+		if !rl.Allow(clientIPWithOptions(r, trusted, trustCF)) {
 			writeJSON(w, http.StatusTooManyRequests, JSONResponse{
 				OK:    false,
 				Error: "Too many requests. Please wait a moment before trying again.",
@@ -325,12 +332,18 @@ func extractLoggedError(body []byte) string {
 // RequestLoggingMiddleware logs every API request, resolved client IP, proxy headers,
 // status code, duration, and response error message (for status >= 400) without logging secrets or form values.
 func RequestLoggingMiddleware(trusted []*net.IPNet, next http.Handler) http.Handler {
+	return RequestLoggingMiddlewareWithOptions(trusted, false, next)
+}
+
+// RequestLoggingMiddlewareWithOptions behaves like RequestLoggingMiddleware and honors
+// CF-Connecting-IP from trusted peers only when trustCF is true.
+func RequestLoggingMiddlewareWithOptions(trusted []*net.IPNet, trustCF bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		lrw := &loggingResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(lrw, r)
 
-		clientIP := clientIPWithTrusted(r, trusted)
+		clientIP := clientIPWithOptions(r, trusted, trustCF)
 		remote := r.RemoteAddr
 		xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
 		xRealIP := strings.TrimSpace(r.Header.Get("X-Real-IP"))
@@ -471,6 +484,10 @@ func clientIP(r *http.Request) string {
 }
 
 func clientIPWithTrusted(r *http.Request, trusted []*net.IPNet) string {
+	return clientIPWithOptions(r, trusted, false)
+}
+
+func clientIPWithOptions(r *http.Request, trusted []*net.IPNet, trustCF bool) string {
 	remoteHost := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
 		remoteHost = strings.TrimSpace(h)
@@ -481,10 +498,12 @@ func clientIPWithTrusted(r *http.Request, trusted []*net.IPNet) string {
 	}
 
 	// Only trust forwarding headers when the immediate TCP peer is a trusted proxy.
-	// 1. Cloudflare (if used in front of proxy)
-	if raw := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); raw != "" {
-		if ip := net.ParseIP(raw); ip != nil {
-			return ip.String()
+	// 1. Cloudflare (opt-in only: must restrict origin ingress to Cloudflare IPs)
+	if trustCF {
+		if raw := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); raw != "" {
+			if ip := net.ParseIP(raw); ip != nil {
+				return ip.String()
+			}
 		}
 	}
 	// 2. Nginx / Caddy / Traefik single-IP header
@@ -565,6 +584,7 @@ type Config struct {
 	ChallengeLimiter      *IPRateLimiter
 	ReplayStore           *ReplayStore
 	TrustedProxies        []*net.IPNet
+	TrustCFConnectingIP   bool
 	FormsDir              string
 	FormStorage           forms.Storage
 	FormsCacheTTL         time.Duration
@@ -614,7 +634,7 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, cfg Config) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	mux.HandleFunc("GET /api/challenge", challengeLimiter.MiddlewareWithTrusted(trusted, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/challenge", challengeLimiter.MiddlewareWithOptions(trusted, cfg.TrustCFConnectingIP, func(w http.ResponseWriter, r *http.Request) {
 		if cfg.HMACSecret == "" {
 			writeJSON(w, http.StatusInternalServerError, JSONResponse{OK: false, Error: "Captcha is not configured."})
 			return

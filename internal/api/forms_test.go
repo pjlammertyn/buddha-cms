@@ -230,6 +230,47 @@ func TestFormResultsFailClosedIPAllowlistAndSecret(t *testing.T) {
 		t.Fatalf("expected 403 for spoofed XFF from untrusted peer, got %d", spoofRec.Code)
 	}
 
+	// Spoofed CF-Connecting-IP from a trusted proxy must NOT bypass IP allowlist by default (TrustCFConnectingIP=false).
+	spoofCFReq := httptest.NewRequest(http.MethodGet, "/api/form-results", nil)
+	spoofCFReq.RemoteAddr = "127.0.0.1:8080"
+	spoofCFReq.Header.Set("X-Forwarded-For", "198.51.100.77")
+	spoofCFReq.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	spoofCFReq.Header.Set("X-Form-Results-Secret", "my-secret")
+	spoofCFRec := httptest.NewRecorder()
+	mux.ServeHTTP(spoofCFRec, spoofCFReq)
+	if spoofCFRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for spoofed CF-Connecting-IP with TrustCFConnectingIP=false, got %d", spoofCFRec.Code)
+	}
+
+	// When TrustCFConnectingIP=true, CF-Connecting-IP is honored from a trusted proxy only.
+	muxCF := http.NewServeMux()
+	RegisterRoutesWithConfig(muxCF, Config{
+		HMACSecret:            "test-hmac-secret",
+		FormStore:             store,
+		FormResultsAllowedIPs: ParseAllowedIPs("203.0.113.10"),
+		FormResultsSecret:     "my-secret",
+		TrustCFConnectingIP:   true,
+	})
+	cfAllowedReq := httptest.NewRequest(http.MethodGet, "/api/form-results", nil)
+	cfAllowedReq.RemoteAddr = "127.0.0.1:8080"
+	cfAllowedReq.Header.Set("X-Forwarded-For", "198.51.100.77")
+	cfAllowedReq.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	cfAllowedReq.Header.Set("X-Form-Results-Secret", "my-secret")
+	cfAllowedRec := httptest.NewRecorder()
+	muxCF.ServeHTTP(cfAllowedRec, cfAllowedReq)
+	if cfAllowedRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for CF-Connecting-IP from trusted proxy with TrustCFConnectingIP=true, got %d: %s", cfAllowedRec.Code, cfAllowedRec.Body.String())
+	}
+	cfUntrustedReq := httptest.NewRequest(http.MethodGet, "/api/form-results", nil)
+	cfUntrustedReq.RemoteAddr = "198.51.100.77:5555"
+	cfUntrustedReq.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	cfUntrustedReq.Header.Set("X-Form-Results-Secret", "my-secret")
+	cfUntrustedRec := httptest.NewRecorder()
+	muxCF.ServeHTTP(cfUntrustedRec, cfUntrustedReq)
+	if cfUntrustedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for CF-Connecting-IP from untrusted peer with TrustCFConnectingIP=true, got %d", cfUntrustedRec.Code)
+	}
+
 	// Allowed IP (via trusted proxy) + wrong secret -> 401
 	wrongSecretReq := httptest.NewRequest(http.MethodGet, "/api/form-results", nil)
 	wrongSecretReq.RemoteAddr = "127.0.0.1:8080" // trusted proxy

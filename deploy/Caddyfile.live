@@ -38,7 +38,10 @@ https://{$SITE_DOMAIN:www.example.com}:8443 {
 		request_body {
 			max_size 8KB
 		}
-		reverse_proxy 127.0.0.1:8082
+		reverse_proxy 127.0.0.1:8082 {
+			header_up -CF-Connecting-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	# Dynamic public Site API -> cmd/api
@@ -46,7 +49,10 @@ https://{$SITE_DOMAIN:www.example.com}:8443 {
 		request_body {
 			max_size 64KB
 		}
-		reverse_proxy 127.0.0.1:8081
+		reverse_proxy 127.0.0.1:8081 {
+			header_up -CF-Connecting-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	# Pre-rendered static site (dist/)

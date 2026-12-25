@@ -33,7 +33,10 @@ https://{$SITE_DOMAIN:wwwdraft.example.com}:8443 {
 	# Draft-only CMS Admin API & MCP Server -> cmd/cms
 	@cms_api path /api/cms /api/cms/* /api/admin /api/admin/* /api/media /api/media/* /api/review /api/review/* /api/auth /api/auth/* /api/mcp /api/mcp/*
 	handle @cms_api {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy 127.0.0.1:8080 {
+			header_up -CF-Connecting-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	# Isolated RAG AI Chat Bot -> cmd/bot
@@ -41,7 +44,10 @@ https://{$SITE_DOMAIN:wwwdraft.example.com}:8443 {
 		request_body {
 			max_size 8KB
 		}
-		reverse_proxy 127.0.0.1:8082
+		reverse_proxy 127.0.0.1:8082 {
+			header_up -CF-Connecting-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	# Dynamic public Site API (/api/contact, /api/health, /api/cost-estimates, /api/feedback/*, /api/surveys/*) -> cmd/api
@@ -49,11 +55,17 @@ https://{$SITE_DOMAIN:wwwdraft.example.com}:8443 {
 		request_body {
 			max_size 64KB
 		}
-		reverse_proxy 127.0.0.1:8081
+		reverse_proxy 127.0.0.1:8081 {
+			header_up -CF-Connecting-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	# Draft preview, /admin/* Studio UI, /auth/* OIDC, /.well-known/oauth-protected-resource, /static/*, /pagefind/*
 	handle {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy 127.0.0.1:8080 {
+			header_up -CF-Connecting-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 }

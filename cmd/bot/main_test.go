@@ -158,6 +158,41 @@ func TestBotClientIPTrustAndBoundedRateLimiter(t *testing.T) {
 		t.Fatalf("expected rightmost untrusted IP 198.51.100.88, got %q", got)
 	}
 
+	// CF-Connecting-IP is ignored by default even from a trusted proxy, and honored only when opted in.
+	reqTrusted.Header.Set("CF-Connecting-IP", "203.0.113.200")
+	if got := clientIP(reqTrusted); got != "198.51.100.88" {
+		t.Fatalf("expected CF-Connecting-IP ignored by default, got %q", got)
+	}
+	if got := clientIPWithOptions(reqTrusted, defaultTrustedProxies, true); got != "203.0.113.200" {
+		t.Fatalf("expected CF-Connecting-IP 203.0.113.200 when opt-in enabled from trusted proxy, got %q", got)
+	}
+	reqUntrusted.Header.Set("CF-Connecting-IP", "203.0.113.200")
+	if got := clientIPWithOptions(reqUntrusted, defaultTrustedProxies, true); got != "198.51.100.77" {
+		t.Fatalf("expected CF-Connecting-IP ignored from untrusted peer even when opt-in enabled, got %q", got)
+	}
+
+	// Rotating spoofed CF-Connecting-IP through a trusted proxy must NOT bypass handleChat rate limiting.
+	bot := &botServer{
+		index:          &rag.Index{DocFreq: make(map[string]int)},
+		limiter:        newRateLimiter(1, time.Minute),
+		trustedProxies: defaultTrustedProxies,
+	}
+	for i := 0; i < 2; i++ {
+		chatReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(fmt.Sprintf(`{"question":"unmatched question %d"}`, i)))
+		chatReq.RemoteAddr = "10.0.0.5:9000"
+		chatReq.Header.Set("Content-Type", "application/json")
+		chatReq.Header.Set("X-Forwarded-For", "198.51.100.88")
+		chatReq.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", i+1))
+		chatRec := httptest.NewRecorder()
+		bot.handleChat(chatRec, chatReq)
+		if i == 0 && chatRec.Code != http.StatusOK {
+			t.Fatalf("expected first chat request allowed, got %d", chatRec.Code)
+		}
+		if i == 1 && chatRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 when rotating spoofed CF-Connecting-IP, got %d", chatRec.Code)
+		}
+	}
+
 	// Rate limiter enforces maxClients memory bound.
 	rl := newRateLimiter(5, time.Minute)
 	rl.maxClients = 3

@@ -149,6 +149,8 @@ func main() {
 	allowedIPs := api.ParseAllowedIPs(os.Getenv("FORM_RESULTS_ALLOWED_IPS"))
 	resultsSecret := strings.TrimSpace(os.Getenv("FORM_RESULTS_SECRET"))
 	trustedProxies := api.ParseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	rawTrustCF := strings.TrimSpace(os.Getenv("TRUST_CF_CONNECTING_IP"))
+	trustCF := strings.EqualFold(rawTrustCF, "true") || rawTrustCF == "1"
 
 	formsStorage, formsTarget, err := buildFormsStorageFromEnv()
 	if err != nil {
@@ -170,6 +172,7 @@ func main() {
 		ChallengeLimiter:      api.NewIPRateLimiter(rate.Every(5*time.Second), 10),
 		ReplayStore:           api.NewReplayStore(),
 		TrustedProxies:        trustedProxies,
+		TrustCFConnectingIP:   trustCF,
 		FormStorage:           formsStorage,
 		FormsCacheTTL:         formsCacheTTL,
 		FormStore:             formStore,
@@ -180,8 +183,9 @@ func main() {
 
 	srv := &http.Server{
 		Addr: addr,
-		Handler: api.RequestLoggingMiddleware(
+		Handler: api.RequestLoggingMiddlewareWithOptions(
 			trustedProxies,
+			trustCF,
 			api.SecurityHeadersMiddleware(api.CORSMiddleware(allowedOrigin, mux)),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -191,7 +195,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("cmd/api listening on %s (db=%s, forms_storage=%s [%s], form_results_enabled=%v, allowed_ips=%d)", addr, dbPath, formsStorage.Mode(), formsTarget, resultsSecret != "" && len(allowedIPs) > 0, len(allowedIPs))
+		log.Printf("cmd/api listening on %s (db=%s, forms_storage=%s [%s], form_results_enabled=%v, allowed_ips=%d, trust_cf=%v)", addr, dbPath, formsStorage.Mode(), formsTarget, resultsSecret != "" && len(allowedIPs) > 0, len(allowedIPs), trustCF)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}

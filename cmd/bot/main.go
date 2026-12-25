@@ -201,9 +201,10 @@ type botServer struct {
 	llmKeepAlive   string
 	llmThink       bool
 	minScore       float64
-	limiter        *rateLimiter
-	trustedProxies []*net.IPNet
-	sem            chan struct{}
+	limiter             *rateLimiter
+	trustedProxies      []*net.IPNet
+	trustCFConnectingIP bool
+	sem                 chan struct{}
 	cacheMu        sync.RWMutex
 	cache          map[string]cacheEntry
 	cacheTTL       time.Duration
@@ -533,6 +534,10 @@ func clientIP(r *http.Request) string {
 }
 
 func clientIPWithTrusted(r *http.Request, trusted []*net.IPNet) string {
+	return clientIPWithOptions(r, trusted, false)
+}
+
+func clientIPWithOptions(r *http.Request, trusted []*net.IPNet, trustCF bool) string {
 	remoteHost := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
 		remoteHost = strings.TrimSpace(h)
@@ -542,9 +547,11 @@ func clientIPWithTrusted(r *http.Request, trusted []*net.IPNet) string {
 		return remoteHost
 	}
 
-	if raw := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); raw != "" {
-		if ip := net.ParseIP(raw); ip != nil {
-			return ip.String()
+	if trustCF {
+		if raw := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); raw != "" {
+			if ip := net.ParseIP(raw); ip != nil {
+				return ip.String()
+			}
 		}
 	}
 	if raw := strings.TrimSpace(r.Header.Get("X-Real-IP")); raw != "" {
@@ -642,7 +649,7 @@ func (b *botServer) handleChat(w http.ResponseWriter, r *http.Request) {
 	if trusted == nil {
 		trusted = defaultTrustedProxies
 	}
-	clientIP := clientIPWithTrusted(r, trusted)
+	clientIP := clientIPWithOptions(r, trusted, b.trustCFConnectingIP)
 	if !b.limiter.allow(clientIP) {
 		b.inflightMu.Unlock()
 		log.Printf("bot: chat rate limited client_ip=%q", clientIP)
@@ -865,12 +872,16 @@ func extractBotLoggedError(body []byte) string {
 }
 
 func requestLoggingMiddleware(trusted []*net.IPNet, next http.Handler) http.Handler {
+	return requestLoggingMiddlewareWithOptions(trusted, false, next)
+}
+
+func requestLoggingMiddlewareWithOptions(trusted []*net.IPNet, trustCF bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		lrw := &botLoggingResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(lrw, r)
 
-		clientIP := clientIPWithTrusted(r, trusted)
+		clientIP := clientIPWithOptions(r, trusted, trustCF)
 		xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
 		xRealIP := strings.TrimSpace(r.Header.Get("X-Real-IP"))
 
@@ -949,20 +960,24 @@ func main() {
 		log.Printf("rag using BM25-only retrieval")
 	}
 
+	rawTrustCF := strings.TrimSpace(os.Getenv("TRUST_CF_CONNECTING_IP"))
+	trustCF := strings.EqualFold(rawTrustCF, "true") || rawTrustCF == "1"
+
 	bot := &botServer{
-		index:          idx,
-		botCfg:         resolveBotConfig(idx),
-		embedClient:    embedClient,
-		embedTimeout:   time.Duration(embedTimeoutSec) * time.Second,
-		llmURL:         llmURL,
-		llmModel:       llmModel,
-		llmAPIKey:      llmAPIKey,
-		llmKeepAlive:   llmKeepAlive,
-		llmThink:       llmThink,
-		minScore:       1.2,
-		limiter:        newRateLimiter(rateLimit, time.Minute),
-		trustedProxies: parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
-		sem:            make(chan struct{}, maxConc),
+		index:               idx,
+		botCfg:              resolveBotConfig(idx),
+		embedClient:         embedClient,
+		embedTimeout:        time.Duration(embedTimeoutSec) * time.Second,
+		llmURL:              llmURL,
+		llmModel:            llmModel,
+		llmAPIKey:           llmAPIKey,
+		llmKeepAlive:        llmKeepAlive,
+		llmThink:            llmThink,
+		minScore:            1.2,
+		limiter:             newRateLimiter(rateLimit, time.Minute),
+		trustedProxies:      parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
+		trustCFConnectingIP: trustCF,
+		sem:                 make(chan struct{}, maxConc),
 		cache:          make(map[string]cacheEntry),
 		cacheTTL:       time.Duration(cacheTTLMin) * time.Minute,
 		inflight:       make(map[string]*inflightCall),
@@ -987,7 +1002,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           requestLoggingMiddleware(bot.trustedProxies, securityHeadersMiddleware(mux)),
+		Handler:           requestLoggingMiddlewareWithOptions(bot.trustedProxies, bot.trustCFConnectingIP, securityHeadersMiddleware(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      time.Duration(timeoutSec+15) * time.Second,
