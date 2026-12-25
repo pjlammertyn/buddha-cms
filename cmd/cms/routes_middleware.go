@@ -30,6 +30,10 @@ func (s *cmsServer) routes() http.Handler {
 		mux.HandleFunc("GET /auth/login", s.auth.HandleLogin)
 		mux.HandleFunc("GET /auth/callback", s.auth.HandleCallback)
 		mux.HandleFunc("POST /auth/logout", s.auth.HandleLogout)
+		mux.HandleFunc("GET /auth/logout", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		})
 		mux.HandleFunc("GET /api/auth/me", s.auth.HandleMe)
 		mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.auth.HandleProtectedResourceMetadata)
 		mux.HandleFunc("POST /api/mcp", s.auth.RequireMCPAuth(s.requireSectionAPI("mcp", s.handleMCP)))
@@ -48,6 +52,24 @@ func (s *cmsServer) routes() http.Handler {
 			return h
 		}
 		return s.auth.RequireAuth(false, h)
+	}
+	requirePreviewAPI := func(h http.HandlerFunc) http.HandlerFunc {
+		if s.auth == nil || !s.auth.Enabled() || s.draftPreviewPublic {
+			return h
+		}
+		return s.auth.RequireAuth(true, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			h(w, r)
+		})
+	}
+	requirePreviewPage := func(h http.HandlerFunc) http.HandlerFunc {
+		if s.auth == nil || !s.auth.Enabled() || s.draftPreviewPublic {
+			return h
+		}
+		return s.auth.RequireAuth(false, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			h(w, r)
+		})
 	}
 
 	// CMS Schema & Entity APIs (protected by OIDC + schema claims)
@@ -106,8 +128,8 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/admin/presence/takeover", requireAPI(s.handleAdminPresenceTakeover))
 
 	// Static assets: serve built frontend assets, styles/, or Draft-committed static uploads
-	mux.HandleFunc("GET /static/", s.handleStatic)
-	mux.HandleFunc("GET /styles/", s.handleStyles)
+	mux.HandleFunc("GET /static/", requirePreviewAPI(s.handleStatic))
+	mux.HandleFunc("GET /styles/", requirePreviewAPI(s.handleStyles))
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		for _, rp := range []string{"site/static/favicon.ico", "static/favicon.ico"} {
 			if fc, err := s.store.GetFile(r.Context(), s.draftBranch, rp); err == nil {
@@ -119,8 +141,8 @@ func (s *cmsServer) routes() http.Handler {
 		http.ServeFile(w, r, filepath.Join(siteRootFromTemplatesDir(s.templatesDir), "static", "favicon.ico"))
 	})
 	mux.HandleFunc("GET /robots.txt", s.handleRobotsTxt)
-	mux.HandleFunc("GET /sitemap.xml", s.handleSitemapXML)
-	mux.HandleFunc("GET /manifest.webmanifest", s.handleWebManifest)
+	mux.HandleFunc("GET /sitemap.xml", requirePreviewAPI(s.handleSitemapXML))
+	mux.HandleFunc("GET /manifest.webmanifest", requirePreviewAPI(s.handleWebManifest))
 
 	// Serve real Pagefind static assets directly from dist/pagefind/ (WebAssembly client-side search)
 	pagefindOut := s.pagefindOutDir
@@ -128,7 +150,8 @@ func (s *cmsServer) routes() http.Handler {
 		pagefindOut = "./dist"
 	}
 	pagefindDir := filepath.Join(pagefindOut, "pagefind")
-	mux.Handle("GET /pagefind/", http.StripPrefix("/pagefind", http.FileServer(http.Dir(pagefindDir))))
+	pagefindHandler := http.StripPrefix("/pagefind", http.FileServer(http.Dir(pagefindDir)))
+	mux.HandleFunc("GET /pagefind/", requirePreviewAPI(pagefindHandler.ServeHTTP))
 
 	// Live Draft Preview Routes & Admin Studio (multi-page CMS workspace; read-only for all signed-in users)
 	mux.HandleFunc("GET /admin/", requirePage(s.handleAdminDashboard))
@@ -154,7 +177,7 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("GET /admin/entities/{type}/", requirePage(s.handleAdminEntityList))
 	mux.HandleFunc("GET /admin/entities/{type}/new", requirePage(s.handleAdminEntityNew))
 	mux.HandleFunc("GET /admin/entities/{type}/edit/{slug}", requirePage(s.handleAdminEntityEdit))
-	mux.HandleFunc("GET /", s.handleRoute)
+	mux.HandleFunc("GET /", requirePreviewPage(s.handleRoute))
 
 	// Optional local-dev convenience: when SITE_API_URL or BOT_API_URL is explicitly set
 	// (without an external Nginx/HAProxy/Caddy reverse proxy), forward /api/chat* to cmd/bot

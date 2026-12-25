@@ -179,7 +179,9 @@ func (s *cmsServer) handleStatic(w http.ResponseWriter, r *http.Request) {
 	// 2. Serve /static/media_lib/... from site/media_lib/ (Draft Git branch or local disk, with legacy media_lib/ fallback)
 	if strings.HasPrefix(cleanRel, "/media_lib/") {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-		w.Header().Set("Cache-Control", "no-cache")
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		legacyRepoPath := strings.TrimPrefix(cleanRel, "/")
 		siteRepoPath := "site/" + legacyRepoPath
 		for _, rp := range []string{siteRepoPath, legacyRepoPath} {

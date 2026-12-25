@@ -47,6 +47,7 @@ type cmsServer struct {
 	devReload           bool
 	aiBotEnabled        bool
 	clientRouterEnabled bool
+	draftPreviewPublic  bool
 	widgetBuildDisabled bool
 	widgetBuilderURL    string
 	widgetBuilderToken  string
@@ -475,6 +476,7 @@ func main() {
 	devMode := flag.Bool("dev", strings.EqualFold(os.Getenv("DEV_RELOAD"), "true"), "Enable live template, Vite manifest, and media manifest reload on change")
 	aiBotEnabled := flag.Bool("ai-bot", !strings.EqualFold(strings.TrimSpace(os.Getenv("AI_BOT_ENABLED")), "false"), "Enable AI RAG chatbot widget in live Draft preview")
 	clientRouterEnabled := flag.Bool("client-router", strings.EqualFold(strings.TrimSpace(os.Getenv("CLIENT_ROUTER_ENABLED")), "true"), "Enable client-side SPA router (replaces page body on navigation)")
+	draftPreviewPublic := flag.Bool("draft-preview-public", strings.EqualFold(strings.TrimSpace(os.Getenv("DRAFT_PREVIEW_PUBLIC")), "true"), "Allow unauthenticated access to Draft preview routes (/, /pagefind/, /static/, /styles/, /sitemap.xml) when OIDC is enabled; only use when access is enforced at the reverse proxy")
 	widgetBuildEnabled := flag.Bool("widget-build", !strings.EqualFold(strings.TrimSpace(os.Getenv("WIDGET_BUILD_ENABLED")), "false"), "Enable in-process Vite rebuilds for custom site TypeScript widgets")
 	widgetBuilderURL := flag.String("widget-builder-url", os.Getenv("WIDGET_BUILDER_URL"), "Optional isolated widget-builder sidecar URL (e.g. unix:///run/cms-builder/builder.sock or http://widget-builder:8083); disables local node Vite execution")
 	widgetBuilderToken := flag.String("widget-builder-token", os.Getenv("WIDGET_BUILDER_TOKEN"), "Optional Bearer token sent to WIDGET_BUILDER_URL")
@@ -678,6 +680,11 @@ func main() {
 	}
 	if !authn.Enabled() {
 		log.Println("OIDC disabled (pass -oidc or set OIDC_ENABLED=true to enable Entra ID / OIDC login)")
+	} else if !*draftPreviewPublic &&
+		normalizeConfiguredHost(*adminHost) != "" &&
+		normalizeConfiguredHost(*previewHost) != "" &&
+		!hostMatches(*previewHost, *adminHost) {
+		log.Printf("warning: OIDC is enabled with separate CMS_ADMIN_HOST and CMS_PREVIEW_HOST while DRAFT_PREVIEW_PUBLIC=false; because cms_session is host-only on CMS_ADMIN_HOST, Draft preview requests on CMS_PREVIEW_HOST will fail auth — set DRAFT_PREVIEW_PUBLIC=true with reverse-proxy authentication on CMS_PREVIEW_HOST, or use single-origin Draft for in-app session auth and Visual Edit")
 	}
 
 	var draftIdx *draftindex.Index
@@ -718,6 +725,7 @@ func main() {
 		devReload:           *devMode,
 		aiBotEnabled:        *aiBotEnabled,
 		clientRouterEnabled: *clientRouterEnabled,
+		draftPreviewPublic:  *draftPreviewPublic,
 		widgetBuildDisabled: !*widgetBuildEnabled,
 		widgetBuilderURL:    strings.TrimSpace(*widgetBuilderURL),
 		widgetBuilderToken:  strings.TrimSpace(*widgetBuilderToken),

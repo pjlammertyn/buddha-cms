@@ -1355,6 +1355,115 @@ func TestStaticMediaSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestDraftPreviewRequiresOIDCSessionByDefaultAndSupportsPublicOptOut(t *testing.T) {
+	srv := newTestCMSServer(t)
+	_ = srv.store.SaveFile(t.Context(), "draft", "site/media_lib/secret-12345678/doc.pdf", []byte("%PDF-1.4 secret"), "seed pdf")
+	_ = srv.store.SaveFile(t.Context(), "draft", "site/styles/themes/light.css", []byte(":root{color:black}"), "seed css")
+
+	pagefindOut := t.TempDir()
+	pagefindDir := filepath.Join(pagefindOut, "pagefind")
+	if err := os.MkdirAll(pagefindDir, 0o755); err != nil {
+		t.Fatalf("mkdir pagefind: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pagefindDir, "pagefind.js"), []byte("export const index = 'draft-secret';"), 0o644); err != nil {
+		t.Fatalf("write pagefind.js: %v", err)
+	}
+	srv.pagefindOutDir = pagefindOut
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	// 1. Default (draftPreviewPublic=false): unauthenticated preview page redirects to login.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/auth/login") {
+		t.Fatalf("expected 302 to /auth/login on unauthenticated GET /, got %d Location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Unauthenticated preview assets and indexes return 401.
+	for _, p := range []string{
+		"/static/media_lib/secret-12345678/doc.pdf",
+		"/pagefind/pagefind.js",
+		"/styles/themes/light.css",
+		"/sitemap.xml",
+		"/manifest.webmanifest",
+	} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on unauthenticated GET %s, got %d", p, rec.Code)
+		}
+	}
+
+	// Public operational endpoints stay reachable without a session.
+	for _, p := range []string{"/robots.txt", "/api/cms/health"} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on unauthenticated GET %s, got %d", p, rec.Code)
+		}
+	}
+
+	// Authenticated session can view preview pages and all assets with private, no-store.
+	sess := auth.UserSession{Sub: "viewer-1", Email: "viewer@example.com"}
+	for _, p := range []string{
+		"/",
+		"/static/media_lib/secret-12345678/doc.pdf",
+		"/pagefind/pagefind.js",
+		"/styles/themes/light.css",
+		"/sitemap.xml",
+		"/manifest.webmanifest",
+	} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		_ = authn.SetTestSessionCookie(req, sess)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on authenticated GET %s, got %d: %s", p, rec.Code, rec.Body.String())
+		}
+		if p == "/" || p == "/static/media_lib/secret-12345678/doc.pdf" {
+			if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+				t.Fatalf("expected Cache-Control private, no-store on GET %s, got %q", p, cc)
+			}
+		}
+	}
+
+	// 2. Explicit opt-out (draftPreviewPublic=true): preview routes become reachable without session,
+	// while Admin UI and CMS APIs remain protected.
+	srv.draftPreviewPublic = true
+	hPublic := srv.routes()
+	for _, p := range []string{
+		"/",
+		"/static/media_lib/secret-12345678/doc.pdf",
+		"/pagefind/pagefind.js",
+		"/sitemap.xml",
+	} {
+		rec = httptest.NewRecorder()
+		hPublic.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 with draftPreviewPublic=true on GET %s, got %d", p, rec.Code)
+		}
+	}
+	rec = httptest.NewRecorder()
+	hPublic.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/", nil))
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/auth/login") {
+		t.Fatalf("expected 302 to /auth/login on /admin/ with draftPreviewPublic=true, got %d Location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = httptest.NewRecorder()
+	hPublic.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on /api/cms/schemas with draftPreviewPublic=true, got %d", rec.Code)
+	}
+}
+
 func TestP2SecurityHeadersCSRFOriginAndPostLogout(t *testing.T) {
 	srv := newTestCMSServer(t)
 	authn, err := auth.NewAuthenticator(auth.OIDCConfig{

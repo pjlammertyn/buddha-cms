@@ -12,6 +12,10 @@
 
 https://{$SITE_DOMAIN:wwwdraft.example.com}:8443 {
 	tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+	# Restrict Draft access to private networks by default; narrow to corporate/VPN CIDRs
+	# or add proxy auth (forward_auth / basic_auth) before exposing beyond a trusted LAN.
+	@untrusted not remote_ip private_ranges
+	respond @untrusted 403
 	# Security response headers tailored for Buddha-CMS Draft
 	header {
 		-Server

@@ -528,6 +528,7 @@ Routing enforced by `cmd/cms` when both hostnames differ:
 - **Health probes:** `/api/cms/health` remains accessible on any host so container probes (`127.0.0.1:8080`) continue working.
 - **Cookie & CSRF isolation:** `cms_session` is host-only (no `Domain` attribute) with `Secure` and `SameSite=Lax`, and mutating routes reject cross-site `Sec-Fetch-Site` / mismatched `Origin` headers as well as non-`application/json` payloads (`415`).
   - *Note:* When preview runs on its own origin without `/api/auth/me` or `/admin/*`, the on-page Visual Edit overlay is disabled on `preview-draft.example.com`; editors use `admin-draft.example.com` directly.
+- **Preview authentication in dual-origin mode:** Because `cms_session` is host-only on `CMS_ADMIN_HOST` and `/auth/login` returns `404` on `CMS_PREVIEW_HOST`, running dual-origin mode with `OIDC_ENABLED=true` requires setting `DRAFT_PREVIEW_PUBLIC=true` and enforcing access control (VPN/IP allowlist, `auth_request`/`forward_auth`, or SSO proxy) on `CMS_PREVIEW_HOST` at the reverse proxy. For single-origin on-prem Draft, keep `DRAFT_PREVIEW_PUBLIC=false` (default) so `cmd/cms` protects preview pages and assets directly with the OIDC session while preserving the on-page Visual Edit overlay.
 
 Verify origin separation:
 
