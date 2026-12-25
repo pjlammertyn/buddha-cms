@@ -32,22 +32,43 @@ const (
 	cookieHKDFSalt    = "buddha-cms-auth-hkdf-v1"
 	cookieInfoSession = "buddha-cms:cookie:session:v1"
 	cookieInfoOIDCTx  = "buddha-cms:cookie:oidc_tx:v1"
+
+	defaultMaxSessions = 10000
 )
+
+var defaultAllowedSessionClaims = map[string]bool{
+	"roles":              true,
+	"groups":             true,
+	"email":              true,
+	"preferred_username": true,
+	"upn":                true,
+	"name":               true,
+	"sub":                true,
+	"oid":                true,
+	"tid":                true,
+	"scp":                true,
+	"scope":              true,
+}
 
 // OIDCConfig configures OpenID Connect authentication for the CMS.
 type OIDCConfig struct {
-	Issuer        string
-	ClientID      string
-	ClientSecret  string
-	RedirectURL   string
-	PublicOrigin  string
-	Scopes        string
-	SessionSecret string
-	HTTPClient    *http.Client
+	Issuer           string
+	ClientID         string
+	ClientSecret     string
+	RedirectURL      string
+	PublicOrigin     string
+	Scopes           string
+	MCPAudience      string
+	MCPRequiredScope string
+	MCPScopes        string
+	AllowedClaims    []string
+	SessionSecret    string
+	HTTPClient       *http.Client
 }
 
-// UserSession represents an authenticated OIDC user and their verified ID token claims.
+// UserSession represents an authenticated OIDC user and their verified claims.
 type UserSession struct {
+	SID       string         `json:"sid,omitempty"`
 	Sub       string         `json:"sub"`
 	Name      string         `json:"name,omitempty"`
 	Email     string         `json:"email,omitempty"`
@@ -56,8 +77,10 @@ type UserSession struct {
 }
 
 type signedSessionCookie struct {
-	Typ string `json:"typ"`
-	UserSession
+	Typ       string `json:"typ"`
+	SID       string `json:"sid"`
+	Sub       string `json:"sub"`
+	ExpiresAt int64  `json:"exp"`
 }
 
 type txState struct {
@@ -88,17 +111,21 @@ func sanitizeReturnTo(raw string) string {
 	return parsed.RequestURI()
 }
 
-// Authenticator handles OIDC Discovery, PKCE Authorization Code Flow, ID token verification
-// via coreos/go-oidc/v3, and HMAC-signed stateless session cookies.
+// Authenticator handles OIDC Discovery, PKCE Authorization Code Flow, ID/access token verification
+// via coreos/go-oidc/v3, and revocable server-side sessions backed by compact HMAC-signed cookies.
 type Authenticator struct {
-	cfg        OIDCConfig
-	enabled    bool
-	sessionKey []byte
-	txKey      []byte
-	client     *http.Client
-	mu         sync.Mutex
-	provider   *oidc.Provider
-	verifier   *oidc.IDTokenVerifier
+	cfg         OIDCConfig
+	enabled     bool
+	sessionKey  []byte
+	txKey       []byte
+	client      *http.Client
+	mu          sync.Mutex
+	provider    *oidc.Provider
+	verifier    *oidc.IDTokenVerifier
+	mcpVerifier *oidc.IDTokenVerifier
+	sessMu      sync.RWMutex
+	sessions    map[string]UserSession
+	maxSessions int
 }
 
 // NewAuthenticator creates an OIDC Authenticator.
@@ -132,11 +159,13 @@ func NewAuthenticator(cfg OIDCConfig) (*Authenticator, error) {
 
 	enabled := strings.TrimSpace(cfg.Issuer) != "" && strings.TrimSpace(cfg.ClientID) != ""
 	return &Authenticator{
-		cfg:        cfg,
-		enabled:    enabled,
-		sessionKey: sessionKey,
-		txKey:      txKey,
-		client:     cfg.HTTPClient,
+		cfg:         cfg,
+		enabled:     enabled,
+		sessionKey:  sessionKey,
+		txKey:       txKey,
+		client:      cfg.HTTPClient,
+		sessions:    make(map[string]UserSession),
+		maxSessions: defaultMaxSessions,
 	}, nil
 }
 
@@ -149,7 +178,7 @@ func (a *Authenticator) initProvider(ctx context.Context) (*oidc.Provider, *oidc
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if a.provider != nil && a.verifier != nil {
+	if a.provider != nil && a.verifier != nil && a.mcpVerifier != nil {
 		return a.provider, a.verifier, nil
 	}
 
@@ -159,8 +188,10 @@ func (a *Authenticator) initProvider(ctx context.Context) (*oidc.Provider, *oidc
 		return nil, nil, fmt.Errorf("auth: OIDC discovery failed: %w", err)
 	}
 	verifier := provider.Verifier(&oidc.Config{ClientID: a.cfg.ClientID})
+	mcpVerifier := provider.Verifier(&oidc.Config{SkipClientIDCheck: true})
 	a.provider = provider
 	a.verifier = verifier
+	a.mcpVerifier = mcpVerifier
 	return provider, verifier, nil
 }
 
@@ -232,17 +263,90 @@ func verifyWithKey(key []byte, token string, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
-func (a *Authenticator) signSession(sess UserSession) (string, error) {
+func filterSessionClaims(raw map[string]any, extraAllowed []string) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var extra map[string]bool
+	if len(extraAllowed) > 0 {
+		extra = make(map[string]bool, len(extraAllowed))
+		for _, k := range extraAllowed {
+			if trimmed := strings.TrimSpace(k); trimmed != "" {
+				extra[trimmed] = true
+			}
+		}
+	}
+	filtered := make(map[string]any)
+	for k, v := range raw {
+		if defaultAllowedSessionClaims[k] || extra[k] {
+			filtered[k] = v
+		}
+	}
+	return filtered
+}
+
+func (a *Authenticator) createSession(sess UserSession) (string, error) {
 	if strings.TrimSpace(sess.Sub) == "" {
 		return "", errors.New("auth: empty session subject")
 	}
 	if sess.ExpiresAt <= 0 {
 		return "", errors.New("auth: missing session expiry")
 	}
+	if sess.SID == "" {
+		sid, err := randomBase64URL(24)
+		if err != nil {
+			return "", fmt.Errorf("auth: generate session id: %w", err)
+		}
+		sess.SID = sid
+	}
+	now := time.Now().Unix()
+	maxCap := a.maxSessions
+	if maxCap <= 0 {
+		maxCap = defaultMaxSessions
+	}
+	a.sessMu.Lock()
+	if a.sessions == nil {
+		a.sessions = make(map[string]UserSession)
+	}
+	if len(a.sessions) >= maxCap {
+		for k, v := range a.sessions {
+			if v.ExpiresAt <= now {
+				delete(a.sessions, k)
+			}
+		}
+	}
+	if len(a.sessions) >= maxCap {
+		var oldestKey string
+		var oldestExp int64
+		for k, v := range a.sessions {
+			if oldestKey == "" || v.ExpiresAt < oldestExp {
+				oldestKey = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(a.sessions, oldestKey)
+		}
+	}
+	a.sessions[sess.SID] = sess
+	a.sessMu.Unlock()
+
 	return signWithKey(a.sessionKey, signedSessionCookie{
-		Typ:         cookieTypeSession,
-		UserSession: sess,
+		Typ:       cookieTypeSession,
+		SID:       sess.SID,
+		Sub:       sess.Sub,
+		ExpiresAt: sess.ExpiresAt,
 	})
+}
+
+// RevokeSession removes a server-side session by SID so replayed cookies are immediately rejected.
+func (a *Authenticator) RevokeSession(sid string) {
+	if a == nil || sid == "" {
+		return
+	}
+	a.sessMu.Lock()
+	delete(a.sessions, sid)
+	a.sessMu.Unlock()
 }
 
 func (a *Authenticator) verifySession(token string) (*UserSession, error) {
@@ -253,13 +357,27 @@ func (a *Authenticator) verifySession(token string) (*UserSession, error) {
 	if env.Typ != cookieTypeSession {
 		return nil, errors.New("auth: invalid session cookie type")
 	}
+	if strings.TrimSpace(env.SID) == "" {
+		return nil, errors.New("auth: missing session id")
+	}
 	if strings.TrimSpace(env.Sub) == "" {
 		return nil, errors.New("auth: empty session subject")
 	}
-	if env.ExpiresAt <= time.Now().Unix() {
+	now := time.Now().Unix()
+	if env.ExpiresAt <= now {
 		return nil, errors.New("auth: session expired")
 	}
-	sess := env.UserSession
+	a.sessMu.RLock()
+	stored, ok := a.sessions[env.SID]
+	a.sessMu.RUnlock()
+	if !ok || stored.Sub != env.Sub {
+		return nil, errors.New("auth: session revoked or unknown")
+	}
+	if stored.ExpiresAt <= now {
+		a.RevokeSession(env.SID)
+		return nil, errors.New("auth: session expired")
+	}
+	sess := stored
 	return &sess, nil
 }
 
@@ -333,14 +451,145 @@ func (a *Authenticator) VerifyIDToken(ctx context.Context, rawJWT, expectedNonce
 		Sub:       idToken.Subject,
 		Name:      name,
 		Email:     email,
-		Claims:    claims,
+		Claims:    filterSessionClaims(claims, a.cfg.AllowedClaims),
 		ExpiresAt: idToken.Expiry.Unix(),
 	}, nil
 }
 
-// VerifyBearerToken validates a raw OIDC Bearer JWT (used by MCP clients and API callers).
+func splitListConfig(raw string) []string {
+	return strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+}
+
+func (a *Authenticator) expectedMCPAudiences(r *http.Request) []string {
+	if configured := splitListConfig(a.cfg.MCPAudience); len(configured) > 0 {
+		return configured
+	}
+	if origin := a.canonicalOrigin(r); origin != "" {
+		return []string{origin + "/api/mcp"}
+	}
+	return nil
+}
+
+func hasRequiredScopes(claims map[string]any, required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	present := make(map[string]bool)
+	addFrom := func(v any) {
+		switch s := v.(type) {
+		case string:
+			for _, tok := range strings.Fields(s) {
+				present[tok] = true
+			}
+		case []string:
+			for _, tok := range s {
+				if trimmed := strings.TrimSpace(tok); trimmed != "" {
+					present[trimmed] = true
+				}
+			}
+		case []any:
+			for _, item := range s {
+				if tok, ok := item.(string); ok {
+					if trimmed := strings.TrimSpace(tok); trimmed != "" {
+						present[trimmed] = true
+					}
+				}
+			}
+		}
+	}
+	if claims != nil {
+		addFrom(claims["scope"])
+		addFrom(claims["scp"])
+	}
+	for _, req := range required {
+		if !present[req] {
+			return false
+		}
+	}
+	return true
+}
+
+// VerifyBearerToken validates a raw OAuth 2.0 Bearer access token for MCP without request context.
 func (a *Authenticator) VerifyBearerToken(ctx context.Context, rawJWT string) (*UserSession, error) {
-	return a.VerifyIDToken(ctx, rawJWT, "")
+	return a.VerifyBearerTokenForRequest(ctx, nil, rawJWT)
+}
+
+// VerifyBearerTokenForRequest validates a raw OAuth 2.0 Bearer access token for /api/mcp.
+// Browser OIDC ID tokens (carrying nonce or targeting only ClientID) are rejected unless
+// OIDC_MCP_AUDIENCE explicitly permits that audience.
+func (a *Authenticator) VerifyBearerTokenForRequest(ctx context.Context, r *http.Request, rawJWT string) (*UserSession, error) {
+	if _, _, err := a.initProvider(ctx); err != nil {
+		return nil, err
+	}
+	expectedAuds := a.expectedMCPAudiences(r)
+	if len(expectedAuds) == 0 {
+		return nil, errors.New("auth: MCP bearer audience is not configured")
+	}
+
+	a.mu.Lock()
+	verifier := a.mcpVerifier
+	a.mu.Unlock()
+
+	oidcCtx := oidc.ClientContext(ctx, a.client)
+	token, err := verifier.Verify(oidcCtx, rawJWT)
+	if err != nil {
+		return nil, fmt.Errorf("auth: verify bearer token: %w", err)
+	}
+	if strings.TrimSpace(token.Subject) == "" {
+		return nil, errors.New("auth: missing subject claim")
+	}
+	if token.Nonce != "" {
+		return nil, errors.New("auth: ID tokens are not accepted as Bearer access tokens")
+	}
+
+	audMatched := false
+	for _, tokAud := range token.Audience {
+		for _, wantAud := range expectedAuds {
+			if tokAud == wantAud {
+				audMatched = true
+				break
+			}
+		}
+		if audMatched {
+			break
+		}
+	}
+	if !audMatched {
+		return nil, errors.New("auth: bearer token audience mismatch")
+	}
+
+	var claims map[string]any
+	if err := token.Claims(&claims); err != nil {
+		return nil, fmt.Errorf("auth: decode bearer token claims: %w", err)
+	}
+	if reqScopes := splitListConfig(a.cfg.MCPRequiredScope); len(reqScopes) > 0 {
+		if !hasRequiredScopes(claims, reqScopes) {
+			return nil, errors.New("auth: bearer token missing required scope")
+		}
+	}
+
+	name, _ := claims["name"].(string)
+	email, _ := claims["email"].(string)
+	if email == "" {
+		if pref, ok := claims["preferred_username"].(string); ok && strings.Contains(pref, "@") {
+			email = pref
+		} else if upn, ok := claims["upn"].(string); ok && strings.Contains(upn, "@") {
+			email = upn
+		}
+	}
+	if name == "" {
+		name, _ = claims["preferred_username"].(string)
+	}
+
+	return &UserSession{
+		Sub:       token.Subject,
+		Name:      name,
+		Email:     email,
+		Claims:    filterSessionClaims(claims, a.cfg.AllowedClaims),
+		ExpiresAt: token.Expiry.Unix(),
+	}, nil
 }
 
 func isSafeHostValue(host string) bool {
@@ -401,7 +650,19 @@ func (a *Authenticator) HandleProtectedResourceMetadata(w http.ResponseWriter, r
 	if origin != "" {
 		resource = origin + "/api/mcp"
 	}
-	scopes := strings.Fields(a.cfg.Scopes)
+	if auds := splitListConfig(a.cfg.MCPAudience); len(auds) == 1 {
+		lower := strings.ToLower(auds[0])
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			resource = auds[0]
+		}
+	}
+	scopes := splitListConfig(a.cfg.MCPScopes)
+	if len(scopes) == 0 {
+		scopes = splitListConfig(a.cfg.MCPRequiredScope)
+	}
+	if len(scopes) == 0 {
+		scopes = strings.Fields(a.cfg.Scopes)
+	}
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "profile", "email"}
 	}
@@ -577,7 +838,7 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessToken, err := a.signSession(*sess)
+	sessToken, err := a.createSession(*sess)
 	if err != nil {
 		clearTxCookie()
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -598,9 +859,15 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, sanitizeReturnTo(tx.ReturnTo), http.StatusFound)
 }
 
-// HandleLogout clears the CMS session cookie.
+// HandleLogout revokes the server-side session and clears the CMS session cookie.
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	setNoStoreHeaders(w)
+	if cookie, err := r.Cookie(sessionCookieName); err == nil {
+		var env signedSessionCookie
+		if verifyWithKey(a.sessionKey, cookie.Value, &env) == nil && env.Typ == cookieTypeSession && env.SID != "" {
+			a.RevokeSession(env.SID)
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -632,7 +899,7 @@ func (a *Authenticator) CurrentSession(r *http.Request) (*UserSession, bool) {
 			rawJWT = strings.TrimSpace(authz[7:])
 		}
 		if rawJWT != "" {
-			if sess, err := a.VerifyBearerToken(r.Context(), rawJWT); err == nil && sess != nil {
+			if sess, err := a.VerifyBearerTokenForRequest(r.Context(), r, rawJWT); err == nil && sess != nil {
 				return sess, true
 			}
 		}
@@ -690,12 +957,12 @@ func (a *Authenticator) RequireAuth(isAPI bool, next http.HandlerFunc) http.Hand
 	}
 }
 
-// SetTestSessionCookie is a helper for tests to sign and attach a session cookie.
+// SetTestSessionCookie is a helper for tests to register a server-side session and attach its compact cookie.
 func (a *Authenticator) SetTestSessionCookie(req *http.Request, sess UserSession) error {
 	if sess.ExpiresAt == 0 {
 		sess.ExpiresAt = time.Now().Add(time.Hour).Unix()
 	}
-	tok, err := a.signSession(sess)
+	tok, err := a.createSession(sess)
 	if err != nil {
 		return err
 	}

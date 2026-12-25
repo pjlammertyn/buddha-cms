@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -558,5 +559,189 @@ func TestCookieTypeConfusionAndAuthHardening(t *testing.T) {
 	plainReq := httptest.NewRequest(http.MethodGet, "http://draft.example.test/admin/", nil)
 	if !authn.isSecureRequest(plainReq) {
 		t.Fatal("expected isSecureRequest to return true for https PublicOrigin")
+	}
+}
+
+func TestSessionRevocationCompactCookieAndMCPBearerValidation(t *testing.T) {
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := "https://idp.example.test/application/o/cms"
+	kid := "key-1"
+
+	signClaims := func(claims map[string]any) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": kid, "typ": "JWT"})
+		payload, _ := json.Marshal(claims)
+		signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(payload)
+		digest := sha256.Sum256([]byte(signingInput))
+		sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/application/o/cms/.well-known/openid-configuration":
+				_ = json.NewEncoder(rec).Encode(map[string]string{
+					"issuer":                 issuer,
+					"authorization_endpoint": issuer + "/authorize",
+					"token_endpoint":         issuer + "/token",
+					"jwks_uri":               issuer + "/jwks",
+				})
+			case "/application/o/cms/jwks":
+				_ = json.NewEncoder(rec).Encode(map[string]any{
+					"keys": []map[string]string{{
+						"kty": "RSA",
+						"kid": kid,
+						"alg": "RS256",
+						"n":   base64.RawURLEncoding.EncodeToString(privKey.N.Bytes()),
+						"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.E)).Bytes()),
+					}},
+				})
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	authn, err := NewAuthenticator(OIDCConfig{
+		Issuer:           issuer,
+		ClientID:         "cms-client",
+		PublicOrigin:     "https://draft.example.test",
+		MCPRequiredScope: "cms.mcp",
+		SessionSecret:    "super-secret-test-key",
+		HTTPClient:       client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Large Entra group claim + extraneous metadata produces a compact cookie (< 512 bytes)
+	// while retaining groups and dropping aio/rh/uti server-side.
+	groups := make([]string, 200)
+	for i := range groups {
+		groups[i] = fmt.Sprintf("00000000-0000-0000-0000-%012d", i)
+	}
+	idTok := signClaims(map[string]any{
+		"iss":    issuer,
+		"aud":    "cms-client",
+		"sub":    "entra-user-1",
+		"name":   "Entra User",
+		"email":  "entra@example.org",
+		"nonce":  "n-big",
+		"roles":  []string{"cms.editor"},
+		"groups": groups,
+		"aio":    "opaque-internal-blob",
+		"rh":     "opaque-rh",
+		"uti":    "opaque-uti",
+		"exp":    time.Now().Add(time.Hour).Unix(),
+	})
+	sess, err := authn.VerifyIDToken(context.Background(), idTok, "n-big")
+	if err != nil {
+		t.Fatalf("VerifyIDToken failed: %v", err)
+	}
+	for _, dropped := range []string{"aio", "rh", "uti"} {
+		if _, ok := sess.Claims[dropped]; ok {
+			t.Fatalf("expected extraneous claim %q dropped, still present", dropped)
+		}
+	}
+	gotGroups, ok := sess.Claims["groups"].([]any)
+	if !ok || len(gotGroups) != 200 {
+		t.Fatalf("expected 200 groups retained server-side, got ok=%v len=%d", ok, len(gotGroups))
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	if err := authn.SetTestSessionCookie(req, *sess); err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := req.Cookie(sessionCookieName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cookie.Value) >= 512 {
+		t.Fatalf("expected compact session cookie < 512 bytes, got %d", len(cookie.Value))
+	}
+	gotSess, ok := authn.CurrentSession(req)
+	if !ok || gotSess.Sub != "entra-user-1" {
+		t.Fatalf("expected valid session before logout, got ok=%v sess=%+v", ok, gotSess)
+	}
+
+	// 2. POST /auth/logout revokes server-side session so replayed cookie fails immediately.
+	logoutReq := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	logoutReq.AddCookie(cookie)
+	logoutRec := httptest.NewRecorder()
+	authn.HandleLogout(logoutRec, logoutReq)
+
+	replayReq := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	replayReq.AddCookie(cookie)
+	if s2, ok := authn.CurrentSession(replayReq); ok || s2 != nil {
+		t.Fatalf("expected revoked session cookie rejected after logout, got %+v", s2)
+	}
+	replayRec := httptest.NewRecorder()
+	authn.RequireAuth(true, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})(replayRec, replayReq)
+	if replayRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 from RequireAuth for revoked cookie, got %d", replayRec.Code)
+	}
+
+	// 3. MCP Bearer validation rejects ID tokens (aud=ClientID or nonce present), missing scope, and wrong aud.
+	exp := time.Now().Add(time.Hour).Unix()
+	idAsBearer := signClaims(map[string]any{"iss": issuer, "aud": "cms-client", "sub": "u1", "scp": "cms.mcp", "exp": exp})
+	nonceBearer := signClaims(map[string]any{"iss": issuer, "aud": "https://draft.example.test/api/mcp", "sub": "u1", "nonce": "n1", "scp": "cms.mcp", "exp": exp})
+	noScopeBearer := signClaims(map[string]any{"iss": issuer, "aud": "https://draft.example.test/api/mcp", "sub": "u1", "exp": exp})
+	wrongAudBearer := signClaims(map[string]any{"iss": issuer, "aud": "https://other.example.test/api/mcp", "sub": "u1", "scope": "cms.mcp", "exp": exp})
+	validMCPBearer := signClaims(map[string]any{"iss": issuer, "aud": "https://draft.example.test/api/mcp", "sub": "mcp-1", "scp": "openid cms.mcp", "roles": []string{"cms.mcp"}, "exp": exp})
+
+	for name, tok := range map[string]string{
+		"id_token_client_id_aud": idAsBearer,
+		"nonce_present":          nonceBearer,
+		"missing_scope":          noScopeBearer,
+		"wrong_audience":         wrongAudBearer,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/mcp", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		if got, ok := authn.CurrentSession(r); ok || got != nil {
+			t.Fatalf("%s: expected bearer token rejected, got %+v", name, got)
+		}
+	}
+
+	okReq := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/mcp", nil)
+	okReq.Header.Set("Authorization", "Bearer "+validMCPBearer)
+	if got, ok := authn.CurrentSession(okReq); !ok || got.Sub != "mcp-1" {
+		t.Fatalf("expected valid MCP access token accepted, got ok=%v sess=%+v", ok, got)
+	}
+
+	// 4. Explicit MCPAudience (e.g. api://cms-mcp) overrides default resource URL audience.
+	customAuthn, err := NewAuthenticator(OIDCConfig{
+		Issuer:           issuer,
+		ClientID:         "cms-client",
+		PublicOrigin:     "https://draft.example.test",
+		MCPAudience:      "api://cms-mcp",
+		MCPRequiredScope: "cms.mcp",
+		SessionSecret:    "super-secret-test-key",
+		HTTPClient:       client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiAudTok := signClaims(map[string]any{"iss": issuer, "aud": "api://cms-mcp", "sub": "mcp-2", "scope": "cms.mcp", "exp": exp})
+	apiReq := httptest.NewRequest(http.MethodPost, "https://draft.example.test/api/mcp", nil)
+	apiReq.Header.Set("Authorization", "Bearer "+apiAudTok)
+	if got, ok := customAuthn.CurrentSession(apiReq); !ok || got.Sub != "mcp-2" {
+		t.Fatalf("expected explicit MCPAudience token accepted, got ok=%v sess=%+v", ok, got)
+	}
+
+	metaRec := httptest.NewRecorder()
+	customAuthn.HandleProtectedResourceMetadata(metaRec, httptest.NewRequest(http.MethodGet, "https://draft.example.test/.well-known/oauth-protected-resource", nil))
+	if !strings.Contains(metaRec.Body.String(), `"cms.mcp"`) {
+		t.Fatalf("expected MCPRequiredScope advertised in metadata, got %s", metaRec.Body.String())
 	}
 }

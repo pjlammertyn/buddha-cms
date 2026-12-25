@@ -499,6 +499,90 @@ content_types:
 	}
 }
 
+func TestSchemaAliasBypassAndCollisionEscalationBlocked(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/settings.yaml", []byte("name: settings\nlabel: Settings\nfolder: site/content\nsingleton: true\nfile: site/content/settings.yaml\npermissions:\n  read:\n    roles: [cms.reader, cms.admin]\n  write:\n    roles: [cms.admin]\nfields:\n  - name: site_title\n    label: Site Title\n    type: text\n"), "seed settings schema")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/settings.yaml", []byte("site_title: Secret\n"), "seed settings")
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/person.yaml", []byte("name: person\nlabel: Person\nfolder: site/content/people\npermissions:\n  read:\n    roles: [cms.reader, cms.editor, cms.admin]\n  write:\n    roles: [cms.editor, cms.admin]\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed person schema")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/people/alice.md", []byte("---\ntitle: Alice\n---\n\nBio.\n"), "seed alice")
+	_ = srv.store.SaveFile(ctx, "draft", "site/schemas/page.yaml", []byte("name: page\nlabel: Page\nfolder: site/content/pages\npermissions:\n  read:\n    roles: [cms.reader, cms.editor, cms.admin]\n  write:\n    roles: [cms.editor, cms.admin]\nfields:\n  - name: title\n    label: Title\n    type: text\n"), "seed page schema")
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+schemas:
+  allow:
+    roles: [cms.developer, cms.admin]
+content_types:
+  settings:
+    allow:
+      roles: [cms.admin]
+  person:
+    allow:
+      roles: [cms.editor, cms.admin]
+  page:
+    allow:
+      roles: [cms.reader, cms.editor, cms.admin]
+`), "seed permissions")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	readerSess := auth.UserSession{Sub: "r1", Claims: map[string]any{"roles": []string{"cms.reader"}}}
+	devSess := auth.UserSession{Sub: "d1", Claims: map[string]any{"roles": []string{"cms.developer"}}}
+
+	// 1. FolderBase alias ("content" for settings, "people" for person) must NOT bypass content_types rules.
+	for _, ep := range []string{
+		"/api/cms/entities/content/site",
+		"/api/cms/entities/person/alice",
+		"/api/cms/entities/people/alice",
+	} {
+		req := httptest.NewRequest(http.MethodGet, ep, nil)
+		_ = authn.SetTestSessionCookie(req, readerSess)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for cms.reader on aliased GET %s, got %d: %s", ep, rec.Code, rec.Body.String())
+		}
+	}
+	if allowed, err := srv.checkSchemaAccessByClaims(ctx, readerSess.Claims, "people", false); err != nil || allowed {
+		t.Fatalf("expected collab checkSchemaAccessByClaims(people) denied for cms.reader, got allowed=%v err=%v", allowed, err)
+	}
+
+	// 2. cms.developer cannot save a second singleton targeting site/content/settings.yaml.
+	badSettingsSchema, _ := json.Marshal(map[string]string{
+		"content": "name: siteconfig\nlabel: Site Config\nfolder: site/content\nsingleton: true\nfile: site/content/settings.yaml\npermissions:\n  write:\n    roles: [cms.developer]\nfields:\n  - name: site_title\n    type: text\n",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/schemas/siteconfig", bytes.NewReader(badSettingsSchema))
+	req.Header.Set("Content-Type", "application/json")
+	_ = authn.SetTestSessionCookie(req, devSess)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 400/403 saving second settings singleton, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. cms.developer cannot save a second collection schema colliding with existing folder site/content/pages.
+	dupFolderSchema, _ := json.Marshal(map[string]string{
+		"content": "name: pagealias\nlabel: Page Alias\nfolder: content/pages\npermissions:\n  write:\n    roles: [cms.developer]\nfields:\n  - name: title\n    type: text\n",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/schemas/pagealias", bytes.NewReader(dupFolderSchema))
+	req.Header.Set("Content-Type", "application/json")
+	_ = authn.SetTestSessionCookie(req, devSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 saving duplicate folder schema, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestMediaDeleteUsageCheckAndSuccess(t *testing.T) {
 	srv := newTestCMSServer(t)
 	ctx := t.Context()

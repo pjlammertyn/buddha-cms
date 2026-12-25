@@ -692,7 +692,7 @@ func (s *cmsServer) checkSchemaAccessByClaims(ctx context.Context, claims map[st
 	if err != nil {
 		return false, err
 	}
-	if !perms.AllowContentType(entityType, claims) {
+	if !perms.AllowContentType(sc.Name, claims) {
 		return false, nil
 	}
 	if !requireWrite {

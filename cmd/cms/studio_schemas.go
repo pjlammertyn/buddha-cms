@@ -197,6 +197,38 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	normalizeTarget := func(p string) string {
+		clean := strings.Trim(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))), "/")
+		clean = strings.TrimPrefix(clean, "site/")
+		return strings.ToLower(clean)
+	}
+	if existingSchemas, loadErr := s.loadDraftSchemas(r.Context()); loadErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": loadErr.Error()})
+		return
+	} else {
+		for _, existing := range existingSchemas {
+			if existing == nil || strings.EqualFold(existing.Name, sc.Name) {
+				continue
+			}
+			if sc.IsSingleton() && existing.IsSingleton() &&
+				normalizeTarget(sc.SingletonFile()) == normalizeTarget(existing.SingletonFile()) {
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"ok":    false,
+					"error": fmt.Sprintf("singleton file %q is already owned by schema %q", sc.SingletonFile(), existing.Name),
+				})
+				return
+			}
+			if !sc.IsSingleton() && !existing.IsSingleton() &&
+				normalizeTarget(sc.CleanFolder()) == normalizeTarget(existing.CleanFolder()) {
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"ok":    false,
+					"error": fmt.Sprintf("content folder %q is already owned by schema %q", sc.CleanFolder(), existing.Name),
+				})
+				return
+			}
+		}
+	}
+
 	repoPath := fmt.Sprintf("site/schemas/%s.yaml", name)
 	expectedSHA := strings.TrimSpace(payload.ExpectedSHA)
 	if expectedSHA == "" {

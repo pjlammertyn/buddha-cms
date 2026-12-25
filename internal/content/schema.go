@@ -567,6 +567,13 @@ func ValidateSchema(s *Schema) error {
 			"site/content/publish-schedule.yml", "content/publish-schedule.yml":
 			return fmt.Errorf("content: schema cannot target protected system file %q", s.SingletonFile())
 		}
+		if !strings.EqualFold(s.Name, "settings") {
+			switch lowSingle {
+			case "site/content/settings.yaml", "content/settings.yaml",
+				"site/content/settings.yml", "content/settings.yml":
+				return fmt.Errorf("content: schema cannot target built-in settings file %q", s.SingletonFile())
+			}
+		}
 	}
 	return nil
 }

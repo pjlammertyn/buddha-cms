@@ -137,7 +137,7 @@ func (s *cmsServer) checkSchemaAccess(ctx context.Context, r *http.Request, enti
 	if err != nil {
 		return false, err
 	}
-	if !perms.AllowContentType(entityType, claims) {
+	if !perms.AllowContentType(sc.Name, claims) {
 		return false, nil
 	}
 	if !requireWrite {

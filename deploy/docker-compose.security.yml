@@ -1,5 +1,5 @@
 # Build static site first with prerender container or CLI:
-#   docker run --rm -v "$PWD/site:/app/site" -v "$PWD/dist:/app/dist" ghcr.io/pjlammertyn/buddha-cms/prerender:latest -site /app/site -out /app/dist -pagefind -rag
+#   docker run --rm -v "$PWD/site:/app/site" -v "$PWD/dist:/app/dist" ghcr.io/pjlammertyn/buddha-cms/prerender@sha256:<digest> -site /app/site -out /app/dist -pagefind -rag
 #
 # Services:
 #   - proxy    : Nginx serving prerendered dist/ with strict per-IP rate limiting (/api/chat 5r/m, /api/* 30r/m)
@@ -12,7 +12,7 @@
 
 services:
   proxy:
-    image: nginx:1.27-alpine
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
     restart: unless-stopped
     ports:
       - "80:80"
@@ -86,7 +86,7 @@ services:
 
   # Local low-RAM LLM runtime (no host ports exposed; reachable ONLY by cmd/bot on ai-internal network)
   llm:
-    image: ollama/ollama:latest
+    image: ollama/ollama@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
     restart: unless-stopped
     environment:
       - OLLAMA_NUM_PARALLEL=1
@@ -104,7 +104,7 @@ services:
 
   # CrowdSec Security Engine: parses Nginx logs for HTTP floods, 429 abuse, scrapers, and CVEs
   crowdsec:
-    image: crowdsecurity/crowdsec:latest
+    image: crowdsecurity/crowdsec@sha256:37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42
     restart: unless-stopped
     environment:
       - COLLECTIONS=crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/base-http-scenarios

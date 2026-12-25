@@ -154,6 +154,20 @@ func TestSchemaCanWriteFailsClosedWhenWritePermissionsMissingOrEmpty(t *testing.
 	}
 }
 
+func TestValidateSchemaBlocksSecondSettingsSingleton(t *testing.T) {
+	for _, raw := range []string{
+		"name: siteconfig\nlabel: Site Config\nfolder: site/content\nsingleton: true\nfile: site/content/settings.yaml\nfields:\n  - name: site_title\n    type: text\n",
+		"name: siteconfig\nlabel: Site Config\nfolder: content\nsingleton: true\nfile: content/settings.yml\nfields:\n  - name: site_title\n    type: text\n",
+	} {
+		if _, err := ParseSchema([]byte(raw)); err == nil {
+			t.Fatalf("expected non-settings singleton targeting settings.yaml rejected:\n%s", raw)
+		}
+	}
+	if _, err := ParseSchema([]byte("name: settings\nlabel: Settings\nfolder: site/content\nsingleton: true\nfile: site/content/settings.yaml\nfields:\n  - name: site_title\n    type: text\n")); err != nil {
+		t.Fatalf("expected built-in settings schema allowed, got %v", err)
+	}
+}
+
 func TestMultilingualRoutingAndMarkdownLinks(t *testing.T) {
 	if got := NormalizeRoute("/dokters/sofie claes"); got != "/dokters/sofie-claes/" {
 		t.Fatalf("expected /dokters/sofie-claes/, got %q", got)

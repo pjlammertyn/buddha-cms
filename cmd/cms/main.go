@@ -661,14 +661,21 @@ func main() {
 
 	var oidcCfg auth.OIDCConfig
 	if *oidcEnabled {
+		allowedClaims := strings.FieldsFunc(os.Getenv("OIDC_ALLOWED_CLAIMS"), func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+		})
 		oidcCfg = auth.OIDCConfig{
-			Issuer:        os.Getenv("OIDC_ISSUER"),
-			ClientID:      os.Getenv("OIDC_CLIENT_ID"),
-			ClientSecret:  os.Getenv("OIDC_CLIENT_SECRET"),
-			RedirectURL:   os.Getenv("OIDC_REDIRECT_URL"),
-			PublicOrigin:  os.Getenv("SITE_URL"),
-			Scopes:        os.Getenv("OIDC_SCOPES"),
-			SessionSecret: os.Getenv("OIDC_SESSION_SECRET"),
+			Issuer:           os.Getenv("OIDC_ISSUER"),
+			ClientID:         os.Getenv("OIDC_CLIENT_ID"),
+			ClientSecret:     os.Getenv("OIDC_CLIENT_SECRET"),
+			RedirectURL:      os.Getenv("OIDC_REDIRECT_URL"),
+			PublicOrigin:     os.Getenv("SITE_URL"),
+			Scopes:           os.Getenv("OIDC_SCOPES"),
+			MCPAudience:      os.Getenv("OIDC_MCP_AUDIENCE"),
+			MCPRequiredScope: os.Getenv("OIDC_MCP_REQUIRED_SCOPE"),
+			MCPScopes:        os.Getenv("OIDC_MCP_SCOPES"),
+			AllowedClaims:    allowedClaims,
+			SessionSecret:    os.Getenv("OIDC_SESSION_SECRET"),
 		}
 		if strings.TrimSpace(oidcCfg.Issuer) == "" || strings.TrimSpace(oidcCfg.ClientID) == "" {
 			log.Fatalf("init oidc auth: -oidc (or OIDC_ENABLED=true) requires OIDC_ISSUER and OIDC_CLIENT_ID")
