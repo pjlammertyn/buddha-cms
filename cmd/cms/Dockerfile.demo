@@ -20,9 +20,11 @@ RUN go mod download
 COPY cmd/cms ./cmd/cms
 COPY internal/auth ./internal/auth
 COPY internal/content ./internal/content
+COPY internal/draftindex ./internal/draftindex
 COPY internal/forms ./internal/forms
 COPY internal/gitstore ./internal/gitstore
 COPY internal/media ./internal/media
+COPY internal/proxyip ./internal/proxyip
 COPY internal/rag ./internal/rag
 COPY internal/renderer ./internal/renderer
 COPY internal/searchindex ./internal/searchindex

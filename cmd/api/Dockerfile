@@ -8,6 +8,7 @@ COPY cmd/api ./cmd/api
 COPY internal/api ./internal/api
 COPY internal/forms ./internal/forms
 COPY internal/gitstore ./internal/gitstore
+COPY internal/proxyip ./internal/proxyip
 
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 

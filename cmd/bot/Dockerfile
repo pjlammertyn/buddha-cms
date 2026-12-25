@@ -5,8 +5,12 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/bot ./cmd/bot
-COPY internal/rag ./internal/rag
+COPY internal/api ./internal/api
 COPY internal/content ./internal/content
+COPY internal/forms ./internal/forms
+COPY internal/gitstore ./internal/gitstore
+COPY internal/proxyip ./internal/proxyip
+COPY internal/rag ./internal/rag
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/cms-bot ./cmd/bot
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
