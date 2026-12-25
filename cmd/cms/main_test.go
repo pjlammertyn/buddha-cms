@@ -287,27 +287,33 @@ func TestOIDCSchemaClaimPermissions(t *testing.T) {
 		t.Fatalf("expected 200 for editor POST, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 4. Signed-in user with NO roles has read-only access to unrestricted admin pages/APIs, sees the
-	// no-roles notice on the dashboard, is blocked (403) on schemas restricting read claims, and is blocked (403) on writes.
+	// 4. Signed-in user with NO roles only sees the dashboard no-roles notice (no Studio/Media tiles),
+	// is blocked (403) on role-gated Admin/Studio/Media/Review APIs & pages, restricted schemas, and writes.
 	_ = srv.store.SaveFile(t.Context(), "draft", "content/permissions.yaml", []byte("media:\n  allow:\n    roles: [cms.editor, cms.admin]\nschemas:\n  allow:\n    roles: [cms.admin]\ntemplates:\n  allow:\n    roles: [cms.admin]\ncss:\n  allow:\n    roles: [cms.admin]\npublish:\n  allow:\n    roles: [cms.admin]\n"), "seed perms")
 	noRoleSess := auth.UserSession{Sub: "norole", Email: "norole@example.com", Claims: map[string]any{"email": "norole@example.com"}}
 
-	for _, path := range []string{"/admin/", "/admin/media/", "/admin/templates/", "/admin/schemas/", "/admin/css/", "/api/media", "/api/admin/schemas", "/api/admin/templates", "/api/admin/css", "/api/cms/entities/doctor/dr-jan"} {
+	req = httptest.NewRequest(http.MethodGet, "/admin/", nil)
+	_ = authn.SetTestSessionCookie(req, noRoleSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /admin/ for no-role user, got %d: %s", rec.Code, rec.Body.String())
+	}
+	adminBody := rec.Body.String()
+	if !strings.Contains(adminBody, "admin-no-roles-notice") {
+		t.Fatalf("expected no-roles notice on /admin/ for user without roles")
+	}
+	if strings.Contains(adminBody, `href="/admin/media/"`) || strings.Contains(adminBody, `href="/admin/templates/"`) {
+		t.Fatalf("expected Studio/Media tiles hidden on /admin/ for user without roles")
+	}
+
+	for _, path := range []string{"/admin/media/", "/admin/templates/", "/admin/schemas/", "/admin/css/", "/api/media", "/api/media/references", "/api/admin/schemas", "/api/admin/templates", "/api/admin/css", "/api/review/diff"} {
 		req = httptest.NewRequest(http.MethodGet, path, nil)
 		_ = authn.SetTestSessionCookie(req, noRoleSess)
 		rec = httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200 read-only for no-role user on GET %s, got %d: %s", path, rec.Code, rec.Body.String())
-		}
-		if path == "/admin/" {
-			body := rec.Body.String()
-			if !strings.Contains(body, "admin-no-roles-notice") {
-				t.Fatalf("expected no-roles notice on /admin/ for user without roles")
-			}
-			if !strings.Contains(body, "/admin/media/") || !strings.Contains(body, "/admin/templates/") {
-				t.Fatalf("expected all admin sections visible in read-only mode on /admin/")
-			}
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for no-role user on GET %s, got %d: %s", path, rec.Code, rec.Body.String())
 		}
 	}
 
@@ -318,6 +324,49 @@ func TestOIDCSchemaClaimPermissions(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for no-role user on restricted schema GET /api/cms/entities/specialism/cardiology, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Assigned-role reader can read unrestricted Studio/Media APIs, while restricted schema files
+	// and permissions.yaml are omitted from /api/review/diff and /api/media/references.
+	_ = srv.store.SaveFile(t.Context(), "draft", "schemas/secret.yaml", []byte("name: secret\nlabel: Secret\nfolder: content/secrets\npermissions:\n  read:\n    roles: [cms.admin]\nfields:\n  - name: title\n    type: text\n"), "seed secret schema")
+	_ = srv.store.SaveFile(t.Context(), "draft", "content/media.yaml", []byte("- base: /static/media_lib/shared-1234\n  slug: shared\n  kind: image\n  widths: [400]\n  alt: Shared\n"), "seed media manifest")
+	_ = srv.store.SaveFile(t.Context(), "live", "content/secrets/conf.md", []byte("---\ntitle: Secret Live\n---\n/static/media_lib/shared-1234/photo.webp\n"), "seed live secret")
+	_ = srv.store.SaveFile(t.Context(), "draft", "content/secrets/conf.md", []byte("---\ntitle: Secret Draft\n---\n/static/media_lib/shared-1234/photo.webp\n"), "seed draft secret")
+	_ = srv.store.SaveFile(t.Context(), "draft", "content/specialisms/cardiology.md", []byte("---\ntitle: Cardiology Draft\n---\n/static/media_lib/shared-1234/photo.webp\n"), "seed draft cardio")
+	readerSess := auth.UserSession{Sub: "r1", Email: "reader@example.com", Claims: map[string]any{"roles": []string{"cms.reader"}}}
+	for _, path := range []string{"/api/admin/schemas", "/api/media", "/api/review/diff"} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		_ = authn.SetTestSessionCookie(req, readerSess)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for reader on GET %s, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if path == "/api/review/diff" {
+			diffBody := rec.Body.String()
+			if !strings.Contains(diffBody, "content/specialisms/cardiology.md") {
+				t.Fatalf("expected accessible specialism diff for reader, got: %s", diffBody)
+			}
+			if strings.Contains(diffBody, "content/secrets/conf.md") {
+				t.Fatalf("expected restricted secret diff omitted for reader, got: %s", diffBody)
+			}
+			if strings.Contains(diffBody, "content/permissions.yaml") {
+				t.Fatalf("expected permissions.yaml omitted from diff for reader, got: %s", diffBody)
+			}
+		}
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/media/references?base=/static/media_lib/shared-1234", nil)
+	_ = authn.SetTestSessionCookie(req, readerSess)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reader on GET /api/media/references, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "content/specialisms/cardiology.md") {
+		t.Fatalf("expected accessible specialism reference in /api/media/references, got: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "content/secrets/conf.md") || strings.Contains(rec.Body.String(), "Secret Draft") {
+		t.Fatalf("expected restricted secret reference omitted from /api/media/references, got: %s", rec.Body.String())
 	}
 
 	// User WITH a role should NOT see the no-roles banner on /admin/.
@@ -1708,8 +1757,9 @@ func TestP2SecurityHeadersCSRFOriginAndPostLogout(t *testing.T) {
 	srv.auth = authn
 	h := srv.routes()
 
-	// 1. Security headers + admin CSP + HTTPS HSTS
+	// 1. Security headers + nonce-based admin CSP + trusted-proxy HTTPS HSTS
 	adminReq := httptest.NewRequest(http.MethodGet, "https://cms.example.test/admin/", nil)
+	adminReq.RemoteAddr = "127.0.0.1:12345"
 	adminReq.Header.Set("X-Forwarded-Proto", "https")
 	_ = authn.SetTestSessionCookie(adminReq, auth.UserSession{Sub: "u1", Email: "admin@example.test", Claims: map[string]any{"roles": []any{"cms.admin"}}})
 	adminRec := httptest.NewRecorder()
@@ -1720,11 +1770,33 @@ func TestP2SecurityHeadersCSRFOriginAndPostLogout(t *testing.T) {
 	if adminRec.Header().Get("X-Frame-Options") != "DENY" {
 		t.Fatalf("expected X-Frame-Options DENY, got %q", adminRec.Header().Get("X-Frame-Options"))
 	}
-	if !strings.Contains(adminRec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
-		t.Fatalf("expected admin CSP frame-ancestors 'none', got %q", adminRec.Header().Get("Content-Security-Policy"))
+	csp := adminRec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("expected admin CSP frame-ancestors 'none', got %q", csp)
+	}
+	scriptSrc := ""
+	for _, dir := range strings.Split(csp, ";") {
+		d := strings.TrimSpace(dir)
+		if strings.HasPrefix(d, "script-src ") {
+			scriptSrc = d
+			break
+		}
+	}
+	if !strings.Contains(scriptSrc, "'nonce-") || strings.Contains(scriptSrc, "'unsafe-inline'") {
+		t.Fatalf("expected nonce-based admin script-src without 'unsafe-inline', got %q", scriptSrc)
 	}
 	if adminRec.Header().Get("Strict-Transport-Security") == "" {
 		t.Fatal("expected HSTS header on HTTPS request")
+	}
+
+	// 1b. Untrusted peer spoofing X-Forwarded-Proto: https on plain HTTP must NOT emit HSTS
+	spoofTLSReq := httptest.NewRequest(http.MethodGet, "http://cms.example.test/admin/", nil)
+	spoofTLSReq.RemoteAddr = "198.51.100.10:1234"
+	spoofTLSReq.Header.Set("X-Forwarded-Proto", "https")
+	spoofTLSRec := httptest.NewRecorder()
+	h.ServeHTTP(spoofTLSRec, spoofTLSReq)
+	if spoofTLSRec.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatalf("expected no HSTS header when X-Forwarded-Proto comes from untrusted peer, got %q", spoofTLSRec.Header().Get("Strict-Transport-Security"))
 	}
 
 	// 2. GET /auth/logout must NOT be allowed (POST only)
@@ -1759,6 +1831,18 @@ func TestP2SecurityHeadersCSRFOriginAndPostLogout(t *testing.T) {
 	h.ServeHTTP(schemeRec, schemeReq)
 	if schemeRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for http Origin on https request, got %d", schemeRec.Code)
+	}
+
+	// 4c. Cookie-authenticated POST missing both Origin and Sec-Fetch-Site rejected with 403
+	missingCSRFReq := httptest.NewRequest(http.MethodPost, "https://cms.example.test/api/admin/sync", strings.NewReader("{}"))
+	missingCSRFReq.Header.Set("Content-Type", "application/json")
+	_ = authn.SetTestSessionCookie(missingCSRFReq, auth.UserSession{Sub: "u1", Email: "admin@example.test", Claims: map[string]any{"roles": []any{"cms.admin"}}})
+	missingCSRFReq.Header.Del("Sec-Fetch-Site")
+	missingCSRFReq.Header.Del("Origin")
+	missingCSRFRec := httptest.NewRecorder()
+	h.ServeHTTP(missingCSRFRec, missingCSRFReq)
+	if missingCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cookie-authenticated POST missing Origin and Sec-Fetch-Site, got %d: %s", missingCSRFRec.Code, missingCSRFRec.Body.String())
 	}
 
 	// 5. Simple text/plain Content-Type on JSON API rejected with 415
@@ -1817,23 +1901,95 @@ func TestOIDCTxCookieCannotBypassCMSAuth(t *testing.T) {
 	}
 	var txVal string
 	for _, c := range loginRec.Result().Cookies() {
-		if c.Name == "cms_oidc_tx" {
+		if c.Name == "__Host-cms_oidc_tx" || c.Name == "cms_oidc_tx" {
 			txVal = c.Value
 			break
 		}
 	}
 	if txVal == "" {
-		t.Fatal("expected cms_oidc_tx cookie from /auth/login")
+		t.Fatal("expected __Host-cms_oidc_tx (or cms_oidc_tx) cookie from /auth/login")
 	}
 
 	for _, ep := range []string{"/api/cms/schemas", "/api/admin/templates", "/api/cms/entities/doctor/dr-jan"} {
 		req := httptest.NewRequest(http.MethodGet, "https://cms.example.test"+ep, nil)
+		req.AddCookie(&http.Cookie{Name: "__Host-cms_session", Value: txVal})
 		req.AddCookie(&http.Cookie{Name: "cms_session", Value: txVal})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("expected 401 on GET %s with renamed tx cookie, got %d: %s", ep, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestValidateCMSStartupSecurity(t *testing.T) {
+	validSecret := strings.Repeat("a", 32)
+	cases := []struct {
+		name    string
+		cfg     cmsStartupSecurityConfig
+		wantErr bool
+	}{
+		{
+			name:    "local_dev_allowed",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: false, RemoteGitProvider: false},
+			wantErr: false,
+		},
+		{
+			name:    "remote_git_without_oidc_refused",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: false, RemoteGitProvider: true},
+			wantErr: true,
+		},
+		{
+			name:    "remote_git_without_oidc_explicit_opt_out",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: false, RemoteGitProvider: true, AllowInsecureDevAuth: true},
+			wantErr: false,
+		},
+		{
+			name:    "oidc_missing_issuer",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test"},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_missing_client_id",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test"},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_short_session_secret",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: "too-short", PublicOrigin: "https://cms.example.test"},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_missing_origin_and_redirect",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_invalid_origin_scheme",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "ftp://cms.example.test"},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_valid_with_public_origin",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test"},
+			wantErr: false,
+		},
+		{
+			name:    "oidc_valid_with_redirect_url",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, RedirectURL: "https://cms.example.test/auth/callback"},
+			wantErr: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateCMSStartupSecurity(tc.cfg)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected no error for %s, got %v", tc.name, err)
+			}
+		})
 	}
 }
 

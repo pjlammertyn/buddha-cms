@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -14,6 +17,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"buddha-cms/internal/auth"
+	"buddha-cms/internal/proxyip"
 )
 
 func (s *cmsServer) routes() http.Handler {
@@ -72,6 +78,13 @@ func (s *cmsServer) routes() http.Handler {
 		})
 	}
 
+	requireRoleAPI := func(h http.HandlerFunc) http.HandlerFunc {
+		return requireAPI(s.requireAssignedRoleAPI(h))
+	}
+	requireRolePage := func(h http.HandlerFunc) http.HandlerFunc {
+		return requirePage(s.requireAssignedRolePage(h))
+	}
+
 	// CMS Schema & Entity APIs (protected by OIDC + schema claims)
 	mux.HandleFunc("GET /api/cms/schemas", requireAPI(s.handleGetSchemas))
 	mux.HandleFunc("GET /api/cms/entities/{type}/{slug}", requireAPI(s.handleGetEntity))
@@ -79,53 +92,53 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/cms/entities/{type}/{slug}", requireAPI(s.handleSaveEntity))
 	mux.HandleFunc("DELETE /api/cms/entities/{type}/{slug}", requireAPI(s.handleDeleteEntity))
 
-	// Responsive WebP Media Upload & Management API (read-only for all signed-in users; write requires claims)
-	mux.HandleFunc("GET /api/media", requireAPI(s.handleMediaList))
-	mux.HandleFunc("GET /api/media/references", requireAPI(s.handleMediaReferences))
+	// Responsive WebP Media Upload & Management API (read-only for role-bearing users; write requires claims)
+	mux.HandleFunc("GET /api/media", requireRoleAPI(s.handleMediaList))
+	mux.HandleFunc("GET /api/media/references", requireRoleAPI(s.handleMediaReferences))
 	mux.HandleFunc("PATCH /api/media", requireAPI(s.requireSectionAPI("media", s.handleMediaUpdate)))
 	mux.HandleFunc("POST /api/media/upload", requireAPI(s.requireSectionAPI("media", s.handleMediaUpload)))
 	mux.HandleFunc("POST /api/media/replace", requireAPI(s.requireSectionAPI("media", s.handleMediaReplace)))
 	mux.HandleFunc("DELETE /api/media", requireAPI(s.requireSectionAPI("media", s.handleMediaDelete)))
 
-	// Schema, Public Template, Component & Site CSS Studio API (read-only for all signed-in users; write requires claims)
-	mux.HandleFunc("GET /api/admin/schemas", requireAPI(s.handleAdminListSchemas))
+	// Schema, Public Template, Component & Site CSS Studio API (read-only for role-bearing users; write requires claims)
+	mux.HandleFunc("GET /api/admin/schemas", requireRoleAPI(s.handleAdminListSchemas))
 	mux.HandleFunc("POST /api/admin/schemas/{name}", requireAPI(s.requireSectionAPI("schemas", s.handleAdminSaveSchema)))
-	mux.HandleFunc("GET /api/admin/templates", requireAPI(s.handleAdminListTemplates))
-	mux.HandleFunc("POST /api/admin/templates/validate", requireAPI(s.handleAdminValidateTemplate))
+	mux.HandleFunc("GET /api/admin/templates", requireRoleAPI(s.handleAdminListTemplates))
+	mux.HandleFunc("POST /api/admin/templates/validate", requireRoleAPI(s.handleAdminValidateTemplate))
 	mux.HandleFunc("POST /api/admin/templates/save", requireAPI(s.requireSectionAPI("templates", s.handleAdminSaveTemplate)))
 	mux.HandleFunc("DELETE /api/admin/templates", requireAPI(s.requireSectionAPI("templates", s.handleAdminDeleteTemplate)))
-	mux.HandleFunc("GET /api/admin/components", requireAPI(s.handleAdminListComponents))
+	mux.HandleFunc("GET /api/admin/components", requireRoleAPI(s.handleAdminListComponents))
 	mux.HandleFunc("POST /api/admin/components/create", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets"}, s.handleAdminCreateComponent)))
 	mux.HandleFunc("POST /api/admin/components/save", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets"}, s.handleAdminSaveComponentFile)))
 	mux.HandleFunc("DELETE /api/admin/components/{name}", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets"}, s.handleAdminDeleteComponent)))
-	mux.HandleFunc("GET /api/admin/css", requireAPI(s.handleAdminListCSS))
+	mux.HandleFunc("GET /api/admin/css", requireRoleAPI(s.handleAdminListCSS))
 	mux.HandleFunc("POST /api/admin/css/save", requireAPI(s.requireSectionAPI("css", s.handleAdminSaveCSS)))
 
 	// Git File Version History, Diff & Restore API (when backed by a Git provider)
-	mux.HandleFunc("GET /api/admin/history", requireAPI(s.handleAdminFileHistory))
-	mux.HandleFunc("GET /api/admin/history/version", requireAPI(s.handleAdminFileVersion))
-	mux.HandleFunc("GET /api/admin/history/diff", requireAPI(s.handleAdminFileDiff))
+	mux.HandleFunc("GET /api/admin/history", requireRoleAPI(s.handleAdminFileHistory))
+	mux.HandleFunc("GET /api/admin/history/version", requireRoleAPI(s.handleAdminFileVersion))
+	mux.HandleFunc("GET /api/admin/history/diff", requireRoleAPI(s.handleAdminFileDiff))
 	mux.HandleFunc("POST /api/admin/history/restore", requireAPI(s.handleAdminFileRestore))
 
 	// Review & Promotion API (Draft -> Live)
-	mux.HandleFunc("GET /api/review/diff", requireAPI(s.handleReviewDiff))
+	mux.HandleFunc("GET /api/review/diff", requireRoleAPI(s.handleReviewDiff))
 	mux.HandleFunc("POST /api/review/publish", requireAPI(s.requireSectionAPI("publish", s.handleReviewPublish)))
 	mux.HandleFunc("POST /api/review/revert", requireAPI(s.requireSectionAPI("publish", s.handleReviewRevert)))
-	mux.HandleFunc("GET /api/review/schedule", requireAPI(s.handleGetReviewSchedule))
+	mux.HandleFunc("GET /api/review/schedule", requireRoleAPI(s.handleGetReviewSchedule))
 	mux.HandleFunc("POST /api/review/schedule", requireAPI(s.requireSectionAPI("publish", s.handleSaveReviewSchedule)))
 	mux.HandleFunc("DELETE /api/review/schedule", requireAPI(s.requireSectionAPI("publish", s.handleCancelReviewSchedule)))
 
 	// Manual Pagefind Search Index Rebuild & Git Asset Sync API (Draft)
 	mux.HandleFunc("POST /api/admin/search/rebuild", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminSearchRebuild)))
 	mux.HandleFunc("POST /api/admin/sync", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminSync)))
-	mux.HandleFunc("GET /api/admin/commits/status", requireAPI(s.handleAdminCommitsStatus))
+	mux.HandleFunc("GET /api/admin/commits/status", requireRoleAPI(s.handleAdminCommitsStatus))
 	mux.HandleFunc("POST /api/admin/commits/flush", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets", "schemas", "media", "publish"}, s.handleAdminCommitsFlush)))
 	mux.HandleFunc("GET /api/admin/i18n", requireAPI(s.handleAdminI18n))
 
 	// Real-time presence, advisory soft locks, and live mutation broadcasts (SSE)
-	mux.HandleFunc("GET /api/admin/events", requireAPI(s.handleAdminEvents))
-	mux.HandleFunc("POST /api/admin/presence", requireAPI(s.handleAdminPresence))
-	mux.HandleFunc("POST /api/admin/presence/takeover", requireAPI(s.handleAdminPresenceTakeover))
+	mux.HandleFunc("GET /api/admin/events", requireRoleAPI(s.handleAdminEvents))
+	mux.HandleFunc("POST /api/admin/presence", requireRoleAPI(s.handleAdminPresence))
+	mux.HandleFunc("POST /api/admin/presence/takeover", requireRoleAPI(s.handleAdminPresenceTakeover))
 
 	// Static assets: serve built frontend assets, styles/, or Draft-committed static uploads
 	mux.HandleFunc("GET /static/", requirePreviewAPI(s.handleStatic))
@@ -153,23 +166,23 @@ func (s *cmsServer) routes() http.Handler {
 	pagefindHandler := http.StripPrefix("/pagefind", http.FileServer(http.Dir(pagefindDir)))
 	mux.HandleFunc("GET /pagefind/", requirePreviewAPI(pagefindHandler.ServeHTTP))
 
-	// Live Draft Preview Routes & Admin Studio (multi-page CMS workspace; read-only for all signed-in users)
+	// Live Draft Preview Routes & Admin Studio (multi-page CMS workspace; read-only for role-bearing users)
 	mux.HandleFunc("GET /admin/", requirePage(s.handleAdminDashboard))
-	mux.HandleFunc("GET /admin/content-types/", requirePage(s.handleAdminContentTypes))
-	mux.HandleFunc("GET /admin/media/", requirePage(s.handleAdminMedia))
-	mux.HandleFunc("GET /admin/forms/", requirePage(s.handleAdminFormsPage))
-	mux.HandleFunc("GET /api/admin/forms", requireAPI(s.handleAdminListForms))
-	mux.HandleFunc("GET /api/admin/forms/{id}", requireAPI(s.handleAdminGetForm))
+	mux.HandleFunc("GET /admin/content-types/", requireRolePage(s.handleAdminContentTypes))
+	mux.HandleFunc("GET /admin/media/", requireRolePage(s.handleAdminMedia))
+	mux.HandleFunc("GET /admin/forms/", requireRolePage(s.handleAdminFormsPage))
+	mux.HandleFunc("GET /api/admin/forms", requireRoleAPI(s.handleAdminListForms))
+	mux.HandleFunc("GET /api/admin/forms/{id}", requireRoleAPI(s.handleAdminGetForm))
 	mux.HandleFunc("POST /api/admin/forms/{id}", requireAPI(s.requireSectionAPI("forms", s.handleAdminSaveForm)))
 	mux.HandleFunc("DELETE /api/admin/forms/{id}", requireAPI(s.requireSectionAPI("forms", s.handleAdminDeleteForm)))
 	mux.HandleFunc("GET /api/admin/form-results/forms", requireAPI(s.requireSectionAPI("forms", s.handleAdminFormResultsForms)))
 	mux.HandleFunc("GET /api/admin/form-results", requireAPI(s.requireSectionAPI("forms", s.handleAdminFormResultsList)))
 	mux.HandleFunc("GET /api/admin/form-results/export", requireAPI(s.requireSectionAPI("forms", s.handleAdminFormResultsExport)))
 	mux.HandleFunc("DELETE /api/admin/form-results/{id}", requireAPI(s.requireSectionAPI("forms", s.handleAdminFormResultsDelete)))
-	mux.HandleFunc("GET /admin/templates/", requirePage(s.handleAdminTemplatesPage))
-	mux.HandleFunc("GET /admin/components/", requirePage(s.handleAdminComponentsPage))
-	mux.HandleFunc("GET /admin/schemas/", requirePage(s.handleAdminSchemasPage))
-	mux.HandleFunc("GET /admin/css/", requirePage(s.handleAdminCSSPage))
+	mux.HandleFunc("GET /admin/templates/", requireRolePage(s.handleAdminTemplatesPage))
+	mux.HandleFunc("GET /admin/components/", requireRolePage(s.handleAdminComponentsPage))
+	mux.HandleFunc("GET /admin/schemas/", requireRolePage(s.handleAdminSchemasPage))
+	mux.HandleFunc("GET /admin/css/", requireRolePage(s.handleAdminCSSPage))
 	mux.HandleFunc("GET /admin/settings/", requirePage(s.handleAdminSettingsPage))
 	mux.HandleFunc("GET /admin/studio/", requirePage(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/templates/", http.StatusFound)
@@ -214,7 +227,7 @@ func (s *cmsServer) routes() http.Handler {
 		})
 	}
 
-	return requestLoggingMiddleware(securityHeadersMiddleware(s.enforceOriginSeparation(csrfOriginProtection(handler))))
+	return requestLoggingMiddleware(s.securityHeadersMiddleware(s.enforceOriginSeparation(s.csrfOriginProtection(handler))))
 }
 
 type cmsLoggingResponseWriter struct {
@@ -408,7 +421,7 @@ func (s *cmsServer) enforceOriginSeparation(next http.Handler) http.Handler {
 			if adminHost != "" && hostMatches(r.Host, adminHost) {
 				if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !isPublicSiteAPIPath(p) {
 					scheme := "http"
-					if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+					if proxyip.IsHTTPS(r, s.trustedProxiesOrDefault()) {
 						scheme = "https"
 					}
 					http.Redirect(w, r, scheme+"://"+previewHost+r.URL.RequestURI(), http.StatusFound)
@@ -422,18 +435,50 @@ func (s *cmsServer) enforceOriginSeparation(next http.Handler) http.Handler {
 	})
 }
 
-func securityHeadersMiddleware(next http.Handler) http.Handler {
+type cspNonceContextKey struct{}
+
+func cspNonceFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(cspNonceContextKey{}).(string)
+	return v
+}
+
+func generateCSPNonce() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return base64.RawStdEncoding.EncodeToString(b)
+}
+
+func (s *cmsServer) trustedProxiesOrDefault() []*net.IPNet {
+	if s != nil && s.trustedProxies != nil {
+		return s.trustedProxies
+	}
+	return proxyip.DefaultTrustedProxies()
+}
+
+func (s *cmsServer) securityHeadersMiddleware(next http.Handler) http.Handler {
+	trusted := s.trustedProxiesOrDefault()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		if proxyip.IsHTTPS(r, trusted) {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		if strings.HasPrefix(r.URL.Path, "/admin") {
-			h.Set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
+			nonce := generateCSPNonce()
+			scriptSrc := "script-src 'self' 'wasm-unsafe-eval'"
+			if nonce != "" {
+				scriptSrc += " 'nonce-" + nonce + "'"
+				r = r.WithContext(context.WithValue(r.Context(), cspNonceContextKey{}, nonce))
+			}
+			h.Set("Content-Security-Policy", "default-src 'self'; "+scriptSrc+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -451,7 +496,8 @@ func isJSONProtectedRoute(method, p string) bool {
 	return false
 }
 
-func csrfOriginProtection(next http.Handler) http.Handler {
+func (s *cmsServer) csrfOriginProtection(next http.Handler) http.Handler {
+	trusted := s.trustedProxiesOrDefault()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -466,14 +512,23 @@ func csrfOriginProtection(next http.Handler) http.Handler {
 			return
 		}
 
-		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+		rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
+
+		// Require Origin or Sec-Fetch-Site on cookie-authenticated mutations.
+		if auth.HasSessionCookie(r) && sfs == "" && rawOrigin == "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing Origin or Sec-Fetch-Site header"})
+			return
+		}
+
+		if sfs != "" {
 			if sfs != "same-origin" && sfs != "none" {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-site request rejected"})
 				return
 			}
 		}
 
-		if rawOrigin := strings.TrimSpace(r.Header.Get("Origin")); rawOrigin != "" {
+		if rawOrigin != "" {
 			parsed, err := url.Parse(rawOrigin)
 			if err != nil || parsed.Host == "" || r.Host == "" || !strings.EqualFold(parsed.Host, r.Host) {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
@@ -483,8 +538,7 @@ func csrfOriginProtection(next http.Handler) http.Handler {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
 				return
 			}
-			isHTTPS := r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
-			if isHTTPS && !strings.EqualFold(parsed.Scheme, "https") {
+			if proxyip.IsHTTPS(r, trusted) && !strings.EqualFold(parsed.Scheme, "https") {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
 				return
 			}

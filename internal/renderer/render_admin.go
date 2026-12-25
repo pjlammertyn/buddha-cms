@@ -27,6 +27,7 @@ type AdminAccess struct {
 	Publish         bool
 	Settings        bool
 	NoRolesAssigned bool
+	CSPNonce        string
 }
 
 // DefaultAdminAccess grants access to all admin sections (used when OIDC is disabled).
@@ -117,7 +118,7 @@ func (r *Renderer) renderAdminPage(pageName, title string, data any, settings co
 		MainCSS:       "/styles/themes/light.css",
 		AdminCSS:      r.assets.EntryCSS("src/admin.ts", "/static/assets/admin.css"),
 		AdminJS:       adminJS,
-		ImportMapHTML: r.assets.ImportMapTag("src/admin.ts"),
+		ImportMapHTML: r.assets.ImportMapTagWithNonce(access.CSPNonce, "src/admin.ts"),
 		PreloadJS:     r.assets.ModulePreloads([]string{adminJS}, "src/admin.ts"),
 	})
 	if err != nil {

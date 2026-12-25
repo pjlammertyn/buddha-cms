@@ -604,3 +604,81 @@ widgets:
 		t.Fatalf("expected 200 with authenticated:false on GET /api/auth/me with MCP Bearer token, got %d: %s", meRec.Code, meRec.Body.String())
 	}
 }
+
+func TestMCPGetDraftDiffFiltersRestrictedSchemasAndPermissions(t *testing.T) {
+	ctx := context.Background()
+	mem, err := gitstore.NewMemoryProvider()
+	if err != nil {
+		t.Fatalf("NewMemoryProvider: %v", err)
+	}
+	_ = mem.SaveFile(ctx, "draft", "schemas/page.yaml", []byte(`name: page
+label: Page
+folder: content/pages
+permissions:
+  read:
+    roles: [cms.mcp, cms.admin]
+fields:
+  - name: title
+    type: text
+`), "seed page schema")
+	_ = mem.SaveFile(ctx, "draft", "schemas/secret.yaml", []byte(`name: secret
+label: Secret
+folder: content/secrets
+permissions:
+  read:
+    roles: [cms.admin]
+fields:
+  - name: title
+    type: text
+`), "seed secret schema")
+	_ = mem.SaveFile(ctx, "draft", "content/permissions.yaml", []byte(`
+mcp:
+  allow:
+    roles: [cms.mcp]
+publish:
+  allow:
+    roles: [cms.admin]
+schemas:
+  allow:
+    roles: [cms.admin]
+`), "seed perms")
+	_ = mem.SaveFile(ctx, "live", "content/pages/home-nl.md", []byte("---\ntitle: Live Home\n---\nLive\n"), "live home")
+	_ = mem.SaveFile(ctx, "draft", "content/pages/home-nl.md", []byte("---\ntitle: Draft Home\n---\nDraft\n"), "draft home")
+	_ = mem.SaveFile(ctx, "live", "content/secrets/item.md", []byte("---\ntitle: Live Secret\n---\nOld\n"), "live secret")
+	_ = mem.SaveFile(ctx, "draft", "content/secrets/item.md", []byte("---\ntitle: Draft Secret\n---\nNew\n"), "draft secret")
+
+	oidcAuth, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret-key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &cmsServer{
+		store:       mem,
+		auth:        oidcAuth,
+		draftBranch: "draft",
+		liveBranch:  "live",
+	}
+	h := srv.routes()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_draft_diff","arguments":{}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	_ = oidcAuth.SetTestSessionCookie(req, auth.UserSession{Sub: "m1", Claims: map[string]any{"roles": []string{"cms.mcp"}}})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from MCP get_draft_diff, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "content/pages/home-nl.md") {
+		t.Fatalf("expected accessible page diff in get_draft_diff output, got: %s", body)
+	}
+	if strings.Contains(body, "content/secrets/item.md") {
+		t.Fatalf("expected restricted secret schema diff omitted from get_draft_diff, got: %s", body)
+	}
+	if strings.Contains(body, "content/permissions.yaml") {
+		t.Fatalf("expected permissions.yaml diff omitted from get_draft_diff for non-admin, got: %s", body)
+	}
+}

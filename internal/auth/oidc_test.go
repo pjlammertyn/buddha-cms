@@ -127,8 +127,8 @@ func TestOIDCCookiesSecureBehindHTTPSProxy(t *testing.T) {
 	rec := httptest.NewRecorder()
 	authn.HandleLogout(rec, req)
 	cookies := rec.Result().Cookies()
-	if len(cookies) == 0 || !cookies[0].Secure {
-		t.Fatalf("expected Secure cookie when RedirectURL is https, got %+v", cookies)
+	if len(cookies) == 0 || cookies[0].Name != hostSessionCookieName || !cookies[0].Secure {
+		t.Fatalf("expected Secure %s cookie when RedirectURL is https, got %+v", hostSessionCookieName, cookies)
 	}
 
 	httpAuthn, err := NewAuthenticator(OIDCConfig{
@@ -140,12 +140,24 @@ func TestOIDCCookiesSecureBehindHTTPSProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	fwdReq := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	fwdReq.RemoteAddr = "127.0.0.1:12345"
 	fwdReq.Header.Set("X-Forwarded-Proto", "https")
 	fwdRec := httptest.NewRecorder()
 	httpAuthn.HandleLogout(fwdRec, fwdReq)
 	fwdCookies := fwdRec.Result().Cookies()
-	if len(fwdCookies) == 0 || !fwdCookies[0].Secure {
-		t.Fatalf("expected Secure cookie when X-Forwarded-Proto is https, got %+v", fwdCookies)
+	if len(fwdCookies) == 0 || fwdCookies[0].Name != hostSessionCookieName || !fwdCookies[0].Secure {
+		t.Fatalf("expected Secure %s cookie when X-Forwarded-Proto is https from trusted proxy, got %+v", hostSessionCookieName, fwdCookies)
+	}
+
+	// Untrusted direct peer spoofing X-Forwarded-Proto: https must NOT emit Secure or __Host- cookie.
+	untrustedReq := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	untrustedReq.RemoteAddr = "198.51.100.10:1234"
+	untrustedReq.Header.Set("X-Forwarded-Proto", "https")
+	untrustedRec := httptest.NewRecorder()
+	httpAuthn.HandleLogout(untrustedRec, untrustedReq)
+	untrustedCookies := untrustedRec.Result().Cookies()
+	if len(untrustedCookies) == 0 || untrustedCookies[0].Name != sessionCookieName || untrustedCookies[0].Secure {
+		t.Fatalf("expected non-Secure %s cookie when X-Forwarded-Proto comes from untrusted peer, got %+v", sessionCookieName, untrustedCookies)
 	}
 }
 
@@ -306,13 +318,13 @@ func TestRequireAuthPreservesReturnToAcrossOIDCLogin(t *testing.T) {
 
 	var txCookie *http.Cookie
 	for _, c := range rec2.Result().Cookies() {
-		if c.Name == txCookieName {
+		if c.Name == hostTxCookieName {
 			txCookie = c
 			break
 		}
 	}
 	if txCookie == nil {
-		t.Fatal("expected cms_oidc_tx cookie from HandleLogin")
+		t.Fatalf("expected %s cookie from HandleLogin", hostTxCookieName)
 	}
 
 	// 3. HandleCallback verifies token, sets session cookie, and redirects back to targetPath.
@@ -325,6 +337,15 @@ func TestRequireAuthPreservesReturnToAcrossOIDCLogin(t *testing.T) {
 	}
 	if got := rec3.Header().Get("Location"); got != targetPath {
 		t.Fatalf("expected callback redirect to %q, got %q", targetPath, got)
+	}
+
+	// 3b. Replaying the same tx.State / callback must be rejected (single-use tx state).
+	replayReq := httptest.NewRequest(http.MethodGet, "/auth/callback?code=test-code&state="+url.QueryEscape(state), nil)
+	replayReq.AddCookie(txCookie)
+	replayRec := httptest.NewRecorder()
+	authn.HandleCallback(replayRec, replayReq)
+	if replayRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on replayed HandleCallback tx.State, got %d (%s)", replayRec.Code, replayRec.Body.String())
 	}
 
 	// 4. Open-redirect and loop safety checks for sanitizeReturnTo.
@@ -435,24 +456,25 @@ func TestCookieTypeConfusionAndAuthHardening(t *testing.T) {
 	}
 	var txCookie *http.Cookie
 	for _, c := range loginRec.Result().Cookies() {
-		if c.Name == txCookieName {
+		if c.Name == hostTxCookieName {
 			txCookie = c
 			break
 		}
 	}
 	if txCookie == nil {
-		t.Fatal("expected cms_oidc_tx cookie")
+		t.Fatalf("expected %s cookie", hostTxCookieName)
 	}
 	// PublicOrigin https:// must mark cookies Secure even without RedirectURL or X-Forwarded-Proto.
 	if !txCookie.Secure {
 		t.Fatal("expected Secure cookie when PublicOrigin is https")
 	}
 
-	// 2. Renaming cms_oidc_tx to cms_session must be rejected by CurrentSession, RequireAuth, and RequireMCPAuth.
+	// 2. Renaming __Host-cms_oidc_tx to __Host-cms_session or cms_session must be rejected by CurrentSession, RequireAuth, and RequireMCPAuth.
 	confusedReq := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	confusedReq.AddCookie(&http.Cookie{Name: hostSessionCookieName, Value: txCookie.Value})
 	confusedReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: txCookie.Value})
 	if sess, ok := authn.CurrentSession(confusedReq); ok || sess != nil {
-		t.Fatalf("expected cms_oidc_tx renamed to cms_session to be rejected, got sess=%+v", sess)
+		t.Fatalf("expected tx cookie renamed to session cookie to be rejected, got sess=%+v", sess)
 	}
 
 	authRec := httptest.NewRecorder()
@@ -471,18 +493,18 @@ func TestCookieTypeConfusionAndAuthHardening(t *testing.T) {
 		t.Fatalf("expected 401 from RequireMCPAuth for renamed tx cookie, got %d", mcpRec.Code)
 	}
 
-	// 3. Reverse direction: valid cms_session renamed to cms_oidc_tx must be rejected and cleared by HandleCallback.
+	// 3. Reverse direction: valid session cookie renamed to tx cookie must be rejected and cleared by HandleCallback.
 	validSessReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
 	if err := authn.SetTestSessionCookie(validSessReq, UserSession{Sub: "user-123", Email: "alice@example.org"}); err != nil {
 		t.Fatal(err)
 	}
-	sessCookie, err := validSessReq.Cookie(sessionCookieName)
+	sessCookie, err := validSessReq.Cookie(hostSessionCookieName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, cbURL := range []string{"/auth/callback?code=abc", "/auth/callback?code=abc&state=xyz"} {
 		cbReq := httptest.NewRequest(http.MethodGet, cbURL, nil)
-		cbReq.AddCookie(&http.Cookie{Name: txCookieName, Value: sessCookie.Value})
+		cbReq.AddCookie(&http.Cookie{Name: hostTxCookieName, Value: sessCookie.Value})
 		cbRec := httptest.NewRecorder()
 		authn.HandleCallback(cbRec, cbReq)
 		if cbRec.Code != http.StatusBadRequest {
@@ -493,13 +515,13 @@ func TestCookieTypeConfusionAndAuthHardening(t *testing.T) {
 		}
 		cleared := false
 		for _, c := range cbRec.Result().Cookies() {
-			if c.Name == txCookieName && c.MaxAge < 0 {
+			if c.Name == hostTxCookieName && c.MaxAge < 0 {
 				cleared = true
 				break
 			}
 		}
 		if !cleared {
-			t.Fatalf("expected cms_oidc_tx cookie cleared on failed HandleCallback(%s)", cbURL)
+			t.Fatalf("expected %s cookie cleared on failed HandleCallback(%s)", hostTxCookieName, cbURL)
 		}
 	}
 
@@ -517,7 +539,7 @@ func TestCookieTypeConfusionAndAuthHardening(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
-		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+		req.AddCookie(&http.Cookie{Name: hostSessionCookieName, Value: tok})
 		if sess, ok := authn.CurrentSession(req); ok || sess != nil {
 			t.Fatalf("case %d: expected invalid session payload rejected, got %+v", i, sess)
 		}
@@ -661,7 +683,7 @@ func TestSessionRevocationCompactCookieAndMCPBearerValidation(t *testing.T) {
 	if err := authn.SetTestSessionCookie(req, *sess); err != nil {
 		t.Fatal(err)
 	}
-	cookie, err := req.Cookie(sessionCookieName)
+	cookie, err := req.Cookie(hostSessionCookieName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -745,7 +767,7 @@ func TestSessionRevocationCompactCookieAndMCPBearerValidation(t *testing.T) {
 	if err := authn.SetTestSessionCookie(cookieReq, UserSession{Sub: "browser-user", Email: "browser@example.org"}); err != nil {
 		t.Fatal(err)
 	}
-	validBrowserCookie, err := cookieReq.Cookie(sessionCookieName)
+	validBrowserCookie, err := cookieReq.Cookie(hostSessionCookieName)
 	if err != nil {
 		t.Fatal(err)
 	}

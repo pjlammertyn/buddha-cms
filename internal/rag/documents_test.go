@@ -259,3 +259,18 @@ func TestExtractDOCXBoundsDecompressionBomb(t *testing.T) {
 		t.Fatalf("expected extracted text bounded <= %d bytes, got %d", maxDocUncompressedBytes, len(out))
 	}
 }
+
+func TestExtractCSVBoundsRows(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < maxCSVRows+50; i++ {
+		if i == maxCSVRows {
+			sb.WriteString("OVER_LIMIT_SENTINEL\n")
+		} else {
+			sb.WriteString("r\n")
+		}
+	}
+	out := extractCSV([]byte(sb.String()))
+	if strings.Contains(out, "OVER_LIMIT_SENTINEL") {
+		t.Fatalf("expected extractCSV to stop at maxCSVRows=%d", maxCSVRows)
+	}
+}

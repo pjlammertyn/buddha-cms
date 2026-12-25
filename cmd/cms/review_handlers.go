@@ -26,8 +26,61 @@ func isCMSManagedPath(p string) bool {
 	return false
 }
 
+func (s *cmsServer) filterDiffForRequest(ctx context.Context, r *http.Request, diff *gitstore.BranchDiff) (*gitstore.BranchDiff, error) {
+	if diff == nil || s.auth == nil || !s.auth.Enabled() {
+		return diff, nil
+	}
+	schemas, err := s.loadDraftSchemas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filtered := *diff
+	filtered.Files = make([]gitstore.DiffFile, 0, len(diff.Files))
+	for _, f := range diff.Files {
+		clean := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(f.Path)), "/")
+		if clean == "" || clean == "." {
+			continue
+		}
+		if isPermissionsFile(clean) {
+			canPublish, pubErr := s.checkSectionAccess(ctx, r, "publish")
+			canSchemas, schErr := s.checkSectionAccess(ctx, r, "schemas")
+			if (pubErr != nil || !canPublish) && (schErr != nil || !canSchemas) {
+				continue
+			}
+			filtered.Files = append(filtered.Files, f)
+			continue
+		}
+		if strings.HasPrefix(clean, "site/content/") || strings.HasPrefix(clean, "content/") {
+			if strings.EqualFold(clean, "site/content/media.yaml") || strings.EqualFold(clean, "content/media.yaml") {
+				filtered.Files = append(filtered.Files, f)
+				continue
+			}
+			matchedSchema := resolveContentSchemaForPath(schemas, clean)
+			if matchedSchema == nil {
+				continue
+			}
+			allowed, err := s.checkSchemaAccess(ctx, r, matchedSchema.Name, false)
+			if err != nil || !allowed {
+				continue
+			}
+			filtered.Files = append(filtered.Files, f)
+			continue
+		}
+		filtered.Files = append(filtered.Files, f)
+	}
+	if len(filtered.Files) == 0 {
+		filtered.AheadBy = 0
+	}
+	return &filtered, nil
+}
+
 func (s *cmsServer) handleReviewDiff(w http.ResponseWriter, r *http.Request) {
 	filtered, err := s.filteredCMSDiffFiles(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	filtered, err = s.filterDiffForRequest(r.Context(), r, filtered)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -177,6 +230,20 @@ func (s *cmsServer) handleReviewRevert(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		batch = append(batch, gitstore.BatchFile{Path: cleanPath, Content: liveFC.Content})
+	}
+
+	// Validate reverted widget/component TypeScript files just like normal saves and history restores.
+	for _, bf := range batch {
+		if bf.Delete {
+			continue
+		}
+		low := strings.ToLower(bf.Path)
+		if (strings.HasPrefix(bf.Path, "site/components/") || strings.HasPrefix(bf.Path, "site/widgets/")) && strings.HasSuffix(low, ".ts") {
+			if err := validateWidgetTypeScript(string(bf.Content)); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot revert to disallowed widget TypeScript: " + err.Error()})
+				return
+			}
+		}
 	}
 
 	msg := fmt.Sprintf("revert: %d file(s) to %s", len(targetPaths), s.liveBranch)

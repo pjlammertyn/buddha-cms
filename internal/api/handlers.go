@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"buddha-cms/internal/forms"
+	"buddha-cms/internal/proxyip"
 	altcha "github.com/altcha-org/altcha-lib-go"
 	"golang.org/x/time/rate"
 )
@@ -33,75 +34,21 @@ const (
 	defaultMaxRateClients   = 10000
 )
 
-var defaultTrustedProxies = parseTrustedCIDRs([]string{
-	"127.0.0.0/8",
-	"::1/128",
-	"10.0.0.0/8",
-	"172.16.0.0/12",
-	"192.168.0.0/16",
-	"fc00::/7",
-})
-
-func parseTrustedCIDRs(cidrs []string) []*net.IPNet {
-	var out []*net.IPNet
-	for _, entry := range cidrs {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if !strings.Contains(entry, "/") {
-			ip := net.ParseIP(entry)
-			if ip == nil {
-				continue
-			}
-			bits := 32
-			if ip.To4() == nil {
-				bits = 128
-			}
-			out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
-			continue
-		}
-		if _, network, err := net.ParseCIDR(entry); err == nil {
-			out = append(out, network)
-		}
-	}
-	return out
-}
+var defaultTrustedProxies = proxyip.DefaultTrustedProxies()
 
 // DefaultTrustedProxies returns the default private and loopback CIDR ranges trusted for forwarding headers.
 func DefaultTrustedProxies() []*net.IPNet {
-	out := make([]*net.IPNet, len(defaultTrustedProxies))
-	copy(out, defaultTrustedProxies)
-	return out
+	return proxyip.DefaultTrustedProxies()
 }
 
 // ParseTrustedProxies parses a comma-separated list of proxy CIDRs or IPs.
 // When raw is empty, DefaultTrustedProxies() is returned; "none" trusts no proxies.
 func ParseTrustedProxies(raw string) []*net.IPNet {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return DefaultTrustedProxies()
-	}
-	if strings.EqualFold(trimmed, "none") {
-		return []*net.IPNet{}
-	}
-	parsed := parseTrustedCIDRs(strings.Split(trimmed, ","))
-	if len(parsed) == 0 {
-		return DefaultTrustedProxies()
-	}
-	return parsed
+	return proxyip.ParseTrustedProxies(raw)
 }
 
 func isTrustedIP(ip net.IP, trusted []*net.IPNet) bool {
-	if ip == nil {
-		return false
-	}
-	for _, network := range trusted {
-		if network != nil && network.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return proxyip.IsTrusted(ip, trusted)
 }
 
 // ReplayStore tracks used ALTCHA payloads to prevent replay attacks.
@@ -488,50 +435,7 @@ func clientIPWithTrusted(r *http.Request, trusted []*net.IPNet) string {
 }
 
 func clientIPWithOptions(r *http.Request, trusted []*net.IPNet, trustCF bool) string {
-	remoteHost := strings.TrimSpace(r.RemoteAddr)
-	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
-		remoteHost = strings.TrimSpace(h)
-	}
-	remoteIP := net.ParseIP(remoteHost)
-	if remoteIP == nil || !isTrustedIP(remoteIP, trusted) {
-		return remoteHost
-	}
-
-	// Only trust forwarding headers when the immediate TCP peer is a trusted proxy.
-	// 1. Cloudflare (opt-in only: must restrict origin ingress to Cloudflare IPs)
-	if trustCF {
-		if raw := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); raw != "" {
-			if ip := net.ParseIP(raw); ip != nil {
-				return ip.String()
-			}
-		}
-	}
-	// 2. Nginx / Caddy / Traefik single-IP header
-	if raw := strings.TrimSpace(r.Header.Get("X-Real-IP")); raw != "" {
-		if ip := net.ParseIP(raw); ip != nil {
-			return ip.String()
-		}
-	}
-	// 3. X-Forwarded-For: walk right-to-left and pick the rightmost valid non-trusted IP.
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		var leftmostValid net.IP
-		for i := len(parts) - 1; i >= 0; i-- {
-			candidate := strings.TrimSpace(parts[i])
-			ip := net.ParseIP(candidate)
-			if ip == nil {
-				continue
-			}
-			leftmostValid = ip
-			if !isTrustedIP(ip, trusted) {
-				return ip.String()
-			}
-		}
-		if leftmostValid != nil {
-			return leftmostValid.String()
-		}
-	}
-	return remoteHost
+	return proxyip.ClientIP(r, trusted, trustCF)
 }
 
 func newRefID(prefix string) string {

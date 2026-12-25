@@ -324,7 +324,89 @@ func validateSVGAttrValue(val string) error {
 }
 
 func isValidWebPHeader(data []byte) bool {
-	return len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP"))
+	if len(data) < 12 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
+		return false
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || format != "webp" {
+		return false
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return false
+	}
+	return true
+}
+
+// validateDocumentMagicBytes verifies file content signatures match the allowlisted extension.
+func validateDocumentMagicBytes(ext string, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("media: empty file upload")
+	}
+	switch ext {
+	case ".svg":
+		return ValidateSVG(data)
+	case ".pdf":
+		head := data
+		if len(head) > 16 {
+			head = head[:16]
+		}
+		head = bytes.TrimPrefix(head, []byte("\xEF\xBB\xBF"))
+		head = bytes.TrimLeft(head, " \t\r\n")
+		if !bytes.HasPrefix(head, []byte("%PDF-")) {
+			return fmt.Errorf("media: invalid PDF signature")
+		}
+	case ".zip", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp":
+		if len(data) < 4 ||
+			!(bytes.Equal(data[:4], []byte("PK\x03\x04")) ||
+				bytes.Equal(data[:4], []byte("PK\x05\x06")) ||
+				bytes.Equal(data[:4], []byte("PK\x07\x08"))) {
+			return fmt.Errorf("media: invalid ZIP/OOXML signature for %s", ext)
+		}
+	case ".doc", ".xls", ".ppt":
+		ole2 := []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
+		if len(data) < len(ole2) || !bytes.Equal(data[:len(ole2)], ole2) {
+			return fmt.Errorf("media: invalid OLE2 signature for %s", ext)
+		}
+	case ".rtf":
+		head := bytes.TrimLeft(data, " \t\r\n")
+		if !bytes.HasPrefix(head, []byte(`{\rtf`)) {
+			return fmt.Errorf("media: invalid RTF signature")
+		}
+	case ".mp3":
+		isID3 := len(data) >= 3 && bytes.Equal(data[:3], []byte("ID3"))
+		isMPEG := len(data) >= 2 && data[0] == 0xFF && (data[1]&0xE0) == 0xE0
+		if !isID3 && !isMPEG {
+			return fmt.Errorf("media: invalid MP3 signature")
+		}
+	case ".wav":
+		if len(data) < 12 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WAVE")) {
+			return fmt.Errorf("media: invalid WAV signature")
+		}
+	case ".mp4":
+		if len(data) < 8 || !bytes.Equal(data[4:8], []byte("ftyp")) {
+			return fmt.Errorf("media: invalid MP4 signature")
+		}
+	case ".webm":
+		ebml := []byte{0x1A, 0x45, 0xDF, 0xA3}
+		if len(data) < len(ebml) || !bytes.Equal(data[:len(ebml)], ebml) {
+			return fmt.Errorf("media: invalid WebM signature")
+		}
+	case ".txt", ".csv":
+		if bytes.IndexByte(data, 0) >= 0 {
+			return fmt.Errorf("media: NUL byte not allowed in %s upload", ext)
+		}
+		head := data
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		lowHead := strings.ToLower(strings.TrimLeft(string(bytes.TrimPrefix(head, []byte("\xEF\xBB\xBF"))), " \t\r\n"))
+		for _, prefix := range []string{"<!doctype", "<html", "<script", "<svg"} {
+			if strings.HasPrefix(lowHead, prefix) {
+				return fmt.Errorf("media: markup content not allowed in %s upload", ext)
+			}
+		}
+	}
+	return nil
 }
 
 // MediaItem represents an uploaded media asset (responsive WebP image or document/file).
@@ -392,10 +474,8 @@ func PrepareFileBatch(slug, alt, origFilename, _ string, data []byte) (*MediaIte
 		return nil, nil, fmt.Errorf("media: unsupported file type %q", filepath.Ext(origFilename))
 	}
 	ext := strings.ToLower(filepath.Ext(origFilename))
-	if ext == ".svg" {
-		if err := ValidateSVG(data); err != nil {
-			return nil, nil, err
-		}
+	if err := validateDocumentMagicBytes(ext, data); err != nil {
+		return nil, nil, err
 	}
 	baseName := strings.TrimSuffix(filepath.Base(origFilename), filepath.Ext(origFilename))
 	cleanSlug := Slugify(slug)
@@ -464,10 +544,8 @@ func PrepareReplaceFileBatch(existing MediaItem, origFilename string, data []byt
 		return nil, nil, fmt.Errorf("media: unsupported file type %q", filepath.Ext(origFilename))
 	}
 	newExt := strings.ToLower(filepath.Ext(strings.TrimSpace(origFilename)))
-	if newExt == ".svg" {
-		if err := ValidateSVG(data); err != nil {
-			return nil, nil, err
-		}
+	if err := validateDocumentMagicBytes(newExt, data); err != nil {
+		return nil, nil, err
 	}
 
 	targetFilename := strings.TrimSpace(existing.Filename)

@@ -629,9 +629,13 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		return mcpJSONResult(media.PaginateMedia(items, q, kind, nil, page, limit))
 
 	case "get_draft_diff":
-		diff, err := s.store.CompareBranches(ctx, s.liveBranch, s.draftBranch)
+		diff, err := s.filteredCMSDiffFiles(ctx)
 		if err != nil {
 			return mcpTextResult("compare branches failed: "+err.Error(), true)
+		}
+		diff, err = s.filterDiffForRequest(ctx, r, diff)
+		if err != nil {
+			return mcpTextResult("filter draft diff failed: "+err.Error(), true)
 		}
 		return mcpJSONResult(diff)
 

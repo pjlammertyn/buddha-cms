@@ -23,6 +23,21 @@ func makeTestPNG(w, h int) []byte {
 	return buf.Bytes()
 }
 
+func makeTestWebP(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x % 255), G: uint8(y % 255), B: 120, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := encodeWebP(&buf, img); err != nil {
+		t.Fatalf("encodeWebP(%dx%d): %v", w, h, err)
+	}
+	return buf.Bytes()
+}
+
 func TestProcessImageNoUpscaleAndWebP(t *testing.T) {
 	raw := makeTestPNG(1000, 600)
 	res, err := ProcessImage(raw, "Dr. Jan Peeters", "Portrait")
@@ -60,9 +75,9 @@ func TestProcessImageSmallOriginal(t *testing.T) {
 func TestPrepareMediaBatch(t *testing.T) {
 	hashBytes := []byte("dummy-image-bytes-for-sha")
 	variants := []VariantFile{
-		{Width: 400, Content: []byte("RIFFxxxxWEBPfake400")},
-		{Width: 800, Content: []byte("RIFFxxxxWEBPfake800")},
-		{Width: 1200, Content: []byte("RIFFxxxxWEBPfake1200")},
+		{Width: 400, Content: makeTestWebP(t, 400, 200)},
+		{Width: 800, Content: makeTestWebP(t, 800, 400)},
+		{Width: 1200, Content: makeTestWebP(t, 1200, 600)},
 	}
 
 	item, files, err := PrepareMediaBatch("Dr. Sophie Claes", "Portret Dr. Sophie", hashBytes, variants)
@@ -168,8 +183,8 @@ func TestPrepareReplaceMediaBatchAndFileBatch(t *testing.T) {
 		CreatedAt:   "2026-01-01T00:00:00Z",
 	}
 	variants := []VariantFile{
-		{Width: 64, Content: []byte("RIFFxxxxWEBPnew64")},
-		{Width: 200, Content: []byte("RIFFxxxxWEBPnew200")},
+		{Width: 64, Content: makeTestWebP(t, 64, 64)},
+		{Width: 200, Content: makeTestWebP(t, 200, 120)},
 	}
 	updatedImg, imgFiles, err := PrepareReplaceMediaBatch(existingImg, variants)
 	if err != nil {
@@ -225,6 +240,48 @@ func TestPrepareReplaceMediaBatchAndFileBatch(t *testing.T) {
 	}
 	if _, _, err := PrepareReplaceFileBatch(existingSVG, "bad.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)); err == nil {
 		t.Fatal("expected unsafe SVG overwrite to be rejected")
+	}
+}
+
+func TestPrepareFileBatchMagicBytesAndWebPDecode(t *testing.T) {
+	// Fake RIFF/WEBP header must fail real image.DecodeConfig check.
+	if _, _, err := PrepareMediaBatch("spoof", "Spoof", []byte("seed"), []VariantFile{
+		{Width: 400, Content: []byte("RIFFxxxxWEBPfake400")},
+	}); err == nil {
+		t.Fatal("expected spoofed WebP header to be rejected")
+	}
+
+	// Spoofed magic bytes must be rejected across document types.
+	badFiles := []struct {
+		name string
+		data []byte
+	}{
+		{"doc.pdf", []byte("<html><script>alert(1)</script></html>")},
+		{"sheet.xlsx", []byte("<html>not a zip</html>")},
+		{"doc.docx", []byte("not-a-zip-archive")},
+		{"note.txt", []byte("<!DOCTYPE html><html><body>x</body></html>")},
+		{"table.csv", []byte("<script>alert(1)</script>")},
+	}
+	for _, tc := range badFiles {
+		if _, _, err := PrepareFileBatch("f", "F", tc.name, "application/octet-stream", tc.data); err == nil {
+			t.Errorf("expected spoofed %s upload to be rejected", tc.name)
+		}
+	}
+
+	// Valid magic-byte payloads must be accepted.
+	goodFiles := []struct {
+		name string
+		data []byte
+	}{
+		{"doc.pdf", []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")},
+		{"doc.docx", []byte("PK\x03\x04\x14\x00\x00\x00\x00\x00")},
+		{"note.txt", []byte("Plain hospital info text.")},
+		{"table.csv", []byte("col1,col2\nval1,val2\n")},
+	}
+	for _, tc := range goodFiles {
+		if _, _, err := PrepareFileBatch("f", "F", tc.name, "application/octet-stream", tc.data); err != nil {
+			t.Errorf("expected valid %s upload to succeed, got %v", tc.name, err)
+		}
 	}
 }
 

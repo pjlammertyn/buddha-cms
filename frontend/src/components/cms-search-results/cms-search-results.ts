@@ -13,6 +13,24 @@ import {
   searchSearchedSignal,
 } from '../../stores/search-store';
 
+/** Allow only root-relative (non-protocol-relative) paths or http(s) URLs. */
+export function sanitizeResultUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '#';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch {
+    // Reject malformed or dangerous schemes (javascript:, data:, vbscript:, etc.)
+  }
+  return '#';
+}
+
 /** Renders Pagefind search result cards and delegates paging to `<cms-pagination>`. */
 @customElement('cms-search-results')
 export class CmsSearchResults extends SignalWatcher(LitElement) {
@@ -94,7 +112,7 @@ export class CmsSearchResults extends SignalWatcher(LitElement) {
 
   private renderCard(item: PagefindResultData) {
     const title = item.meta?.title ? String(item.meta.title) : item.url;
-    const url = item.url;
+    const url = sanitizeResultUrl(item.url);
     const rawExcerpt = item.excerpt || '';
 
     let badgeHtml = '';
@@ -135,7 +153,8 @@ export class CmsSearchResults extends SignalWatcher(LitElement) {
     }
 
     let cardStr = this.resultTemplateHtml;
-    cardStr = cardStr.replace(/\$\{url\}/g, encodeURI(url));
+    const safeHref = encodeURI(url).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    cardStr = cardStr.replace(/\$\{url\}/g, safeHref);
     cardStr = cardStr.replace(/\$\{title\}/g, DOMPurify.sanitize(title));
     cardStr = cardStr.replace(/\$\{excerpt\}/g, DOMPurify.sanitize(rawExcerpt));
     cardStr = cardStr.replace(/\$\{badge\}/g, badgeHtml);

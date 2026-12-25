@@ -259,7 +259,7 @@ func (s *S3Storage) StoreVariants(ctx context.Context, folderSlug string, varian
 		if err != nil {
 			return "", err
 		}
-		if err := s.putObject(ctx, client, rawURL, "image/webp", v.Content); err != nil {
+		if err := s.putObject(ctx, client, rawURL, "image/webp", "", v.Content); err != nil {
 			return "", fmt.Errorf("s3 upload %s: %w", key, err)
 		}
 	}
@@ -285,7 +285,7 @@ func (s *S3Storage) StoreFile(ctx context.Context, folderSlug, filename, content
 	if err != nil {
 		return "", err
 	}
-	if err := s.putObject(ctx, client, rawURL, contentType, data); err != nil {
+	if err := s.putObject(ctx, client, rawURL, contentType, "attachment", data); err != nil {
 		return "", fmt.Errorf("s3 upload %s: %w", key, err)
 	}
 	if s.PublicBaseURL != "" {
@@ -322,13 +322,16 @@ func (s *S3Storage) DeleteMedia(ctx context.Context, folderSlug string, filename
 	return nil
 }
 
-func (s *S3Storage) putObject(ctx context.Context, client *http.Client, rawURL, contentType string, payload []byte) error {
+func (s *S3Storage) putObject(ctx context.Context, client *http.Client, rawURL, contentType, contentDisposition string, payload []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawURL, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.ContentLength = int64(len(payload))
 	req.Header.Set("Content-Type", contentType)
+	if contentDisposition != "" {
+		req.Header.Set("Content-Disposition", contentDisposition)
+	}
 	req.Header.Set("Cache-Control", "public, max-age=31536000, immutable")
 
 	signAWSV4(req, payload, s.AccessKey, s.SecretKey, s.Region, "s3", time.Now().UTC())

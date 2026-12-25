@@ -54,7 +54,7 @@ func extractPDFWithPoppler(filePath string, timeout time.Duration) (string, erro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "-q", "-enc", "UTF-8", filePath, "-")
+	cmd := exec.CommandContext(ctx, bin, "-q", "-enc", "UTF-8", "--", filePath, "-")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -128,16 +128,30 @@ func ExtractDocumentBytes(ext string, data []byte) (string, error) {
 	}
 }
 
+const maxCSVRows = 50000
+
 func extractCSV(data []byte) string {
 	r := csv.NewReader(bytes.NewReader(data))
 	r.FieldsPerRecord = -1
 	r.LazyQuotes = true
-	records, err := r.ReadAll()
-	if err != nil {
-		return normalizeExtractedText(string(data))
-	}
 	var sb strings.Builder
-	for _, row := range records {
+	rows := 0
+	for rows < maxCSVRows && int64(sb.Len()) < maxDocUncompressedBytes {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if rows == 0 {
+				limited := data
+				if int64(len(limited)) > maxDocUncompressedBytes {
+					limited = limited[:maxDocUncompressedBytes]
+				}
+				return normalizeExtractedText(string(limited))
+			}
+			break
+		}
+		rows++
 		var cells []string
 		for _, c := range row {
 			c = strings.TrimSpace(c)
@@ -146,7 +160,11 @@ func extractCSV(data []byte) string {
 			}
 		}
 		if len(cells) > 0 {
-			sb.WriteString(strings.Join(cells, " "))
+			line := strings.Join(cells, " ")
+			if int64(sb.Len())+int64(len(line))+1 > maxDocUncompressedBytes {
+				break
+			}
+			sb.WriteString(line)
 			sb.WriteByte('\n')
 		}
 	}

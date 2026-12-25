@@ -219,15 +219,25 @@ func TestCMSCommitsFlushRBAC(t *testing.T) {
 	h := srv.routes()
 
 	noRole := auth.UserSession{Sub: "u1", Email: "u1@example.com", Claims: map[string]any{"roles": []string{}}}
+	reader := auth.UserSession{Sub: "r1", Email: "r1@example.com", Claims: map[string]any{"roles": []string{"cms.reader"}}}
 	admin := auth.UserSession{Sub: "a1", Email: "admin@example.com", Claims: map[string]any{"roles": []string{"cms.admin"}}}
 
-	// Status is readable by any authenticated user
+	// Status is denied for users with no assigned roles
 	req := httptest.NewRequest(http.MethodGet, "/api/admin/commits/status", nil)
 	_ = authn.SetTestSessionCookie(req, noRole)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on commits/status for no-role user, got %d", rec.Code)
+	}
+
+	// Status is readable by an authenticated user with an assigned role
+	req = httptest.NewRequest(http.MethodGet, "/api/admin/commits/status", nil)
+	_ = authn.SetTestSessionCookie(req, reader)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on commits/status for signed-in user, got %d", rec.Code)
+		t.Fatalf("expected 200 on commits/status for assigned-role user, got %d", rec.Code)
 	}
 
 	// Flush is forbidden without section permissions

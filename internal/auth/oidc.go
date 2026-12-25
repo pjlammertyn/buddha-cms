@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -18,13 +20,16 @@ import (
 	"sync"
 	"time"
 
+	"buddha-cms/internal/proxyip"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
 
 const (
-	txCookieName      = "cms_oidc_tx"
-	sessionCookieName = "cms_session"
+	txCookieName          = "cms_oidc_tx"
+	sessionCookieName     = "cms_session"
+	hostTxCookieName      = "__Host-cms_oidc_tx"
+	hostSessionCookieName = "__Host-cms_session"
 
 	cookieTypeSession = "session"
 	cookieTypeOIDCTx  = "oidc_tx"
@@ -34,6 +39,7 @@ const (
 	cookieInfoOIDCTx  = "buddha-cms:cookie:oidc_tx:v1"
 
 	defaultMaxSessions = 10000
+	defaultMaxTxStates = 10000
 )
 
 var defaultAllowedSessionClaims = map[string]bool{
@@ -63,6 +69,7 @@ type OIDCConfig struct {
 	MCPScopes        string
 	AllowedClaims    []string
 	SessionSecret    string
+	TrustedProxies   []*net.IPNet
 	HTTPClient       *http.Client
 }
 
@@ -114,18 +121,22 @@ func sanitizeReturnTo(raw string) string {
 // Authenticator handles OIDC Discovery, PKCE Authorization Code Flow, ID/access token verification
 // via coreos/go-oidc/v3, and revocable server-side sessions backed by compact HMAC-signed cookies.
 type Authenticator struct {
-	cfg         OIDCConfig
-	enabled     bool
-	sessionKey  []byte
-	txKey       []byte
-	client      *http.Client
-	mu          sync.Mutex
-	provider    *oidc.Provider
-	verifier    *oidc.IDTokenVerifier
-	mcpVerifier *oidc.IDTokenVerifier
-	sessMu      sync.RWMutex
-	sessions    map[string]UserSession
-	maxSessions int
+	cfg            OIDCConfig
+	enabled        bool
+	sessionKey     []byte
+	txKey          []byte
+	trustedProxies []*net.IPNet
+	client         *http.Client
+	mu             sync.Mutex
+	provider       *oidc.Provider
+	verifier       *oidc.IDTokenVerifier
+	mcpVerifier    *oidc.IDTokenVerifier
+	sessMu         sync.RWMutex
+	sessions       map[string]UserSession
+	maxSessions    int
+	usedTxMu       sync.Mutex
+	usedTxStates   map[string]int64
+	maxTxStates    int
 }
 
 // NewAuthenticator creates an OIDC Authenticator.
@@ -157,15 +168,23 @@ func NewAuthenticator(cfg OIDCConfig) (*Authenticator, error) {
 		return nil, fmt.Errorf("auth: derive tx key: %w", err)
 	}
 
+	trusted := cfg.TrustedProxies
+	if trusted == nil {
+		trusted = proxyip.DefaultTrustedProxies()
+	}
+
 	enabled := strings.TrimSpace(cfg.Issuer) != "" && strings.TrimSpace(cfg.ClientID) != ""
 	return &Authenticator{
-		cfg:         cfg,
-		enabled:     enabled,
-		sessionKey:  sessionKey,
-		txKey:       txKey,
-		client:      cfg.HTTPClient,
-		sessions:    make(map[string]UserSession),
-		maxSessions: defaultMaxSessions,
+		cfg:            cfg,
+		enabled:        enabled,
+		sessionKey:     sessionKey,
+		txKey:          txKey,
+		trustedProxies: trusted,
+		client:         cfg.HTTPClient,
+		sessions:       make(map[string]UserSession),
+		maxSessions:    defaultMaxSessions,
+		usedTxStates:   make(map[string]int64),
+		maxTxStates:    defaultMaxTxStates,
 	}, nil
 }
 
@@ -708,8 +727,77 @@ func (a *Authenticator) RequireMCPAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// HasSessionCookie reports whether r carries a CMS session cookie (either __Host- or plain).
+func HasSessionCookie(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if _, err := r.Cookie(hostSessionCookieName); err == nil {
+		return true
+	}
+	if _, err := r.Cookie(sessionCookieName); err == nil {
+		return true
+	}
+	return false
+}
+
+func (a *Authenticator) sessionCookieNameForRequest(r *http.Request) string {
+	if a.isSecureRequest(r) {
+		return hostSessionCookieName
+	}
+	return sessionCookieName
+}
+
+func (a *Authenticator) txCookieNameForRequest(r *http.Request) string {
+	if a.isSecureRequest(r) {
+		return hostTxCookieName
+	}
+	return txCookieName
+}
+
+func (a *Authenticator) claimTxState(state string, expiresAt int64) bool {
+	if state == "" {
+		return false
+	}
+	now := time.Now().Unix()
+	sum := sha256.Sum256([]byte(state))
+	key := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	maxCap := a.maxTxStates
+	if maxCap <= 0 {
+		maxCap = defaultMaxTxStates
+	}
+	a.usedTxMu.Lock()
+	defer a.usedTxMu.Unlock()
+	if a.usedTxStates == nil {
+		a.usedTxStates = make(map[string]int64)
+	}
+	if exp, exists := a.usedTxStates[key]; exists && exp > now {
+		return false
+	}
+	if len(a.usedTxStates) >= maxCap {
+		for k, exp := range a.usedTxStates {
+			if exp <= now {
+				delete(a.usedTxStates, k)
+			}
+		}
+		if len(a.usedTxStates) >= maxCap {
+			return false
+		}
+	}
+	if expiresAt <= now {
+		expiresAt = now + 600
+	}
+	a.usedTxStates[key] = expiresAt
+	return true
+}
+
 func (a *Authenticator) isSecureRequest(r *http.Request) bool {
-	if r != nil && (r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
+	var trusted []*net.IPNet
+	if a != nil {
+		trusted = a.trustedProxies
+	}
+	if proxyip.IsHTTPS(r, trusted) {
 		return true
 	}
 	if a == nil {
@@ -729,18 +817,21 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	provider, _, err := a.initProvider(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		log.Printf("auth: OIDC login provider init failed: %v", err)
+		http.Error(w, "authentication provider unavailable", http.StatusBadGateway)
 		return
 	}
 
 	state, err := randomBase64URL(24)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("auth: OIDC state generation failed: %v", err)
+		http.Error(w, "internal authentication error", http.StatusInternalServerError)
 		return
 	}
 	nonce, err := randomBase64URL(24)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("auth: OIDC nonce generation failed: %v", err)
+		http.Error(w, "internal authentication error", http.StatusInternalServerError)
 		return
 	}
 	verifier := oauth2.GenerateVerifier()
@@ -753,12 +844,13 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:    time.Now().Add(10 * time.Minute).Unix(),
 	})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("auth: OIDC transaction signing failed: %v", err)
+		http.Error(w, "internal authentication error", http.StatusInternalServerError)
 		return
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     txCookieName,
+		Name:     a.txCookieNameForRequest(r),
 		Value:    txToken,
 		Path:     "/",
 		HttpOnly: true,
@@ -785,11 +877,15 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secureCookie := a.isSecureRequest(r)
+	activeTxName := a.txCookieNameForRequest(r)
 	clearTxCookie := func() {
-		http.SetCookie(w, &http.Cookie{Name: txCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secureCookie, MaxAge: -1})
+		http.SetCookie(w, &http.Cookie{Name: activeTxName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secureCookie, MaxAge: -1})
+		if activeTxName != txCookieName {
+			http.SetCookie(w, &http.Cookie{Name: txCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secureCookie, MaxAge: -1})
+		}
 	}
 
-	cookie, err := r.Cookie(txCookieName)
+	cookie, err := r.Cookie(activeTxName)
 	if err != nil {
 		http.Error(w, "missing OIDC transaction cookie", http.StatusBadRequest)
 		return
@@ -805,6 +901,11 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "OIDC state mismatch", http.StatusBadRequest)
 		return
 	}
+	if !a.claimTxState(tx.State, tx.ExpiresAt) {
+		clearTxCookie()
+		http.Error(w, "OIDC transaction already used", http.StatusBadRequest)
+		return
+	}
 
 	code := r.URL.Query().Get("code")
 	if code == "" {
@@ -815,7 +916,8 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	provider, _, err := a.initProvider(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		log.Printf("auth: OIDC callback provider init failed: %v", err)
+		http.Error(w, "authentication provider unavailable", http.StatusBadGateway)
 		return
 	}
 
@@ -824,7 +926,8 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	oauthToken, err := oauthCfg.Exchange(oidcCtx, code, oauth2.VerifierOption(tx.CodeVerifier))
 	if err != nil {
 		clearTxCookie()
-		http.Error(w, "token exchange failed: "+err.Error(), http.StatusBadGateway)
+		log.Printf("auth: OIDC token exchange failed: %v", err)
+		http.Error(w, "token exchange failed", http.StatusBadGateway)
 		return
 	}
 
@@ -838,20 +941,22 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	sess, err := a.VerifyIDToken(r.Context(), rawIDToken, tx.Nonce)
 	if err != nil {
 		clearTxCookie()
-		http.Error(w, "ID token verification failed: "+err.Error(), http.StatusUnauthorized)
+		log.Printf("auth: OIDC ID token verification failed: %v", err)
+		http.Error(w, "ID token verification failed", http.StatusUnauthorized)
 		return
 	}
 
 	sessToken, err := a.createSession(*sess)
 	if err != nil {
 		clearTxCookie()
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("auth: OIDC session creation failed: %v", err)
+		http.Error(w, "internal authentication error", http.StatusInternalServerError)
 		return
 	}
 
 	clearTxCookie()
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     a.sessionCookieNameForRequest(r),
 		Value:    sessToken,
 		Path:     "/",
 		HttpOnly: true,
@@ -866,11 +971,25 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 // HandleLogout revokes the server-side session and clears the CMS session cookie.
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	setNoStoreHeaders(w)
-	if cookie, err := r.Cookie(sessionCookieName); err == nil {
-		var env signedSessionCookie
-		if verifyWithKey(a.sessionKey, cookie.Value, &env) == nil && env.Typ == cookieTypeSession && env.SID != "" {
-			a.RevokeSession(env.SID)
+	secureCookie := a.isSecureRequest(r)
+	for _, name := range []string{hostSessionCookieName, sessionCookieName} {
+		if cookie, err := r.Cookie(name); err == nil {
+			var env signedSessionCookie
+			if verifyWithKey(a.sessionKey, cookie.Value, &env) == nil && env.Typ == cookieTypeSession && env.SID != "" {
+				a.RevokeSession(env.SID)
+			}
 		}
+	}
+	if secureCookie {
+		http.SetCookie(w, &http.Cookie{
+			Name:     hostSessionCookieName,
+			Value:    "",
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			Secure:   true,
+			MaxAge:   -1,
+		})
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -878,7 +997,7 @@ func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   a.isSecureRequest(r),
+		Secure:   secureCookie,
 		MaxAge:   -1,
 	})
 	http.Redirect(w, r, "/", http.StatusFound)
@@ -927,7 +1046,7 @@ func (a *Authenticator) CurrentMCPSession(r *http.Request) (*UserSession, bool) 
 		return sess, true
 	}
 
-	cookie, err := r.Cookie(sessionCookieName)
+	cookie, err := r.Cookie(a.sessionCookieNameForRequest(r))
 	if err != nil {
 		return nil, false
 	}
@@ -954,7 +1073,7 @@ func (a *Authenticator) CurrentSession(r *http.Request) (*UserSession, bool) {
 		return nil, false
 	}
 
-	cookie, err := r.Cookie(sessionCookieName)
+	cookie, err := r.Cookie(a.sessionCookieNameForRequest(r))
 	if err != nil {
 		return nil, false
 	}
@@ -1006,6 +1125,8 @@ func (a *Authenticator) RequireAuth(isAPI bool, next http.HandlerFunc) http.Hand
 }
 
 // SetTestSessionCookie is a helper for tests to register a server-side session and attach its compact cookie.
+// For state-changing methods without Origin or Sec-Fetch-Site headers, it sets Sec-Fetch-Site: same-origin
+// to match normal browser behavior (CSRF tests should construct cookies directly).
 func (a *Authenticator) SetTestSessionCookie(req *http.Request, sess UserSession) error {
 	if sess.ExpiresAt == 0 {
 		sess.ExpiresAt = time.Now().Add(time.Hour).Unix()
@@ -1014,6 +1135,12 @@ func (a *Authenticator) SetTestSessionCookie(req *http.Request, sess UserSession
 	if err != nil {
 		return err
 	}
-	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	req.AddCookie(&http.Cookie{Name: a.sessionCookieNameForRequest(req), Value: tok})
+	switch req.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		if strings.TrimSpace(req.Header.Get("Sec-Fetch-Site")) == "" && strings.TrimSpace(req.Header.Get("Origin")) == "" {
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+	}
 	return nil
 }

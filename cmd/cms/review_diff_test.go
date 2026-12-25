@@ -257,3 +257,30 @@ func TestReviewRevertInvalidatesMediaCache(t *testing.T) {
 		t.Fatalf("expected 1 media item (old-img) after revert, got %+v", listResp.Items)
 	}
 }
+
+func TestReviewRevertValidatesWidgetTypeScript(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	badWidget := []byte("export const leak = import.meta.env;\n")
+	cleanWidget := []byte("export class BadWidget {}\n")
+	if err := srv.store.SaveFile(ctx, "live", "site/widgets/bad/bad.ts", badWidget, "seed live bad widget"); err != nil {
+		t.Fatalf("save live widget: %v", err)
+	}
+	if err := srv.store.SaveFile(ctx, "draft", "site/widgets/bad/bad.ts", cleanWidget, "seed draft clean widget"); err != nil {
+		t.Fatalf("save draft widget: %v", err)
+	}
+
+	h := srv.routes()
+	req := httptest.NewRequest(http.MethodPost, "/api/review/revert", strings.NewReader(`{"paths":["site/widgets/bad/bad.ts"]}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when reverting to unsafe Live widget TS, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	draftFC, err := srv.store.GetFile(ctx, "draft", "site/widgets/bad/bad.ts")
+	if err != nil || string(draftFC.Content) != string(cleanWidget) {
+		t.Fatalf("expected Draft widget untouched after rejected revert, got err=%v content=%q", err, string(draftFC.Content))
+	}
+}

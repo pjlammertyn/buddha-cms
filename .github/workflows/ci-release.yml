@@ -74,6 +74,36 @@ jobs:
           include-hidden-files: true
           retention-days: 1
 
+  security:
+    name: Security Scans (govulncheck, gosec, npm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Run gosec
+        run: go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet -severity medium -confidence medium -exclude-generated ./...
+
+      - name: Audit frontend production dependencies
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Audit e2e production dependencies
+        working-directory: e2e
+        run: npm audit --omit=dev --audit-level=high
+
   e2e:
     name: Playwright E2E (Chromium)
     needs: [test]
@@ -127,7 +157,7 @@ jobs:
 
   containers:
     name: Build & Push ghcr.io (${{ matrix.service }})
-    needs: [test, e2e]
+    needs: [test, security, e2e]
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_containers == true)
     runs-on: ubuntu-latest
     permissions:

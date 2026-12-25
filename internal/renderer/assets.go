@@ -144,11 +144,9 @@ func (m *AssetManifest) ModulePreloads(fallbacks []string, keysOrNames ...string
 	return urls
 }
 
-// ImportMapTag returns an inline <script type="importmap">...</script> element scoped to JS
-// modules reachable from roots (via static imports and dynamicImports). Returns "" when no
-// import map is loaded. Returning template.HTML avoids Go html/template escaping quotes inside
-// <script type="importmap">, while encoding/json escapes <, >, and & safely.
-func (m *AssetManifest) ImportMapTag(roots ...string) template.HTML {
+// ImportMapTagWithNonce returns an inline <script type="importmap"> element scoped to JS
+// modules reachable from roots, optionally carrying a CSP nonce attribute.
+func (m *AssetManifest) ImportMapTagWithNonce(nonce string, roots ...string) template.HTML {
 	if m == nil || len(m.importMap) == 0 {
 		return ""
 	}
@@ -194,7 +192,19 @@ func (m *AssetManifest) ImportMapTag(roots ...string) template.HTML {
 	if err != nil {
 		return ""
 	}
-	return template.HTML(`<script type="importmap">` + string(raw) + `</script>`)
+	nonceAttr := ""
+	if n := strings.TrimSpace(nonce); n != "" {
+		nonceAttr = ` nonce="` + template.HTMLEscapeString(n) + `"`
+	}
+	return template.HTML(`<script type="importmap"` + nonceAttr + `>` + string(raw) + `</script>`)
+}
+
+// ImportMapTag returns an inline <script type="importmap">...</script> element scoped to JS
+// modules reachable from roots (via static imports and dynamicImports). Returns "" when no
+// import map is loaded. Returning template.HTML avoids Go html/template escaping quotes inside
+// <script type="importmap">, while encoding/json escapes <, >, and & safely.
+func (m *AssetManifest) ImportMapTag(roots ...string) template.HTML {
+	return m.ImportMapTagWithNonce("", roots...)
 }
 
 // SetAssetManifest loads Vite's .vite/manifest.json from frontendDistDir if present.

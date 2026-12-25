@@ -86,6 +86,41 @@ func TestS3StorageStoreVariants(t *testing.T) {
 	}
 }
 
+func TestS3StorageContentDispositionAttachmentOnlyForFiles(t *testing.T) {
+	gotDisposition := make(map[string]string)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotDisposition[r.URL.Path] = r.Header.Get("Content-Disposition")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	st, err := NewStorage(StorageConfig{
+		Mode:          "s3",
+		S3Bucket:      "my-bucket",
+		S3Region:      "eu-west-1",
+		S3Endpoint:    srv.URL,
+		S3AccessKey:   "AKIAIOSFODNN7EXAMPLE",
+		S3SecretKey:   "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+		S3Prefix:      "media_lib",
+		PublicBaseURL: "https://cdn.example.com",
+	})
+	if err != nil {
+		t.Fatalf("NewStorage s3 failed: %v", err)
+	}
+	if _, err := st.StoreFile(context.Background(), "guide-abcd1234", "guide.pdf", "application/pdf", []byte("%PDF-1.4")); err != nil {
+		t.Fatalf("StoreFile failed: %v", err)
+	}
+	if _, err := st.StoreVariants(context.Background(), "img-12345678", []VariantFile{{Width: 400, Content: []byte("webp")}}); err != nil {
+		t.Fatalf("StoreVariants failed: %v", err)
+	}
+	if got := gotDisposition["/my-bucket/media_lib/guide-abcd1234/guide.pdf"]; got != "attachment" {
+		t.Fatalf("expected Content-Disposition: attachment for StoreFile, got %q", got)
+	}
+	if got := gotDisposition["/my-bucket/media_lib/img-12345678/400w.webp"]; got != "" {
+		t.Fatalf("expected empty Content-Disposition for StoreVariants, got %q", got)
+	}
+}
+
 func TestPaginateMedia(t *testing.T) {
 	items := []MediaItem{
 		{Base: "/static/uploads/a-1", Kind: "image", Widths: []int{400}, Slug: "cardiology", Alt: "Heart", CreatedAt: "2026-11-25T10:00:00Z"},

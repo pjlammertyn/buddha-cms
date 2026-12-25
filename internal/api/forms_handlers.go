@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"buddha-cms/internal/forms"
+	"buddha-cms/internal/proxyip"
 	altcha "github.com/altcha-org/altcha-lib-go"
 	"golang.org/x/time/rate"
 )
@@ -32,15 +33,7 @@ type FormSubmissionRequest struct {
 // ParseAllowedIPs parses a comma-separated list of allowed IP addresses or CIDRs.
 // Fail-closed: returns nil when raw is empty or yields zero valid IP/CIDR entries.
 func ParseAllowedIPs(raw string) []*net.IPNet {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil
-	}
-	parsed := parseTrustedCIDRs(strings.Split(trimmed, ","))
-	if len(parsed) == 0 {
-		return nil
-	}
-	return parsed
+	return proxyip.ParseAllowedIPs(raw)
 }
 
 // FormRegistry loads form definitions from disk (with lightweight mtime reload)

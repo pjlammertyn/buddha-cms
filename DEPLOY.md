@@ -49,6 +49,14 @@ ghcr.io/pjlammertyn/buddha-cms/demo:latest
 > # or with Podman:
 > podman inspect --format '{{.RepoDigests}}' ghcr.io/pjlammertyn/buddha-cms/cms:latest
 > ```
+>
+> Verify the keyless Cosign signature on the pinned digest before deploying:
+> ```sh
+> cosign verify \
+>   --certificate-identity-regexp='^https://github\.com/pjlammertyn/buddha-cms/\.github/workflows/ci-release\.yml@.*$' \
+>   --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+>   ghcr.io/pjlammertyn/buddha-cms/cms@sha256:<digest>
+> ```
 
 ---
 

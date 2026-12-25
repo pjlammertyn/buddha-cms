@@ -312,6 +312,9 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 			res = withOverlay.Bytes()
 		}
 	}
+	if pageName != "admin.html" {
+		res = InjectStrictScriptCSPMeta(res)
+	}
 	return res, nil
 }
 

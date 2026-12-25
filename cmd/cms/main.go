@@ -7,14 +7,18 @@ import (
 	"buddha-cms/internal/forms"
 	"buddha-cms/internal/gitstore"
 	"buddha-cms/internal/media"
+	"buddha-cms/internal/proxyip"
 	"buddha-cms/internal/renderer"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path"
@@ -48,6 +52,7 @@ type cmsServer struct {
 	aiBotEnabled        bool
 	clientRouterEnabled bool
 	draftPreviewPublic  bool
+	trustedProxies      []*net.IPNet
 	widgetBuildDisabled bool
 	widgetBuilderURL    string
 	widgetBuilderToken  string
@@ -471,6 +476,51 @@ func envOrDefault(key, def string) string {
 	return def
 }
 
+type cmsStartupSecurityConfig struct {
+	OIDCEnabled          bool
+	RemoteGitProvider    bool
+	AllowInsecureDevAuth bool
+	OIDCIssuer           string
+	OIDCClientID         string
+	OIDCSessionSecret    string
+	PublicOrigin         string
+	RedirectURL          string
+}
+
+func hasValidHTTPOrigin(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	return (scheme == "http" || scheme == "https") && parsed.Host != "" && parsed.User == nil
+}
+
+// validateCMSStartupSecurity enforces production OIDC startup invariants so a remote
+// Git-backed CMS cannot accidentally start unauthenticated or with weak/ambiguous auth config.
+func validateCMSStartupSecurity(cfg cmsStartupSecurityConfig) error {
+	if !cfg.OIDCEnabled {
+		if cfg.RemoteGitProvider && !cfg.AllowInsecureDevAuth {
+			return errors.New("refusing to start cmd/cms without OIDC when a remote Git provider is configured; enable OIDC_ENABLED=true or set CMS_ALLOW_INSECURE_DEV_AUTH=true only for isolated non-production testing")
+		}
+		return nil
+	}
+	if strings.TrimSpace(cfg.OIDCIssuer) == "" || strings.TrimSpace(cfg.OIDCClientID) == "" {
+		return errors.New("-oidc (or OIDC_ENABLED=true) requires OIDC_ISSUER and OIDC_CLIENT_ID")
+	}
+	if len(strings.TrimSpace(cfg.OIDCSessionSecret)) < 32 {
+		return fmt.Errorf("-oidc (or OIDC_ENABLED=true) requires OIDC_SESSION_SECRET of at least 32 characters (got %d)", len(strings.TrimSpace(cfg.OIDCSessionSecret)))
+	}
+	if !hasValidHTTPOrigin(cfg.PublicOrigin) && !hasValidHTTPOrigin(cfg.RedirectURL) {
+		return errors.New("-oidc (or OIDC_ENABLED=true) requires a valid http(s) SITE_URL or OIDC_REDIRECT_URL so canonical origins never fall back to untrusted Host headers")
+	}
+	return nil
+}
+
 func main() {
 	siteDir := flag.String("site", envOrDefault("SITE_DIR", "./site"), "Path to site directory (content, schemas, templates, styles, components, media_lib)")
 	devMode := flag.Bool("dev", strings.EqualFold(os.Getenv("DEV_RELOAD"), "true"), "Enable live template, Vite manifest, and media manifest reload on change")
@@ -481,6 +531,7 @@ func main() {
 	widgetBuilderURL := flag.String("widget-builder-url", os.Getenv("WIDGET_BUILDER_URL"), "Optional isolated widget-builder sidecar URL (e.g. unix:///run/cms-builder/builder.sock or http://widget-builder:8083); disables local node Vite execution")
 	widgetBuilderToken := flag.String("widget-builder-token", os.Getenv("WIDGET_BUILDER_TOKEN"), "Optional Bearer token sent to WIDGET_BUILDER_URL")
 	oidcEnabled := flag.Bool("oidc", strings.EqualFold(os.Getenv("OIDC_ENABLED"), "true"), "Enable OIDC authentication (e.g. Entra ID) and claim-based RBAC for CMS Admin")
+	allowInsecureDevAuth := flag.Bool("allow-insecure-dev-auth", strings.EqualFold(os.Getenv("CMS_ALLOW_INSECURE_DEV_AUTH"), "true"), "Explicitly allow running cmd/cms without OIDC against a remote Git provider (dev/test only)")
 	draftIndexDB := flag.String("draft-index-db", envOrDefault("DRAFT_INDEX_DB", filepath.Join(os.TempDir(), "buddha-cms-draft-index.db")), "Path to local SQLite WAL+FTS5 Draft metadata/body index (set 'off' to disable)")
 	pagefindAuto := flag.Bool("pagefind-auto", !strings.EqualFold(os.Getenv("PAGEFIND_AUTO_REBUILD"), "false"), "Automatically rebuild dirty Pagefind search scopes on Draft saves/uploads")
 	pagefindOutDir := flag.String("pagefind-out", envOrDefault("PAGEFIND_OUT_DIR", "./dist"), "Output directory containing pagefind/ indexes for Draft")
@@ -661,6 +712,20 @@ func main() {
 	}
 	formsLoadCancel()
 
+	trustedProxies := proxyip.ParseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err := validateCMSStartupSecurity(cmsStartupSecurityConfig{
+		OIDCEnabled:          *oidcEnabled,
+		RemoteGitProvider:    isRemoteGitStore(store),
+		AllowInsecureDevAuth: *allowInsecureDevAuth,
+		OIDCIssuer:           os.Getenv("OIDC_ISSUER"),
+		OIDCClientID:         os.Getenv("OIDC_CLIENT_ID"),
+		OIDCSessionSecret:    os.Getenv("OIDC_SESSION_SECRET"),
+		PublicOrigin:         os.Getenv("SITE_URL"),
+		RedirectURL:          os.Getenv("OIDC_REDIRECT_URL"),
+	}); err != nil {
+		log.Fatalf("init oidc auth: %v", err)
+	}
+
 	var oidcCfg auth.OIDCConfig
 	if *oidcEnabled {
 		allowedClaims := strings.FieldsFunc(os.Getenv("OIDC_ALLOWED_CLAIMS"), func(r rune) bool {
@@ -678,9 +743,7 @@ func main() {
 			MCPScopes:        os.Getenv("OIDC_MCP_SCOPES"),
 			AllowedClaims:    allowedClaims,
 			SessionSecret:    os.Getenv("OIDC_SESSION_SECRET"),
-		}
-		if strings.TrimSpace(oidcCfg.Issuer) == "" || strings.TrimSpace(oidcCfg.ClientID) == "" {
-			log.Fatalf("init oidc auth: -oidc (or OIDC_ENABLED=true) requires OIDC_ISSUER and OIDC_CLIENT_ID")
+			TrustedProxies:   trustedProxies,
 		}
 	}
 	authn, err := auth.NewAuthenticator(oidcCfg)
@@ -738,6 +801,7 @@ func main() {
 		aiBotEnabled:        *aiBotEnabled,
 		clientRouterEnabled: *clientRouterEnabled,
 		draftPreviewPublic:  *draftPreviewPublic,
+		trustedProxies:      trustedProxies,
 		widgetBuildDisabled: !*widgetBuildEnabled,
 		widgetBuilderURL:    strings.TrimSpace(*widgetBuilderURL),
 		widgetBuilderToken:  strings.TrimSpace(*widgetBuilderToken),

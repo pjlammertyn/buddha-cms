@@ -19,12 +19,16 @@ import (
 	"syscall"
 	"time"
 
+	"buddha-cms/internal/api"
+	"buddha-cms/internal/proxyip"
 	"buddha-cms/internal/rag"
+	altcha "github.com/altcha-org/altcha-lib-go"
 )
 
 type chatRequest struct {
 	Question string `json:"question"`
 	Website  string `json:"website"` // Honeypot
+	Altcha   string `json:"altcha,omitempty"`
 }
 
 type chatResponse struct {
@@ -51,70 +55,14 @@ type inflightCall struct {
 
 const defaultMaxRateClients = 10000
 
-var defaultTrustedProxies = parseTrustedCIDRs([]string{
-	"127.0.0.0/8",
-	"::1/128",
-	"10.0.0.0/8",
-	"172.16.0.0/12",
-	"192.168.0.0/16",
-	"fc00::/7",
-})
-
-func parseTrustedCIDRs(cidrs []string) []*net.IPNet {
-	var out []*net.IPNet
-	for _, entry := range cidrs {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if !strings.Contains(entry, "/") {
-			ip := net.ParseIP(entry)
-			if ip == nil {
-				continue
-			}
-			bits := 32
-			if ip.To4() == nil {
-				bits = 128
-			}
-			out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
-			continue
-		}
-		if _, network, err := net.ParseCIDR(entry); err == nil {
-			out = append(out, network)
-		}
-	}
-	return out
-}
+var defaultTrustedProxies = proxyip.DefaultTrustedProxies()
 
 func parseTrustedProxies(raw string) []*net.IPNet {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		out := make([]*net.IPNet, len(defaultTrustedProxies))
-		copy(out, defaultTrustedProxies)
-		return out
-	}
-	if strings.EqualFold(trimmed, "none") {
-		return []*net.IPNet{}
-	}
-	parsed := parseTrustedCIDRs(strings.Split(trimmed, ","))
-	if len(parsed) == 0 {
-		out := make([]*net.IPNet, len(defaultTrustedProxies))
-		copy(out, defaultTrustedProxies)
-		return out
-	}
-	return parsed
+	return proxyip.ParseTrustedProxies(raw)
 }
 
 func isTrustedProxy(ip net.IP, trusted []*net.IPNet) bool {
-	if ip == nil {
-		return false
-	}
-	for _, network := range trusted {
-		if network != nil && network.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return proxyip.IsTrusted(ip, trusted)
 }
 
 type rateLimiter struct {
@@ -204,6 +152,10 @@ type botServer struct {
 	limiter             *rateLimiter
 	trustedProxies      []*net.IPNet
 	trustCFConnectingIP bool
+	altchaRequired      bool
+	altchaHMACSecret    string
+	replayStore         *api.ReplayStore
+	siteURL             string
 	sem                 chan struct{}
 	cacheMu             sync.RWMutex
 	cache               map[string]cacheEntry
@@ -407,6 +359,18 @@ func (b *botServer) allowedPhones() []string {
 	return out
 }
 
+func (b *botServer) allowedURLs() []string {
+	cfg := b.effectiveBotConfig()
+	var out []string
+	if u := strings.TrimSpace(cfg.ContactURL); u != "" {
+		out = append(out, u)
+	}
+	if u := strings.TrimSpace(b.siteURL); u != "" {
+		out = append(out, u)
+	}
+	return out
+}
+
 func isThinkingModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	for _, prefix := range []string{"qwen3", "qwen4", "gemma4", "deepseek-r1", "gpt-oss", "qwq"} {
@@ -515,7 +479,7 @@ func (b *botServer) callLLM(ctx context.Context, systemPrompt, userPrompt string
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&parsed); err != nil {
 		return "", err
 	}
 	if clean := stripThinkBlocks(parsed.Message.Content); clean != "" {
@@ -538,46 +502,7 @@ func clientIPWithTrusted(r *http.Request, trusted []*net.IPNet) string {
 }
 
 func clientIPWithOptions(r *http.Request, trusted []*net.IPNet, trustCF bool) string {
-	remoteHost := strings.TrimSpace(r.RemoteAddr)
-	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
-		remoteHost = strings.TrimSpace(h)
-	}
-	remoteIP := net.ParseIP(remoteHost)
-	if remoteIP == nil || !isTrustedProxy(remoteIP, trusted) {
-		return remoteHost
-	}
-
-	if trustCF {
-		if raw := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); raw != "" {
-			if ip := net.ParseIP(raw); ip != nil {
-				return ip.String()
-			}
-		}
-	}
-	if raw := strings.TrimSpace(r.Header.Get("X-Real-IP")); raw != "" {
-		if ip := net.ParseIP(raw); ip != nil {
-			return ip.String()
-		}
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		var leftmostValid net.IP
-		for i := len(parts) - 1; i >= 0; i-- {
-			candidate := strings.TrimSpace(parts[i])
-			ip := net.ParseIP(candidate)
-			if ip == nil {
-				continue
-			}
-			leftmostValid = ip
-			if !isTrustedProxy(ip, trusted) {
-				return ip.String()
-			}
-		}
-		if leftmostValid != nil {
-			return leftmostValid.String()
-		}
-	}
-	return remoteHost
+	return proxyip.ClientIP(r, trusted, trustCF)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -608,6 +533,21 @@ func (b *botServer) handleChat(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Website) != "" {
 		writeJSON(w, http.StatusOK, chatResponse{OK: true, Mode: "no_match", Answer: b.fallbackNoInfoMessage(), Grounded: false})
 		return
+	}
+	if b.altchaRequired {
+		if b.altchaHMACSecret == "" {
+			writeJSON(w, http.StatusInternalServerError, chatResponse{OK: false, Error: "Captcha is not configured."})
+			return
+		}
+		verified, err := altcha.VerifySolution(req.Altcha, b.altchaHMACSecret, true)
+		if err != nil || !verified {
+			writeJSON(w, http.StatusForbidden, chatResponse{OK: false, Error: "Invalid or expired captcha."})
+			return
+		}
+		if b.replayStore != nil && !b.replayStore.Claim(req.Altcha, api.DefaultChallengeTTL+time.Minute) {
+			writeJSON(w, http.StatusForbidden, chatResponse{OK: false, Error: "Captcha already used."})
+			return
+		}
 	}
 
 	q := strings.TrimSpace(req.Question)
@@ -748,7 +688,7 @@ func (b *botServer) handleChat(w http.ResponseWriter, r *http.Request) {
 				Grounded:   true,
 				Disclaimer: disclaimer,
 			}
-		} else if verified, ok := rag.VerifyAnswerWithPhones(rawAnswer, hits, b.allowedPhones()); ok {
+		} else if verified, ok := rag.VerifyAnswerWithConfig(rawAnswer, hits, b.allowedPhones(), b.allowedURLs()); ok {
 			resp = chatResponse{
 				OK:         true,
 				Mode:       "llm",
@@ -903,6 +843,14 @@ func requestLoggingMiddlewareWithOptions(trusted []*net.IPNet, trustCF bool, nex
 	})
 }
 
+func (b *botServer) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"chunks": b.index.TotalDocs,
+		"hybrid": b.embedClient != nil && b.index.HasEmbeddings(),
+	})
+}
+
 func main() {
 	port := envOr("PORT", "8082")
 	addr := os.Getenv("HOST") + ":" + port
@@ -962,6 +910,10 @@ func main() {
 
 	rawTrustCF := strings.TrimSpace(os.Getenv("TRUST_CF_CONNECTING_IP"))
 	trustCF := strings.EqualFold(rawTrustCF, "true") || rawTrustCF == "1"
+	rawAltchaReq := strings.TrimSpace(os.Getenv("BOT_ALTCHA_REQUIRED"))
+	altchaReq := strings.EqualFold(rawAltchaReq, "true") || rawAltchaReq == "1"
+	altchaSecret := strings.TrimSpace(os.Getenv("ALTCHA_HMAC_SECRET"))
+	allowedOrigin := os.Getenv("CORS_ALLOWED_ORIGIN")
 
 	bot := &botServer{
 		index:               idx,
@@ -977,6 +929,10 @@ func main() {
 		limiter:             newRateLimiter(rateLimit, time.Minute),
 		trustedProxies:      parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
 		trustCFConnectingIP: trustCF,
+		altchaRequired:      altchaReq,
+		altchaHMACSecret:    altchaSecret,
+		replayStore:         api.NewReplayStore(),
+		siteURL:             strings.TrimSpace(os.Getenv("SITE_URL")),
 		sem:                 make(chan struct{}, maxConc),
 		cache:               make(map[string]cacheEntry),
 		cacheTTL:            time.Duration(cacheTTLMin) * time.Minute,
@@ -987,22 +943,12 @@ func main() {
 	go bot.warmupModel()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/chat/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":     "ok",
-			"chunks":     bot.index.TotalDocs,
-			"model":      bot.llmModel,
-			"llmUrl":     bot.llmURL,
-			"hybrid":     bot.embedClient != nil && bot.index.HasEmbeddings(),
-			"embedModel": bot.index.EmbedModel,
-			"embedDims":  bot.index.EmbedDims,
-		})
-	})
+	mux.HandleFunc("GET /api/chat/health", bot.handleHealth)
 	mux.HandleFunc("POST /api/chat", bot.handleChat)
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           requestLoggingMiddlewareWithOptions(bot.trustedProxies, bot.trustCFConnectingIP, securityHeadersMiddleware(mux)),
+		Handler:           requestLoggingMiddlewareWithOptions(bot.trustedProxies, bot.trustCFConnectingIP, securityHeadersMiddleware(api.CORSMiddleware(allowedOrigin, mux))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      time.Duration(timeoutSec+15) * time.Second,

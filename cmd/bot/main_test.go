@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	altcha "github.com/altcha-org/altcha-lib-go"
+
+	"buddha-cms/internal/api"
 	"buddha-cms/internal/content"
 	"buddha-cms/internal/rag"
 )
@@ -503,5 +507,107 @@ func TestBotRequestLoggingMiddlewareLogsRequestsAndErrors(t *testing.T) {
 		if !strings.Contains(logged, want) {
 			t.Fatalf("expected bot log to contain %s, got:\n%s", want, logged)
 		}
+	}
+}
+
+func TestBotHealthTrimmedCORSAndOptionalALTCHA(t *testing.T) {
+	const hmacSecret = "test-bot-altcha-secret-at-least-32-chars"
+	bot := &botServer{
+		index:            &rag.Index{TotalDocs: 7, DocFreq: make(map[string]int)},
+		llmURL:           "http://internal-ollama:11434/v1/chat/completions",
+		llmModel:         "qwen2.5:7b",
+		limiter:          newRateLimiter(5, time.Minute),
+		trustedProxies:   defaultTrustedProxies,
+		altchaRequired:   true,
+		altchaHMACSecret: hmacSecret,
+		replayStore:      api.NewReplayStore(),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/chat/health", bot.handleHealth)
+	mux.HandleFunc("POST /api/chat", bot.handleChat)
+	h := api.CORSMiddleware("https://www.example.com", mux)
+
+	// 1. Health payload exposes only status, chunks, hybrid (no internal LLM URL/model metadata).
+	hReq := httptest.NewRequest(http.MethodGet, "/api/chat/health", nil)
+	hReq.Header.Set("Origin", "https://www.example.com")
+	hRec := httptest.NewRecorder()
+	h.ServeHTTP(hRec, hReq)
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/chat/health, got %d", hRec.Code)
+	}
+	var health map[string]any
+	if err := json.Unmarshal(hRec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	for _, secretKey := range []string{"llmUrl", "model", "embedModel", "embedDims"} {
+		if _, leaked := health[secretKey]; leaked {
+			t.Fatalf("health response must not expose %q, got %v", secretKey, health)
+		}
+	}
+	if health["status"] != "ok" || health["chunks"] != float64(7) {
+		t.Fatalf("unexpected health payload: %v", health)
+	}
+	if got := hRec.Header().Get("Access-Control-Allow-Origin"); got != "https://www.example.com" {
+		t.Fatalf("expected CORS allow-origin for trusted origin, got %q", got)
+	}
+
+	// 2. Untrusted Origin does not receive Access-Control-Allow-Origin.
+	badOriginReq := httptest.NewRequest(http.MethodGet, "/api/chat/health", nil)
+	badOriginReq.Header.Set("Origin", "https://evil.example.net")
+	badOriginRec := httptest.NewRecorder()
+	h.ServeHTTP(badOriginRec, badOriginReq)
+	if got := badOriginRec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected no CORS allow-origin for untrusted origin, got %q", got)
+	}
+
+	// 3. Missing ALTCHA fails closed with 403.
+	missingReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"question":"test vraag"}`))
+	missingReq.Header.Set("Content-Type", "application/json")
+	missingRec := httptest.NewRecorder()
+	h.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for missing ALTCHA, got %d: %s", missingRec.Code, missingRec.Body.String())
+	}
+
+	// 4. Valid solved ALTCHA succeeds once, then replay is rejected with 403.
+	exp := time.Now().Add(5 * time.Minute)
+	ch, err := altcha.CreateChallenge(altcha.ChallengeOptions{
+		HMACKey:   hmacSecret,
+		MaxNumber: 1000,
+		Expires:   &exp,
+	})
+	if err != nil {
+		t.Fatalf("CreateChallenge: %v", err)
+	}
+	sol, err := altcha.SolveChallenge(ch.Challenge, ch.Salt, altcha.Algorithm(ch.Algorithm), int(ch.MaxNumber), 0, nil)
+	if err != nil || sol == nil {
+		t.Fatalf("SolveChallenge: %v", err)
+	}
+	payloadJSON, _ := json.Marshal(altcha.Payload{
+		Algorithm: ch.Algorithm,
+		Challenge: ch.Challenge,
+		Number:    int64(sol.Number),
+		Salt:      ch.Salt,
+		Signature: ch.Signature,
+	})
+	altchaToken := base64.StdEncoding.EncodeToString(payloadJSON)
+	chatBody := fmt.Sprintf(`{"question":"unmatched question","altcha":%q}`, altchaToken)
+
+	okReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(chatBody))
+	okReq.Header.Set("Content-Type", "application/json")
+	okReq.RemoteAddr = "198.51.100.20:1111"
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid ALTCHA, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	replayReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(chatBody))
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayReq.RemoteAddr = "198.51.100.21:2222"
+	replayRec := httptest.NewRecorder()
+	h.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on replayed ALTCHA token, got %d: %s", replayRec.Code, replayRec.Body.String())
 	}
 }

@@ -387,6 +387,28 @@ func (s *cmsServer) handleMediaReferences(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	if s.auth != nil && s.auth.Enabled() && len(usages) > 0 {
+		schemas, err := s.loadDraftSchemas(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		filtered := make([]mediaUsage, 0, len(usages))
+		for _, u := range usages {
+			if u.Kind == "content" {
+				sc := resolveContentSchemaForPath(schemas, u.Path)
+				if sc == nil {
+					continue
+				}
+				allowed, err := s.checkSchemaAccess(r.Context(), r, sc.Name, false)
+				if err != nil || !allowed {
+					continue
+				}
+			}
+			filtered = append(filtered, u)
+		}
+		usages = filtered
+	}
 	if usages == nil {
 		usages = []mediaUsage{}
 	}
