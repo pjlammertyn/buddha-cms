@@ -71,6 +71,10 @@ RUN curl -sSfL https://varlock.dev/install.sh | DO_NOT_TRACK=1 sh -s -- --dir="/
 RUN go install github.com/go-delve/delve/cmd/dlv@latest \
     && go clean -cache -modcache
 
+# Install gosec Go security scanner
+RUN go install github.com/securego/gosec/v2/cmd/gosec@latest \
+    && go clean -cache -modcache
+
 # Disable Git credential helper inside the container
 RUN git config --global credential.helper ""
 

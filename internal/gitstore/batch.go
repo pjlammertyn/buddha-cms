@@ -522,6 +522,7 @@ func (b *BatchingProvider) afterEnqueueLocked(ctx context.Context, branch string
 			snap := b.takeFlushSnapshotLocked(branch, br)
 			b.wg.Add(1)
 			b.mu.Unlock()
+			// #nosec G118 -- intentionally detached background flush with explicit timeout
 			go func() {
 				defer b.wg.Done()
 				flushCtx, cancel := context.WithTimeout(context.Background(), b.cfg.FlushTimeout)

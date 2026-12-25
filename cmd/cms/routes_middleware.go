@@ -424,7 +424,13 @@ func (s *cmsServer) enforceOriginSeparation(next http.Handler) http.Handler {
 					if proxyip.IsHTTPS(r, s.trustedProxiesOrDefault()) {
 						scheme = "https"
 					}
-					http.Redirect(w, r, scheme+"://"+previewHost+r.URL.RequestURI(), http.StatusFound)
+					target := (&url.URL{
+						Scheme:   scheme,
+						Host:     previewHost,
+						Path:     r.URL.Path,
+						RawQuery: r.URL.RawQuery,
+					}).String()
+					http.Redirect(w, r, target, http.StatusFound)
 					return
 				}
 				http.NotFound(w, r)

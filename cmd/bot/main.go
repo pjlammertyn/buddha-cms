@@ -606,6 +606,7 @@ func (b *botServer) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	// Run retrieval + LLM on a detached context so navigating to another page does not
 	// cancel the in-flight Ollama generation; the next page can immediately pick up the result.
+	// #nosec G118 -- intentionally detached goroutine with explicit timeout for singleflight resume
 	go func() {
 		defer func() {
 			b.inflightMu.Lock()

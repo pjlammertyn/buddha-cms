@@ -13,7 +13,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -377,7 +377,7 @@ func slugForURL(rawURL string) string {
 	if clean == "" {
 		clean = "home"
 	}
-	sum := sha1.Sum([]byte(rawURL))
+	sum := sha256.Sum256([]byte(rawURL))
 	return fmt.Sprintf("%s-%s", clean, hex.EncodeToString(sum[:])[:8])
 }
 
@@ -508,6 +508,7 @@ func launchSharedChrome(ctx context.Context, chromeBin string) *sharedChrome {
 		"about:blank",
 	}
 
+	// #nosec G204 -- local CLI audit tool launching operator-selected Chrome binary
 	cmd := exec.Command(chromeBin, args...)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
@@ -591,6 +592,7 @@ func runLighthouseForURL(ctx context.Context, runner lighthouseRunner, targetURL
 		args = append(args, "--chrome-flags=--headless=new --no-sandbox")
 	}
 
+	// #nosec G204 -- local CLI audit tool launching operator-selected Lighthouse binary
 	cmd := exec.CommandContext(runCtx, runner.cmd, args...)
 	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard

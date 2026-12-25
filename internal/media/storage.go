@@ -438,6 +438,7 @@ func resolveSFTPHostKeyCallback(knownHostsPath, hostKey string, insecureIgnore b
 		return cb, nil
 	}
 	if insecureIgnore {
+		// #nosec G106 -- explicit opt-in via *_INSECURE_IGNORE_HOST_KEY; fail-closed by default
 		return ssh.InsecureIgnoreHostKey(), nil
 	}
 	return nil, fmt.Errorf("media storage sftp: host key verification is required (provide SFTPHostKey or SFTPKnownHostsPath, or set SFTPInsecureIgnoreHostKey)")

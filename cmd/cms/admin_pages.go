@@ -2,6 +2,7 @@ package main
 
 import (
 	"buddha-cms/internal/content"
+	"buddha-cms/internal/proxyip"
 	"buddha-cms/internal/renderer"
 	"net/http"
 	"os"
@@ -22,8 +23,7 @@ func (s *cmsServer) adminLang(w http.ResponseWriter, r *http.Request) string {
 	i18n := s.getRenderer().AdminI18n()
 	if qLang := strings.TrimSpace(r.URL.Query().Get("ui_lang")); qLang != "" && i18n.Has(qLang) {
 		resolved := i18n.ResolveLang(qLang)
-		isSecure := r.TLS != nil ||
-			strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") ||
+		isSecure := proxyip.IsHTTPS(r, s.trustedProxiesOrDefault()) ||
 			strings.HasPrefix(strings.ToLower(strings.TrimSpace(os.Getenv("SITE_URL"))), "https://")
 		http.SetCookie(w, &http.Cookie{
 			Name:     "cms_admin_lang",
@@ -32,7 +32,7 @@ func (s *cmsServer) adminLang(w http.ResponseWriter, r *http.Request) string {
 			MaxAge:   365 * 24 * 60 * 60,
 			SameSite: http.SameSiteLaxMode,
 			Secure:   isSecure,
-			HttpOnly: false,
+			HttpOnly: true,
 		})
 		return resolved
 	}

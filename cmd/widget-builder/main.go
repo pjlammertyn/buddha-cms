@@ -94,6 +94,7 @@ func (s *builderServer) runViteBuild(ctx context.Context) error {
 	if _, err := os.Stat(viteBin); err != nil {
 		return fmt.Errorf("vite binary not found at %s: %w", viteBin, err)
 	}
+	// #nosec G204 -- fixed Vite build invocation inside isolated widget-builder sidecar
 	cmd := exec.CommandContext(ctx, "node", viteBin, "build")
 	cmd.Dir = frontendRoot
 	cmd.Env = sanitizedBuilderEnv(s.siteDir)
@@ -205,6 +206,7 @@ func listenAddress(addr string) (net.Listener, func(), error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("listen unix %s: %w", sockPath, err)
 		}
+		// #nosec G302 -- group-writable IPC Unix socket shared with cmd/cms sidecar
 		if err := os.Chmod(sockPath, 0o660); err != nil {
 			_ = ln.Close()
 			_ = os.Remove(sockPath)

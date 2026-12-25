@@ -3,7 +3,7 @@
 # Mount site/components and site/widgets read-only, frontend/dist read-write, and a shared
 # IPC directory at /run/cms-builder for the Unix domain socket.
 
-FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
+FROM docker.io/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -17,7 +17,7 @@ RUN go mod download
 COPY cmd/widget-builder ./cmd/widget-builder
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/widget-builder ./cmd/widget-builder
 
-FROM docker.io/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+FROM docker.io/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 LABEL org.opencontainers.image.title="Buddha-CMS Isolated Widget Builder" \
       org.opencontainers.image.description="Secret-less Vite sidecar for compiling custom Buddha-CMS TypeScript widgets." \
       org.opencontainers.image.source="https://github.com/pjlammertyn/buddha-cms" \

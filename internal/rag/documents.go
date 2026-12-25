@@ -54,6 +54,7 @@ func extractPDFWithPoppler(filePath string, timeout time.Duration) (string, erro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// #nosec G204 -- fixed pdftotext binary from PATH with '--' separating filePath
 	cmd := exec.CommandContext(ctx, bin, "-q", "-enc", "UTF-8", "--", filePath, "-")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

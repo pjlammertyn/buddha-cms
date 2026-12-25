@@ -68,6 +68,7 @@ func EncodeVector(v []float32) (string, int) {
 		} else if q < -127 {
 			q = -127
 		}
+		// #nosec G115 -- intentional int8 quantization clamped to [-127, 127]
 		raw[4+i] = byte(int8(q))
 	}
 	return base64.StdEncoding.EncodeToString(raw), len(unit)
@@ -91,6 +92,7 @@ func DecodeVector(b64 string) []float32 {
 	out := make([]float32, dims)
 	var sumSq float64
 	for i := 0; i < dims; i++ {
+		// #nosec G115 -- intentional int8 two's-complement decoding
 		val := (float64(int8(raw[4+i])) / 127.0) * scale
 		out[i] = float32(val)
 		sumSq += val * val

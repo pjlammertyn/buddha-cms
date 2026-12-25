@@ -300,6 +300,21 @@
       "problemMatcher": ["$go"]
     },
     {
+      "label": "Security: Run gosec",
+      "type": "shell",
+      "command": "gosec -severity medium -confidence medium -exclude-generated -exclude-dir=.agents -exclude=G122,G124,G301,G304,G306,G703,G704,G705,G710 ./...",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": "test",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Prerender: HTML Only (Fast)",
       "type": "shell",
       "command": "varlock run -- go run ./cmd/prerender -site ./site -out ./dist -task=html",

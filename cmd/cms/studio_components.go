@@ -184,6 +184,7 @@ func runFrontendViteBuild(frontendDistDir, siteDir string) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	// #nosec G204 -- fixed Vite build invocation with validated internal viteBin path
 	cmd := exec.CommandContext(ctx, "node", viteBin, "build")
 	cmd.Dir = frontendRoot
 	cmd.Env = sanitizedViteBuildEnv(siteDir)
@@ -353,6 +354,7 @@ func (s *cmsServer) triggerFrontendRebuild() bool {
 		defer s.viteBuildMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		// #nosec G204 -- fixed Vite build invocation with validated internal viteBin path
 		cmd := exec.CommandContext(ctx, "node", viteBin, "build")
 		cmd.Dir = frontendRoot
 		cmd.Env = sanitizedViteBuildEnv(siteDir)

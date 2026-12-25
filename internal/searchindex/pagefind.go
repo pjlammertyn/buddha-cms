@@ -583,6 +583,7 @@ func RunPagefindWithScriptAndMediaDir(
 	}
 
 	log.Printf("rebuilding %d pagefind index scope(s) via Node API (%s)", len(manifest.Scopes), scriptPath)
+	// #nosec G204 -- fixed internal Pagefind runner script
 	cmd := exec.Command("node", scriptPath)
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Stdout = os.Stdout
