@@ -76,7 +76,7 @@ jobs:
           retention-days: 1
 
   security:
-    name: Security Scans (govulncheck, gosec, npm audit)
+    name: Security Scans & SBOMs (govulncheck, gosec, npm audit)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -105,6 +105,43 @@ jobs:
       - name: Audit e2e production dependencies
         working-directory: e2e
         run: npm audit --omit=dev --audit-level=high
+
+      - name: Generate Node SBOMs (CycloneDX)
+        run: |
+          mkdir -p sboms
+          (cd frontend && npm sbom --package-lock-only --sbom-format=cyclonedx) > sboms/sbom-node-frontend.cdx.json
+          (cd e2e && npm sbom --package-lock-only --sbom-format=cyclonedx) > sboms/sbom-node-e2e.cdx.json
+
+      - name: Generate Go SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: "v0.77.0"
+          scan-type: "fs"
+          scan-ref: "."
+          skip-dirs: "frontend,e2e,site"
+          format: "cyclonedx"
+          output: "sboms/sbom-go.cdx.json"
+          exit-code: "0"
+
+      - name: Verify source SBOMs
+        run: |
+          node -e '
+            const fs = require("fs");
+            for (const f of ["sboms/sbom-go.cdx.json", "sboms/sbom-node-frontend.cdx.json", "sboms/sbom-node-e2e.cdx.json"]) {
+              const bom = JSON.parse(fs.readFileSync(f, "utf8"));
+              if (bom.bomFormat !== "CycloneDX" || !Array.isArray(bom.components) || bom.components.length === 0) {
+                throw new Error(`Invalid or empty SBOM: ${f}`);
+              }
+              console.log(`${f}: ${bom.bomFormat} ${bom.specVersion} (${bom.components.length} components)`);
+            }
+          '
+
+      - name: Upload Go & Node SBOMs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sboms-source
+          path: sboms/*.cdx.json
+          retention-days: 90
 
   e2e:
     name: Playwright E2E (Chromium)
@@ -240,6 +277,20 @@ jobs:
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
           exit-code: "1"
+
+      - name: Generate container SBOM (${{ matrix.service }})
+        run: |
+          mkdir -p sboms
+          trivy image --format cyclonedx --output "sboms/sbom-container-${{ matrix.service }}.cdx.json" "local-scan/${{ matrix.service }}:ci"
+          jq -e '.bomFormat == "CycloneDX" and (.components | length) > 0' "sboms/sbom-container-${{ matrix.service }}.cdx.json" >/dev/null
+          jq -r '"sbom-container-${{ matrix.service }}.cdx.json: \(.bomFormat) \(.specVersion) (\(.components | length) components)"' "sboms/sbom-container-${{ matrix.service }}.cdx.json"
+
+      - name: Upload container SBOM (${{ matrix.service }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom-container-${{ matrix.service }}
+          path: sboms/sbom-container-${{ matrix.service }}.cdx.json
+          retention-days: 90
 
       - name: Build & Push ${{ matrix.service }}
         id: push
