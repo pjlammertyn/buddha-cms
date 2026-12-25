@@ -155,6 +155,11 @@ OIDC_SESSION_SECRET=${OIDC_SESSION_SECRET_DRAFT}
 # Optional: Separate Draft Admin and Preview origins on this same container
 # CMS_ADMIN_HOST=admin-draft.example.com
 # CMS_PREVIEW_HOST=preview-draft.example.com
+
+# Optional (Recommended for untrusted widget authors): Delegate Vite widget builds to
+# the isolated, secret-less cms-widget-builder sidecar (see Quadlet below), or disable:
+# WIDGET_BUILD_ENABLED=false
+# WIDGET_BUILDER_URL=unix:///run/cms-builder/builder.sock
 EOF
 
 chmod 600 ~/api.env ~/cms.env
@@ -415,6 +420,33 @@ PodmanArgs=--memory=5632m --memory-swap=6144m --cpus=2.0
 Restart=always
 RestartSec=5
 TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target
+EOF
+
+# Optional: Isolated secret-less Vite widget builder (zero secrets, Network=none, own PID namespace)
+# Uncomment WIDGET_BUILDER_URL=unix:///run/cms-builder/builder.sock in ~/cms.env and mount the same
+# volumes into cms-draft.container (components/widgets :rw, frontend/dist :ro, builder-ipc :rw).
+cat <<'EOF' > "$D/cms-widget-builder.container"
+[Unit]
+Description=Buddha-CMS Isolated Secret-Less Widget Builder
+After=local-fs.target
+
+[Container]
+ContainerName=cms-widget-builder
+Image=ghcr.io/pjlammertyn/buddha-cms/widget-builder@sha256:<digest>
+Network=none
+NoNewPrivileges=true
+Volume=cms-draft-site-components.volume:/app/site/components:ro,Z
+Volume=cms-draft-site-widgets.volume:/app/site/widgets:ro,Z
+Volume=cms-draft-frontend-dist.volume:/app/frontend/dist:Z
+Volume=cms-draft-builder-ipc.volume:/run/cms-builder:Z
+PodmanArgs=--memory=512m --cpus=1.0
+
+[Service]
+Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=default.target

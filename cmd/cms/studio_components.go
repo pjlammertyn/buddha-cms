@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -18,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -188,8 +192,115 @@ func runFrontendViteBuild(frontendDistDir, siteDir string) (bool, error) {
 	return true, nil
 }
 
-// triggerFrontendRebuild runs Vite build in the background when site/components/*.ts changes
-// and Vite is installed locally (skipped safely in minimal containers without Vite).
+// parseWidgetBuilderEndpoint builds an HTTP client and /build endpoint URL for either
+// a Unix domain socket ("unix:///run/cms-builder/builder.sock") or HTTP(S) base URL.
+func parseWidgetBuilderEndpoint(rawURL string) (*http.Client, string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil, "", errors.New("widget builder URL is empty")
+	}
+	if strings.HasPrefix(trimmed, "unix://") {
+		sockPath := strings.TrimPrefix(trimmed, "unix://")
+		if strings.TrimSpace(sockPath) == "" {
+			return nil, "", errors.New("widget builder unix socket path is empty")
+		}
+		client := &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, "unix", sockPath)
+				},
+			},
+		}
+		return client, "http://widget-builder/build", nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid widget builder URL %q: %w", trimmed, err)
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, "", fmt.Errorf("widget builder URL must use unix://, http://, or https://: %q", trimmed)
+	}
+	return &http.Client{}, strings.TrimRight(trimmed, "/") + "/build", nil
+}
+
+// callRemoteWidgetBuild asks the isolated, secret-less widget-builder sidecar to run Vite build.
+func callRemoteWidgetBuild(ctx context.Context, builderURL, token string) error {
+	client, endpoint, err := parseWidgetBuilderEndpoint(builderURL)
+	if err != nil {
+		return err
+	}
+	if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+		defer tr.CloseIdleConnections()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if t := strings.TrimSpace(token); t != "" {
+		req.Header.Set("Authorization", "Bearer "+t)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("widget builder request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var out struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &out)
+	if resp.StatusCode != http.StatusOK || !out.OK {
+		msg := strings.TrimSpace(out.Error)
+		if msg == "" {
+			msg = strings.TrimSpace(string(body))
+		}
+		if msg == "" {
+			msg = resp.Status
+		}
+		return fmt.Errorf("widget builder returned %d: %s", resp.StatusCode, msg)
+	}
+	return nil
+}
+
+func isTransientBuilderConnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "no such file or directory") || strings.Contains(low, "connection refused")
+}
+
+// callRemoteWidgetBuildWithRetry waits briefly for a sidecar socket/port to come online at startup.
+func callRemoteWidgetBuildWithRetry(ctx context.Context, builderURL, token string, maxWait time.Duration) error {
+	start := time.Now()
+	for {
+		err := callRemoteWidgetBuild(ctx, builderURL, token)
+		if err == nil {
+			return nil
+		}
+		if !isTransientBuilderConnError(err) || time.Since(start) >= maxWait || ctx.Err() != nil {
+			return err
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+	}
+}
+
+// triggerFrontendRebuild runs Vite build in the background when site/components/*.ts changes.
+// When widgetBuilderURL is configured, builds are delegated to the isolated secret-less sidecar
+// and local node/vite is never executed.
 func (s *cmsServer) triggerFrontendRebuild() bool {
 	if s.widgetBuildDisabled {
 		return false
@@ -202,6 +313,24 @@ func (s *cmsServer) triggerFrontendRebuild() bool {
 			defer cancel()
 			if err := s.viteBuildFn(ctx); err != nil {
 				log.Printf("studio: vite rebuild failed: %v", err)
+			}
+		})
+	}
+	if builderURL := strings.TrimSpace(s.widgetBuilderURL); builderURL != "" {
+		token := strings.TrimSpace(s.widgetBuilderToken)
+		return s.startBackgroundTask(func() {
+			s.viteBuildMu.Lock()
+			defer s.viteBuildMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := callRemoteWidgetBuild(ctx, builderURL, token); err != nil {
+				log.Printf("studio: remote widget rebuild failed: %v", err)
+				return
+			}
+			if err := s.reloadRenderer(context.Background()); err != nil {
+				log.Printf("studio: reload renderer after remote widget rebuild failed: %v", err)
+			} else {
+				log.Printf("studio: remote widget rebuild complete and asset manifest reloaded")
 			}
 		})
 	}

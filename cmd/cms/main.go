@@ -48,6 +48,8 @@ type cmsServer struct {
 	aiBotEnabled        bool
 	clientRouterEnabled bool
 	widgetBuildDisabled bool
+	widgetBuilderURL    string
+	widgetBuilderToken  string
 	searchSync          *searchRebuilder
 
 	rendMu      sync.RWMutex
@@ -474,6 +476,8 @@ func main() {
 	aiBotEnabled := flag.Bool("ai-bot", !strings.EqualFold(strings.TrimSpace(os.Getenv("AI_BOT_ENABLED")), "false"), "Enable AI RAG chatbot widget in live Draft preview")
 	clientRouterEnabled := flag.Bool("client-router", strings.EqualFold(strings.TrimSpace(os.Getenv("CLIENT_ROUTER_ENABLED")), "true"), "Enable client-side SPA router (replaces page body on navigation)")
 	widgetBuildEnabled := flag.Bool("widget-build", !strings.EqualFold(strings.TrimSpace(os.Getenv("WIDGET_BUILD_ENABLED")), "false"), "Enable in-process Vite rebuilds for custom site TypeScript widgets")
+	widgetBuilderURL := flag.String("widget-builder-url", os.Getenv("WIDGET_BUILDER_URL"), "Optional isolated widget-builder sidecar URL (e.g. unix:///run/cms-builder/builder.sock or http://widget-builder:8083); disables local node Vite execution")
+	widgetBuilderToken := flag.String("widget-builder-token", os.Getenv("WIDGET_BUILDER_TOKEN"), "Optional Bearer token sent to WIDGET_BUILDER_URL")
 	oidcEnabled := flag.Bool("oidc", strings.EqualFold(os.Getenv("OIDC_ENABLED"), "true"), "Enable OIDC authentication (e.g. Entra ID) and claim-based RBAC for CMS Admin")
 	draftIndexDB := flag.String("draft-index-db", envOrDefault("DRAFT_INDEX_DB", filepath.Join(os.TempDir(), "buddha-cms-draft-index.db")), "Path to local SQLite WAL+FTS5 Draft metadata/body index (set 'off' to disable)")
 	pagefindAuto := flag.Bool("pagefind-auto", !strings.EqualFold(os.Getenv("PAGEFIND_AUTO_REBUILD"), "false"), "Automatically rebuild dirty Pagefind search scopes on Draft saves/uploads")
@@ -617,6 +621,15 @@ func main() {
 		if hasSiteTypeScriptComponents(*siteDir) {
 			if !*widgetBuildEnabled {
 				log.Printf("startup: skipping Vite widget build (WIDGET_BUILD_ENABLED=false)")
+			} else if strings.TrimSpace(*widgetBuilderURL) != "" {
+				viteStart := time.Now()
+				buildCtx, buildCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				if vErr := callRemoteWidgetBuildWithRetry(buildCtx, *widgetBuilderURL, *widgetBuilderToken, 10*time.Second); vErr != nil {
+					log.Printf("startup: remote widget build for hydrated site widgets warning: %v", vErr)
+				} else {
+					log.Printf("startup: built frontend bundle via remote widget-builder in %s", time.Since(viteStart).Round(time.Millisecond))
+				}
+				buildCancel()
 			} else {
 				viteStart := time.Now()
 				if ran, vErr := runFrontendViteBuild("./frontend/dist", *siteDir); vErr != nil {
@@ -706,6 +719,8 @@ func main() {
 		aiBotEnabled:        *aiBotEnabled,
 		clientRouterEnabled: *clientRouterEnabled,
 		widgetBuildDisabled: !*widgetBuildEnabled,
+		widgetBuilderURL:    strings.TrimSpace(*widgetBuilderURL),
+		widgetBuilderToken:  strings.TrimSpace(*widgetBuilderToken),
 		rendModTime:         maxMtimeInPaths(siteTemplatesDir, filepath.Join(*siteDir, "components"), filepath.Join(*siteDir, "widgets"), filepath.Join(*siteDir, "forms"), "./frontend/templates_admin", "./frontend/src/components", "./frontend/dist/.vite/manifest.json"),
 	}
 	if isRemoteGitStore(store) {

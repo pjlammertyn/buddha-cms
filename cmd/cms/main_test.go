@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"net"
+	"os"
+	"time"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -1584,6 +1587,112 @@ export class GoodWidget extends LitElement {
 	if called {
 		t.Fatal("expected viteBuildFn not to be called when widgetBuildDisabled=true")
 	}
+}
+
+func TestRemoteWidgetBuilderUnixAndHTTPDelegation(t *testing.T) {
+	// 1. Unix domain socket delegation via triggerFrontendRebuild (never invokes local node).
+	sockDir, err := os.MkdirTemp("", "wb-cms-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "b.sock")
+
+	unixCalled := make(chan struct{}, 1)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix failed: %v", err)
+	}
+	unixSrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/build" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			select {
+			case unixCalled <- struct{}{}:
+			default:
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		}),
+	}
+	go func() { _ = unixSrv.Serve(ln) }()
+	defer func() {
+		_ = unixSrv.Close()
+		_ = os.Remove(sockPath)
+	}()
+
+	srv := newTestCMSServer(t)
+	srv.frontendDir = "" // prove remote builder runs even with no local frontend/vite
+	srv.widgetBuilderURL = "unix://" + sockPath
+	if !srv.triggerFrontendRebuild() {
+		t.Fatal("expected triggerFrontendRebuild to start remote build task")
+	}
+	select {
+	case <-unixCalled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for remote unix widget-builder POST /build")
+	}
+	srv.bgWg.Wait()
+
+	// 2. HTTP Bearer token auth & 500 error propagation.
+	var statusToReturn int = http.StatusOK
+	var respBody string = `{"ok":true}`
+	httpTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-builder-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"unauthorized"}`))
+			return
+		}
+		w.WriteHeader(statusToReturn)
+		_, _ = w.Write([]byte(respBody))
+	}))
+	defer httpTS.Close()
+
+	if err := callRemoteWidgetBuild(t.Context(), httpTS.URL, "wrong-token"); err == nil {
+		t.Fatal("expected error with wrong Bearer token")
+	}
+	if err := callRemoteWidgetBuild(t.Context(), httpTS.URL, "test-builder-token"); err != nil {
+		t.Fatalf("expected nil error with valid Bearer token, got %v", err)
+	}
+	statusToReturn = http.StatusInternalServerError
+	respBody = `{"ok":false,"error":"build failed"}`
+	if err := callRemoteWidgetBuild(t.Context(), httpTS.URL, "test-builder-token"); err == nil || !strings.Contains(err.Error(), "build failed") {
+		t.Fatalf("expected build failed error on HTTP 500, got %v", err)
+	}
+
+	// 3. callRemoteWidgetBuildWithRetry waits for a delayed unix socket.
+	delayedDir, err := os.MkdirTemp("", "wb-delay-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(delayedDir)
+	delayedSock := filepath.Join(delayedDir, "b.sock")
+	delayedDone := make(chan struct{})
+	go func() {
+		defer close(delayedDone)
+		time.Sleep(150 * time.Millisecond)
+		dln, dErr := net.Listen("unix", delayedSock)
+		if dErr != nil {
+			return
+		}
+		dSrv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			}),
+		}
+		defer func() {
+			_ = dSrv.Close()
+			_ = os.Remove(delayedSock)
+		}()
+		go func() { _ = dSrv.Serve(dln) }()
+		time.Sleep(2 * time.Second)
+	}()
+
+	if err := callRemoteWidgetBuildWithRetry(t.Context(), "unix://"+delayedSock, "", 3*time.Second); err != nil {
+		t.Fatalf("expected callRemoteWidgetBuildWithRetry to succeed once socket appears, got %v", err)
+	}
+	<-delayedDone
 }
 
 func TestP2OriginSeparationAdminVsPreview(t *testing.T) {

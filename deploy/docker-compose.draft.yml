@@ -29,6 +29,8 @@ services:
       HOST: ""
       PORT: "8080"
       SITE_API_URL: "http://api:8081"
+      # Isolated secret-less Vite widget builder sidecar (Layer 2 OS boundary).
+      WIDGET_BUILDER_URL: "unix:///run/cms-builder/builder.sock"
       # Live -> Draft Admin Form Results Bridge:
       # LIVE_API_URL: "https://www.example.com"
       # LIVE_API_SECRET: "<matches Live FORM_RESULTS_SECRET>"
@@ -37,8 +39,29 @@ services:
       # Optional single-backend dual-hostname Draft origin separation:
       # CMS_ADMIN_HOST: "admin-draft.example.com"
       # CMS_PREVIEW_HOST: "preview-draft.example.com"
+    volumes:
+      - draft-site-components:/app/site/components
+      - draft-site-widgets:/app/site/widgets
+      - draft-frontend-dist:/app/frontend/dist:ro
+      - draft-builder-ipc:/run/cms-builder
+    depends_on:
+      - widget-builder
     expose:
       - "8080"
+
+  widget-builder:
+    build:
+      context: ..
+      dockerfile: cmd/widget-builder/Dockerfile
+    # Zero secrets, zero network egress, own PID namespace (cannot read cmd/cms /proc/1/environ).
+    network_mode: "none"
+    security_opt:
+      - "no-new-privileges:true"
+    volumes:
+      - draft-site-components:/app/site/components:ro
+      - draft-site-widgets:/app/site/widgets:ro
+      - draft-frontend-dist:/app/frontend/dist
+      - draft-builder-ipc:/run/cms-builder
 
   api:
     build:
@@ -61,3 +84,7 @@ services:
 
 volumes:
   draft-api-forms-data:
+  draft-site-components:
+  draft-site-widgets:
+  draft-frontend-dist:
+  draft-builder-ipc:

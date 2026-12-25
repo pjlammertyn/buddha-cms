@@ -31,9 +31,9 @@ LABEL org.opencontainers.image.title="Buddha-CMS Admin & Live Preview" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
- && groupadd --system nonroot && useradd --system --gid nonroot nonroot \
- && mkdir -p /app/dist /app/site/media_lib /app/site/content /app/site/schemas /app/site/forms /app/site/templates /app/site/styles /app/site/components /app/site/widgets /app/site/static \
- && chown -R nonroot:nonroot /app/dist /app/site
+ && groupadd --system --gid 10001 nonroot && useradd --system --uid 10001 --gid nonroot nonroot \
+ && mkdir -p /app/dist /app/site/media_lib /app/site/content /app/site/schemas /app/site/forms /app/site/templates /app/site/styles /app/site/components /app/site/widgets /app/site/static /run/cms-builder \
+ && chown -R nonroot:nonroot /app/dist /app/site /run/cms-builder
 COPY --chown=nonroot:nonroot --from=builder /out/cms /app/cms
 # Only the Buddha-CMS engine frontend (templates_admin/, built-in components, Vite & Pagefind toolchain)
 # is baked into the image. Site content, templates, styles, and custom widgets are hydrated live from Git.

@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       push_containers:
-        description: "Build and push all 5 Buddha-CMS containers to ghcr.io"
+        description: "Build and push all 6 Buddha-CMS containers to ghcr.io"
         type: boolean
         default: true
 
@@ -140,6 +140,8 @@ jobs:
             dockerfile: cmd/bot/Dockerfile
           - service: prerender
             dockerfile: cmd/prerender/Dockerfile
+          - service: widget-builder
+            dockerfile: cmd/widget-builder/Dockerfile
           - service: demo
             dockerfile: cmd/cms/Dockerfile.demo
     steps:
