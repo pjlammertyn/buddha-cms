@@ -46,9 +46,10 @@ type cmsServer struct {
 	liveAPIURL          string
 	liveAPISecret       string
 	draftAPISecret      string
-	adminHost           string
-	previewHost         string
-	devReload           bool
+	adminHost             string
+	previewHost           string
+	allowSingleOriginAuth bool
+	devReload             bool
 	aiBotEnabled        bool
 	clientRouterEnabled bool
 	draftPreviewPublic  bool
@@ -932,8 +933,9 @@ func main() {
 		liveAPIURL:          *liveAPIURL,
 		liveAPISecret:       *liveAPISecret,
 		draftAPISecret:      *draftAPISecret,
-		adminHost:           *adminHost,
-		previewHost:         *previewHost,
+		adminHost:             *adminHost,
+		previewHost:           *previewHost,
+		allowSingleOriginAuth: *allowSingleOriginAuth,
 		devReload:           *devMode,
 		aiBotEnabled:        *aiBotEnabled,
 		clientRouterEnabled: *clientRouterEnabled,

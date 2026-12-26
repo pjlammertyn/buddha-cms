@@ -3097,6 +3097,9 @@ css:
 func TestOIDCWidgetsPermissionSeparationFromTemplates(t *testing.T) {
 	srv := newTestCMSServer(t)
 	srv.templatesDir = filepath.Join(t.TempDir(), "templates")
+	// Exercise templates vs. widgets role separation on a single-origin server where
+	// cms.widget_admin intentionally lacks publish.
+	srv.allowSingleOriginAuth = true
 	ctx := t.Context()
 
 	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
@@ -3222,6 +3225,122 @@ templates:
 `), "omit widgets")
 	assertCode(doJSON(adminSess, http.MethodPost, "/api/admin/components/create", `{"name":"denied-widget","include_ts":true}`), http.StatusForbidden, "admin create widget without widgets rule")
 	assertCode(doJSON(adminSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/denied-widget/denied-widget.ts","content":"export const x = 1;"}`), http.StatusForbidden, "admin save widget ts without widgets rule")
+}
+
+func TestOIDCSingleOriginRuntimeWidgetsGuard(t *testing.T) {
+	srv := newTestCMSServer(t)
+	srv.templatesDir = filepath.Join(t.TempDir(), "templates")
+	ctx := t.Context()
+
+	// Start with publisher-only widgets permissions (allowed at startup in single-origin mode).
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+templates:
+  allow:
+    roles: [cms.developer, cms.admin]
+widgets:
+  allow:
+    roles: [cms.admin]
+publish:
+  allow:
+    roles: [cms.admin]
+`), "seed publisher-only widgets")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	devSess := auth.UserSession{Sub: "d1", Email: "dev@example.com", Claims: map[string]any{"roles": []string{"cms.developer"}}}
+	adminSess := auth.UserSession{Sub: "a1", Email: "admin@example.com", Claims: map[string]any{"roles": []string{"cms.admin"}}}
+
+	doJSON := func(host string, sess auth.UserSession, method, reqPath, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var req *http.Request
+		if body != "" {
+			req = httptest.NewRequest(method, reqPath, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+		} else {
+			req = httptest.NewRequest(method, reqPath, nil)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		_ = authn.SetTestSessionCookie(req, sess)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	assertCode := func(rec *httptest.ResponseRecorder, want int, desc string) {
+		t.Helper()
+		if rec.Code != want {
+			t.Fatalf("%s: expected HTTP %d, got %d: %s", desc, want, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Simulate post-startup permissions.yaml drift granting widgets to non-publisher cms.developer.
+	_ = srv.store.SaveFile(ctx, "draft", "site/content/permissions.yaml", []byte(`
+templates:
+  allow:
+    roles: [cms.developer, cms.admin]
+widgets:
+  allow:
+    roles: [cms.developer, cms.admin]
+publish:
+  allow:
+    roles: [cms.admin]
+`), "drift widgets to non-publisher")
+
+	// 1. In single-origin mode without explicit opt-in, non-publisher cms.developer is blocked at runtime.
+	assertCode(doJSON("", devSess, http.MethodPost, "/api/admin/components/create", `{"name":"x","include_ts":true}`), http.StatusForbidden, "dev create widget in single-origin")
+	assertCode(doJSON("", devSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/x/x.ts","content":"export const x = 1;"}`), http.StatusForbidden, "dev save widget in single-origin")
+	assertCode(doJSON("", devSess, http.MethodDelete, "/api/admin/components/x?scope=widget", ""), http.StatusForbidden, "dev delete widget in single-origin")
+
+	// Collab write lock check must match the runtime guard.
+	if allowed, err := srv.canWriteResource(ctx, devSess.Claims, "studio:component/site/widgets/x/x.ts"); err != nil || allowed {
+		t.Fatalf("expected canWriteResource=false for non-publisher widget in single-origin, got allowed=%v err=%v", allowed, err)
+	}
+	if allowed, err := srv.canWriteResource(ctx, adminSess.Claims, "studio:component/site/widgets/x/x.ts"); err != nil || !allowed {
+		t.Fatalf("expected canWriteResource=true for publisher widget in single-origin, got allowed=%v err=%v", allowed, err)
+	}
+
+	// 2. Publisher cms.admin (has both widgets and publish) still succeeds.
+	assertCode(doJSON("", adminSess, http.MethodPost, "/api/admin/components/create", `{"name":"x","include_ts":true}`), http.StatusOK, "admin create widget")
+	assertCode(doJSON("", adminSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/x/x.ts","content":"export const x = 2;"}`), http.StatusOK, "admin save widget")
+
+	// Non-publisher cms.developer still cannot restore or delete the widget created by admin.
+	histRec := doJSON("", devSess, http.MethodGet, "/api/admin/history?path=site/widgets/x/x.ts", "")
+	assertCode(histRec, http.StatusOK, "history for widget")
+	var histOut struct {
+		Commits []struct {
+			SHA string `json:"sha"`
+		} `json:"commits"`
+	}
+	if err := json.Unmarshal(histRec.Body.Bytes(), &histOut); err != nil || len(histOut.Commits) < 2 {
+		t.Fatalf("expected >=2 commits for widget history, got err=%v commits=%+v", err, histOut.Commits)
+	}
+	restoreBody, _ := json.Marshal(map[string]string{"path": "site/widgets/x/x.ts", "ref": histOut.Commits[len(histOut.Commits)-1].SHA})
+	assertCode(doJSON("", devSess, http.MethodPost, "/api/admin/history/restore", string(restoreBody)), http.StatusForbidden, "dev restore widget in single-origin")
+	assertCode(doJSON("", devSess, http.MethodDelete, "/api/admin/components/x?scope=widget", ""), http.StatusForbidden, "dev delete existing widget in single-origin")
+
+	// 3. In dual-origin mode, non-publisher cms.developer is allowed on the Admin host.
+	srv.adminHost = "admin.example.test"
+	srv.previewHost = "preview.example.test"
+	h = srv.routes()
+	assertCode(doJSON("admin.example.test", devSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/x/x.ts","content":"export const x = 3;"}`), http.StatusOK, "dev save widget in dual-origin")
+
+	// 4. In single-origin mode with explicit allowSingleOriginAuth opt-in, non-publisher cms.developer is allowed.
+	srv.adminHost = ""
+	srv.previewHost = ""
+	srv.allowSingleOriginAuth = true
+	h = srv.routes()
+	assertCode(doJSON("", devSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/x/x.ts","content":"export const x = 4;"}`), http.StatusOK, "dev save widget with allowSingleOriginAuth")
 }
 
 func TestNoRoleUsersAndUnconfiguredSchemasFailClosed(t *testing.T) {

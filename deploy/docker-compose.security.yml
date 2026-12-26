@@ -32,7 +32,8 @@ services:
       - api
       - bot
     networks:
-      - edge
+      edge:
+        ipv4_address: ${COMPOSE_PROXY_IP:-172.28.0.2}
     mem_limit: 128m
     cpus: "0.5"
     read_only: true
@@ -48,8 +49,8 @@ services:
     environment:
       - PORT=8081
       - FORM_DB_PATH=/data/db/forms.db
-      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
-      # - TRUSTED_PROXIES=172.18.0.2/32
+      # Pin to ONLY the Compose reverse-proxy IP (override COMPOSE_EDGE_SUBNET / COMPOSE_PROXY_IP if 172.28.0.0/24 collides).
+      - TRUSTED_PROXIES=${COMPOSE_PROXY_IP:-172.28.0.2}/32
     volumes:
       - ../site/forms:/site/forms:ro
       - api-forms-data:/data/db
@@ -80,8 +81,8 @@ services:
       - BOT_MAX_CONCURRENT=2
       - BOT_RATE_LIMIT_PER_MIN=5
       - BOT_CACHE_TTL_MIN=30
-      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
-      # - TRUSTED_PROXIES=172.18.0.2/32
+      # Pin to ONLY the Compose reverse-proxy IP (override COMPOSE_EDGE_SUBNET / COMPOSE_PROXY_IP if 172.28.0.0/24 collides).
+      - TRUSTED_PROXIES=${COMPOSE_PROXY_IP:-172.28.0.2}/32
     volumes:
       - ../dist/rag:/data/rag:ro
     depends_on:
@@ -132,6 +133,9 @@ services:
 networks:
   edge:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${COMPOSE_EDGE_SUBNET:-172.28.0.0/24}
   ai-internal:
     driver: bridge
     internal: true

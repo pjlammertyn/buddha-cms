@@ -27,6 +27,9 @@ services:
     tmpfs:
       - /var/cache/nginx
       - /var/run
+    networks:
+      edge:
+        ipv4_address: ${COMPOSE_DRAFT_PROXY_IP:-172.29.0.2}
     depends_on:
       - cms
       - api
@@ -53,11 +56,15 @@ services:
       # CMS_ADMIN_HOST: "admin-draft.example.com"
       # CMS_PREVIEW_HOST: "preview-draft.example.com"
       # CMS_ALLOW_SINGLE_ORIGIN_AUTH: "false"
+      # Pin to ONLY the Compose reverse-proxy IP so X-Forwarded-Proto/ClientIP are honored (override COMPOSE_DRAFT_EDGE_SUBNET / COMPOSE_DRAFT_PROXY_IP if 172.29.0.0/24 collides).
+      TRUSTED_PROXIES: "${COMPOSE_DRAFT_PROXY_IP:-172.29.0.2}/32"
     volumes:
       - draft-site-components:/app/site/components
       - draft-site-widgets:/app/site/widgets
       - draft-frontend-dist:/app/frontend/dist:ro
       - draft-builder-ipc:/run/cms-builder
+    networks:
+      - edge
     depends_on:
       - widget-builder
     expose:
@@ -89,13 +96,22 @@ services:
       FORM_DB_PATH: "/data/db/forms.db"
       # When using FORMS_STORAGE=git with GIT_PROVIDER + read-only GIT_TOKEN in .env.draft.api,
       # cmd/api fetches forms/*.yaml (or GIT_SITE_PREFIX/forms/*.yaml) directly from Git and the /site/forms bind mount below is not needed.
-      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
-      # TRUSTED_PROXIES: "172.18.0.2/32"
+      # Pin to ONLY the Compose reverse-proxy IP (override COMPOSE_DRAFT_EDGE_SUBNET / COMPOSE_DRAFT_PROXY_IP if 172.29.0.0/24 collides).
+      TRUSTED_PROXIES: "${COMPOSE_DRAFT_PROXY_IP:-172.29.0.2}/32"
     volumes:
       - ../site/forms:/site/forms:ro
       - draft-api-forms-data:/data/db
+    networks:
+      - edge
     expose:
       - "8081"
+
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${COMPOSE_DRAFT_EDGE_SUBNET:-172.29.0.0/24}
 
 volumes:
   draft-api-forms-data:

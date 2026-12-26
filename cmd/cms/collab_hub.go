@@ -758,7 +758,7 @@ func (s *cmsServer) canWriteResource(ctx context.Context, claims map[string]any,
 		if err != nil {
 			return false, err
 		}
-		return perms.AllowSection(section, claims), nil
+		return s.allowSectionWithPerms(perms, section, claims), nil
 	case strings.HasPrefix(resource, "form:"):
 		perms, err := s.loadAdminPermissions(ctx)
 		if err != nil {

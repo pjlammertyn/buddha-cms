@@ -33,6 +33,9 @@ services:
     tmpfs:
       - /var/cache/nginx
       - /var/run
+    networks:
+      edge:
+        ipv4_address: ${COMPOSE_PROXY_IP:-172.28.0.2}
     depends_on:
       - api
 
@@ -48,16 +51,25 @@ services:
       FORMS_STORAGE: "local"
       FORMS_DIR: "/site/forms"
       FORM_DB_PATH: "/data/db/forms.db"
-      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
-      # TRUSTED_PROXIES: "172.18.0.2/32"
+      # Pin to ONLY the Compose reverse-proxy IP (override COMPOSE_EDGE_SUBNET / COMPOSE_PROXY_IP if 172.28.0.0/24 collides).
+      TRUSTED_PROXIES: "${COMPOSE_PROXY_IP:-172.28.0.2}/32"
       # Fail-closed Live results API access for Draft Admin:
       # FORM_RESULTS_ALLOWED_IPS: "<DRAFT-CMS-EGRESS-IP-OR-CIDR>"
       # FORM_RESULTS_SECRET: "<shared-secret>"
     volumes:
       - ../site/forms:/site/forms:ro
       - api-forms-data:/data/db
+    networks:
+      - edge
     expose:
       - "8081"
+
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${COMPOSE_EDGE_SUBNET:-172.28.0.0/24}
 
 volumes:
   api-forms-data:

@@ -25,6 +25,19 @@ func (s *cmsServer) loadAdminPermissions(ctx context.Context) (*content.AdminPer
 	return content.ParseAdminPermissions(fc.Content)
 }
 
+// allowSectionWithPerms evaluates section RBAC and continuously enforces the
+// single-origin OIDC widgets invariant (preventing post-startup permissions.yaml
+// drift from granting non-publishers widgets access on the shared Admin origin).
+func (s *cmsServer) allowSectionWithPerms(perms *content.AdminPermissions, section string, claims map[string]any) bool {
+	if !perms.AllowSection(section, claims) {
+		return false
+	}
+	if section == "widgets" && s.auth != nil && s.auth.Enabled() && !s.isDualOrigin() && !s.allowSingleOriginAuth {
+		return perms.AllowSection("publish", claims)
+	}
+	return true
+}
+
 func (s *cmsServer) checkSectionAccess(ctx context.Context, r *http.Request, section string) (bool, error) {
 	if s.auth == nil || !s.auth.Enabled() {
 		return true, nil
@@ -33,7 +46,7 @@ func (s *cmsServer) checkSectionAccess(ctx context.Context, r *http.Request, sec
 	if err != nil {
 		return false, err
 	}
-	return perms.AllowSection(section, s.userClaims(r)), nil
+	return s.allowSectionWithPerms(perms, section, s.userClaims(r)), nil
 }
 
 // hasAssignedRoles reports whether the OIDC claims contain at least one non-empty role.
@@ -148,7 +161,7 @@ func (s *cmsServer) requireAnySectionAPI(sections []string, h http.HandlerFunc) 
 		}
 		claims := s.userClaims(r)
 		for _, section := range sections {
-			if perms.AllowSection(section, claims) {
+			if s.allowSectionWithPerms(perms, section, claims) {
 				h(w, r)
 				return
 			}
