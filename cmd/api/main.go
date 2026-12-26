@@ -18,6 +18,21 @@ import (
 	"golang.org/x/time/rate"
 )
 
+const minAPISecretLen = 32
+
+func validateAPISecrets(hmacSecret, resultsSecret string) error {
+	if hmacSecret == "" {
+		return fmt.Errorf("ALTCHA_HMAC_SECRET must be set")
+	}
+	if len(hmacSecret) < minAPISecretLen {
+		return fmt.Errorf("ALTCHA_HMAC_SECRET must be at least %d characters", minAPISecretLen)
+	}
+	if resultsSecret != "" && len(resultsSecret) < minAPISecretLen {
+		return fmt.Errorf("FORM_RESULTS_SECRET must be at least %d characters when set", minAPISecretLen)
+	}
+	return nil
+}
+
 func envOrDefault(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -131,8 +146,9 @@ func buildFormsStorageFromEnv() (forms.Storage, string, error) {
 
 func main() {
 	hmacSecret := strings.TrimSpace(os.Getenv("ALTCHA_HMAC_SECRET"))
-	if hmacSecret == "" {
-		log.Fatal("ALTCHA_HMAC_SECRET must be set")
+	resultsSecret := strings.TrimSpace(os.Getenv("FORM_RESULTS_SECRET"))
+	if err := validateAPISecrets(hmacSecret, resultsSecret); err != nil {
+		log.Fatal(err)
 	}
 	allowedOrigin := os.Getenv("CORS_ALLOWED_ORIGIN")
 
@@ -147,7 +163,6 @@ func main() {
 	defer func() { _ = formStore.Close() }()
 
 	allowedIPs := api.ParseAllowedIPs(os.Getenv("FORM_RESULTS_ALLOWED_IPS"))
-	resultsSecret := strings.TrimSpace(os.Getenv("FORM_RESULTS_SECRET"))
 	trustedProxies := api.ParseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
 	rawTrustCF := strings.TrimSpace(os.Getenv("TRUST_CF_CONNECTING_IP"))
 	trustCF := strings.EqualFold(rawTrustCF, "true") || rawTrustCF == "1"

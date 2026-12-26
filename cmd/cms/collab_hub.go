@@ -21,7 +21,30 @@ const (
 	maxResourceKeyLen        = 256
 	maxClientIDLen           = 128
 	collabEventBufferSize    = 64
+	maxCollabSubscribers     = 256
+	maxCollabSubsPerUser     = 16
+	maxCollabPresence        = 512
+	maxCollabLocks           = 512
 )
+
+var errCollabCapacityExceeded = errors.New("collaboration capacity limit reached")
+
+func presenceMapKey(userID, clientID string) string {
+	if userID != "" {
+		return userID + "\x00" + clientID
+	}
+	return clientID
+}
+
+func isSameLockHolder(lk *ResourceLock, clientID, userID string) bool {
+	if lk == nil || lk.HolderClientID != clientID {
+		return false
+	}
+	if lk.HolderUserID != "" && userID != "" {
+		return lk.HolderUserID == userID
+	}
+	return true
+}
 
 // PresenceEntry describes an active browser tab viewing or editing a CMS resource.
 type PresenceEntry struct {
@@ -69,15 +92,17 @@ type LockTakenEvent struct {
 }
 
 type collabEvent struct {
-	Type     string // "presence", "lock", "lock_taken", "resource_updated"
-	Resource string // resource key for permission filtering (empty only for internal events)
-	TargetID string // if non-empty, deliver only to this client_id
-	Payload  any
+	Type         string // "presence", "lock", "lock_taken", "resource_updated"
+	Resource     string // resource key for permission filtering (empty only for internal events)
+	TargetID     string // if non-empty, deliver only to this client_id
+	TargetUserID string // if non-empty, restrict targeted delivery to this user_id
+	Payload      any
 }
 
 type collabSubscriber struct {
 	id         uint64
 	clientID   string
+	userID     string
 	claims     map[string]any
 	ch         chan collabEvent
 	canObserve func(resource string) bool
@@ -87,7 +112,7 @@ type collabHub struct {
 	mu                sync.RWMutex
 	nextSubID         uint64
 	subs              map[uint64]*collabSubscriber
-	presence          map[string]*PresenceEntry // keyed by client_id
+	presence          map[string]*PresenceEntry // keyed by user_id\x00client_id (or client_id when user_id empty)
 	locks             map[string]*ResourceLock  // keyed by resource
 	done              chan struct{}
 	closeOnce         sync.Once
@@ -187,13 +212,35 @@ func (h *collabHub) reapExpired() {
 }
 
 func (h *collabHub) Subscribe(clientID string, claims map[string]any, canObserve func(resource string) bool) (*collabSubscriber, func()) {
+	sub, unsub, _ := h.SubscribeOwned(clientID, "", claims, canObserve)
+	return sub, unsub
+}
+
+func (h *collabHub) SubscribeOwned(clientID, userID string, claims map[string]any, canObserve func(resource string) bool) (*collabSubscriber, func(), error) {
 	sub := &collabSubscriber{
 		clientID:   clientID,
+		userID:     userID,
 		claims:     claims,
 		ch:         make(chan collabEvent, collabEventBufferSize),
 		canObserve: canObserve,
 	}
 	h.mu.Lock()
+	if len(h.subs) >= maxCollabSubscribers {
+		h.mu.Unlock()
+		return nil, func() {}, errCollabCapacityExceeded
+	}
+	if userID != "" {
+		userCount := 0
+		for _, other := range h.subs {
+			if other.userID == userID {
+				userCount++
+			}
+		}
+		if userCount >= maxCollabSubsPerUser {
+			h.mu.Unlock()
+			return nil, func() {}, errCollabCapacityExceeded
+		}
+	}
 	h.nextSubID++
 	sub.id = h.nextSubID
 	h.subs[sub.id] = sub
@@ -208,7 +255,7 @@ func (h *collabHub) Subscribe(clientID string, claims map[string]any, canObserve
 			if clientID != "" {
 				stillConnected := false
 				for _, other := range h.subs {
-					if other.clientID == clientID {
+					if other.clientID == clientID && other.userID == userID {
 						stillConnected = true
 						break
 					}
@@ -218,11 +265,15 @@ func (h *collabHub) Subscribe(clientID string, claims map[string]any, canObserve
 			h.mu.Unlock()
 
 			if shouldLeave {
-				h.Leave(clientID)
+				if userID != "" {
+					h.LeaveOwned(clientID, userID)
+				} else {
+					h.Leave(clientID)
+				}
 			}
 		})
 	}
-	return sub, unsubscribe
+	return sub, unsubscribe, nil
 }
 
 func (h *collabHub) snapshotSubsLocked() []*collabSubscriber {
@@ -259,8 +310,13 @@ func (h *collabHub) dispatch(subs []*collabSubscriber, events []collabEvent) {
 	}
 	for _, evt := range events {
 		for _, sub := range subs {
-			if evt.TargetID != "" && sub.clientID != evt.TargetID {
-				continue
+			if evt.TargetID != "" {
+				if sub.clientID != evt.TargetID {
+					continue
+				}
+				if evt.TargetUserID != "" && sub.userID != "" && sub.userID != evt.TargetUserID {
+					continue
+				}
 			}
 			if evt.Resource != "" && sub.canObserve != nil && !sub.canObserve(evt.Resource) {
 				continue
@@ -270,6 +326,36 @@ func (h *collabHub) dispatch(subs []*collabSubscriber, events []collabEvent) {
 			default:
 				// Drop event for slow consumers rather than blocking saves/heartbeats.
 			}
+		}
+	}
+}
+
+func (h *collabHub) pruneExpiredLocked(now time.Time, events *[]collabEvent) {
+	affectedResources := make(map[string]struct{})
+	for key, entry := range h.presence {
+		if now.Sub(entry.LastSeen) > h.presenceTTL {
+			affectedResources[entry.Resource] = struct{}{}
+			delete(h.presence, key)
+		}
+	}
+	for res, lk := range h.locks {
+		if !lk.ExpiresAtTime.After(now) {
+			delete(h.locks, res)
+			if events != nil {
+				*events = append(*events, collabEvent{
+					Type:     "lock",
+					Resource: res,
+					Payload: map[string]any{
+						"resource": res,
+						"lock":     nil,
+					},
+				})
+			}
+		}
+	}
+	if events != nil {
+		for res := range affectedResources {
+			*events = append(*events, h.buildPresenceEventLocked(res))
 		}
 	}
 }
@@ -290,13 +376,27 @@ func (h *collabHub) UpsertPresence(entry PresenceEntry) *ResourceLock {
 
 	var events []collabEvent
 	var activeLock *ResourceLock
+	pKey := presenceMapKey(entry.UserID, entry.ClientID)
 
 	h.mu.Lock()
 	var oldResource string
-	if prev, ok := h.presence[entry.ClientID]; ok {
+	prev, existed := h.presence[pKey]
+	if existed {
 		oldResource = prev.Resource
 		if prev.Resource == entry.Resource && prev.Since != "" {
 			entry.Since = prev.Since
+		}
+	} else if len(h.presence) >= maxCollabPresence {
+		h.pruneExpiredLocked(now, &events)
+		if len(h.presence) >= maxCollabPresence {
+			if existingLock, ok := h.locks[entry.Resource]; ok && existingLock.ExpiresAtTime.After(now) {
+				lkCopy := *existingLock
+				activeLock = &lkCopy
+			}
+			subs := h.snapshotSubsLocked()
+			h.mu.Unlock()
+			h.dispatch(subs, events)
+			return activeLock
 		}
 	}
 	if entry.Since == "" {
@@ -304,12 +404,12 @@ func (h *collabHub) UpsertPresence(entry PresenceEntry) *ResourceLock {
 	}
 
 	copied := entry
-	h.presence[entry.ClientID] = &copied
+	h.presence[pKey] = &copied
 
 	// If the tab moved away from a previous resource, update its presence and release any lock it held there.
 	if oldResource != "" && oldResource != entry.Resource {
 		events = append(events, h.buildPresenceEventLocked(oldResource))
-		if lk, ok := h.locks[oldResource]; ok && lk.HolderClientID == entry.ClientID {
+		if lk, ok := h.locks[oldResource]; ok && isSameLockHolder(lk, entry.ClientID, entry.UserID) {
 			delete(h.locks, oldResource)
 			events = append(events, collabEvent{
 				Type:     "lock",
@@ -338,34 +438,39 @@ func (h *collabHub) UpsertPresence(entry PresenceEntry) *ResourceLock {
 	existingLock := h.locks[entry.Resource]
 	if entry.Mode == "editing" || entry.Dirty {
 		if existingLock == nil {
-			lk := &ResourceLock{
-				Resource:       entry.Resource,
-				HolderClientID: entry.ClientID,
-				HolderUserID:   entry.UserID,
-				HolderName:     entry.Name,
-				HolderEmail:    entry.Email,
-				AcquiredAt:     now.UTC().Format(time.RFC3339),
-				ExpiresAt:      now.Add(h.presenceTTL).UTC().Format(time.RFC3339),
-				ExpiresAtTime:  now.Add(h.presenceTTL),
+			if len(h.locks) >= maxCollabLocks {
+				h.pruneExpiredLocked(now, &events)
 			}
-			h.locks[entry.Resource] = lk
-			existingLock = lk
-			events = append(events, collabEvent{
-				Type:     "lock",
-				Resource: entry.Resource,
-				Payload: map[string]any{
-					"resource": entry.Resource,
-					"lock":     *lk,
-				},
-			})
-		} else if existingLock.HolderClientID == entry.ClientID {
+			if len(h.locks) < maxCollabLocks {
+				lk := &ResourceLock{
+					Resource:       entry.Resource,
+					HolderClientID: entry.ClientID,
+					HolderUserID:   entry.UserID,
+					HolderName:     entry.Name,
+					HolderEmail:    entry.Email,
+					AcquiredAt:     now.UTC().Format(time.RFC3339),
+					ExpiresAt:      now.Add(h.presenceTTL).UTC().Format(time.RFC3339),
+					ExpiresAtTime:  now.Add(h.presenceTTL),
+				}
+				h.locks[entry.Resource] = lk
+				existingLock = lk
+				events = append(events, collabEvent{
+					Type:     "lock",
+					Resource: entry.Resource,
+					Payload: map[string]any{
+						"resource": entry.Resource,
+						"lock":     *lk,
+					},
+				})
+			}
+		} else if isSameLockHolder(existingLock, entry.ClientID, entry.UserID) {
 			existingLock.HolderName = entry.Name
 			existingLock.HolderEmail = entry.Email
 			existingLock.ExpiresAtTime = now.Add(h.presenceTTL)
 			existingLock.ExpiresAt = existingLock.ExpiresAtTime.UTC().Format(time.RFC3339)
 		}
-	} else if existingLock != nil && existingLock.HolderClientID == entry.ClientID {
-		// Downgraded from editing -> viewing: renew or release? Release if not dirty so others can edit cleanly.
+	} else if existingLock != nil && isSameLockHolder(existingLock, entry.ClientID, entry.UserID) {
+		// Downgraded from editing -> viewing: release if not dirty so others can edit cleanly.
 		delete(h.locks, entry.Resource)
 		existingLock = nil
 		events = append(events, collabEvent{
@@ -399,13 +504,15 @@ func (h *collabHub) Leave(clientID string) {
 	var events []collabEvent
 
 	h.mu.Lock()
-	var oldResource string
-	if prev, ok := h.presence[clientID]; ok {
-		oldResource = prev.Resource
-		delete(h.presence, clientID)
+	affectedResources := make(map[string]struct{})
+	for key, prev := range h.presence {
+		if prev.ClientID == clientID {
+			affectedResources[prev.Resource] = struct{}{}
+			delete(h.presence, key)
+		}
 	}
-	if oldResource != "" {
-		events = append(events, h.buildPresenceEventLocked(oldResource))
+	for res := range affectedResources {
+		events = append(events, h.buildPresenceEventLocked(res))
 	}
 	for res, lk := range h.locks {
 		if lk.HolderClientID == clientID {
@@ -432,12 +539,13 @@ func (h *collabHub) LeaveOwned(clientID, userID string) {
 		return
 	}
 	var events []collabEvent
+	pKey := presenceMapKey(userID, clientID)
 
 	h.mu.Lock()
 	var oldResource string
-	if prev, ok := h.presence[clientID]; ok && prev.UserID == userID {
+	if prev, ok := h.presence[pKey]; ok && prev.UserID == userID {
 		oldResource = prev.Resource
-		delete(h.presence, clientID)
+		delete(h.presence, pKey)
 	}
 	if oldResource != "" {
 		events = append(events, h.buildPresenceEventLocked(oldResource))
@@ -467,11 +575,13 @@ func (h *collabHub) LeaveOwned(clientID, userID string) {
 func (h *collabHub) Takeover(resource string, requester PresenceEntry) (ResourceLock, string) {
 	now := h.nowFn()
 	var events []collabEvent
-	var prevHolder string
+	var prevHolder, prevHolderUserID string
+	pKey := presenceMapKey(requester.UserID, requester.ClientID)
 
 	h.mu.Lock()
-	if existing, ok := h.locks[resource]; ok && existing.ExpiresAtTime.After(now) && existing.HolderClientID != requester.ClientID {
+	if existing, ok := h.locks[resource]; ok && existing.ExpiresAtTime.After(now) && !isSameLockHolder(existing, requester.ClientID, requester.UserID) {
 		prevHolder = existing.HolderClientID
+		prevHolderUserID = existing.HolderUserID
 	}
 
 	newLock := ResourceLock{
@@ -485,19 +595,25 @@ func (h *collabHub) Takeover(resource string, requester PresenceEntry) (Resource
 		ExpiresAtTime:  now.Add(h.presenceTTL),
 	}
 	lkCopy := newLock
+	if _, exists := h.locks[resource]; !exists && len(h.locks) >= maxCollabLocks {
+		h.pruneExpiredLocked(now, &events)
+	}
 	h.locks[resource] = &lkCopy
 
 	requester.Resource = resource
 	requester.Mode = "editing"
 	requester.LastSeen = now
-	if prev, ok := h.presence[requester.ClientID]; ok && prev.Resource == resource && prev.Since != "" {
+	if prev, ok := h.presence[pKey]; ok && prev.Resource == resource && prev.Since != "" {
 		requester.Since = prev.Since
 	}
 	if requester.Since == "" {
 		requester.Since = now.UTC().Format(time.RFC3339)
 	}
 	reqCopy := requester
-	h.presence[requester.ClientID] = &reqCopy
+	if _, exists := h.presence[pKey]; !exists && len(h.presence) >= maxCollabPresence {
+		h.pruneExpiredLocked(now, &events)
+	}
+	h.presence[pKey] = &reqCopy
 
 	events = append(events,
 		collabEvent{
@@ -512,9 +628,10 @@ func (h *collabHub) Takeover(resource string, requester PresenceEntry) (Resource
 	)
 	if prevHolder != "" {
 		events = append(events, collabEvent{
-			Type:     "lock_taken",
-			Resource: resource,
-			TargetID: prevHolder,
+			Type:         "lock_taken",
+			Resource:     resource,
+			TargetID:     prevHolder,
+			TargetUserID: prevHolderUserID,
 			Payload: LockTakenEvent{
 				Resource: resource,
 				ByName:   requester.Name,
@@ -816,6 +933,30 @@ func (s *cmsServer) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 
 	clientID := sanitizeBoundedString(r.URL.Query().Get("client_id"), maxClientIDLen)
 	claims := s.userClaims(r)
+	userID := ""
+	if s.auth != nil && s.auth.Enabled() {
+		userID, _, _ = s.resolveCollabIdentity(r, clientID, "")
+	}
+
+	canObserve := func(resource string) bool {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		return s.canObserveResource(ctx, claims, resource)
+	}
+	sessionValid := func() bool {
+		if s.auth == nil || !s.auth.Enabled() {
+			return true
+		}
+		_, ok := s.auth.CurrentSession(r)
+		return ok
+	}
+
+	sub, unsubscribe, subErr := s.collab.SubscribeOwned(clientID, userID, claims, canObserve)
+	if subErr != nil {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many active collaboration streams"})
+		return
+	}
+	defer unsubscribe()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
@@ -826,15 +967,6 @@ func (s *cmsServer) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 	if err := rc.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		// Non-fatal in test ResponseRecorders that don't support SetWriteDeadline.
 	}
-
-	canObserve := func(resource string) bool {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		return s.canObserveResource(ctx, claims, resource)
-	}
-
-	sub, unsubscribe := s.collab.Subscribe(clientID, claims, canObserve)
-	defer unsubscribe()
 
 	presenceSnap, locksSnap := s.collab.Snapshot(canObserve)
 	if err := writeSSEEvent(w, rc, "snapshot", map[string]any{
@@ -854,10 +986,16 @@ func (s *cmsServer) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 		case <-s.collab.done:
 			return
 		case evt := <-sub.ch:
+			if !sessionValid() {
+				return
+			}
 			if err := writeSSEEvent(w, rc, evt.Type, evt.Payload); err != nil {
 				return
 			}
 		case <-ticker.C:
+			if !sessionValid() {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}

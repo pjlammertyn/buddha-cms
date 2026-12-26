@@ -64,7 +64,7 @@ export function resolveMediaVideo(raw: string): { src: string; mime: string } | 
   else if (lower.endsWith('.ogg') || lower.endsWith('.ogv')) mime = 'video/ogg';
   else return null;
 
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
     return { src: trimmed, mime };
   }
   try {

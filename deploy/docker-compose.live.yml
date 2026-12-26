@@ -30,6 +30,8 @@ services:
       - ${TLS_CERTS_DIR:-./certs}:/etc/nginx/certs:ro
       - ../dist:/usr/share/nginx/html:ro
     read_only: true
+    security_opt:
+      - "no-new-privileges:true"
     tmpfs:
       - /var/cache/nginx
       - /var/run
@@ -45,6 +47,15 @@ services:
       dockerfile: cmd/api/Dockerfile
     env_file:
       - ../.env.live.api
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - "ALL"
+    mem_limit: 64m
+    cpus: "0.5"
     environment:
       HOST: ""
       PORT: "8081"

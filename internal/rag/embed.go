@@ -217,7 +217,12 @@ func (c *EmbedClient) EmbedPassages(ctx context.Context, texts []string) ([][]fl
 func (c *EmbedClient) embedBatch(ctx context.Context, inputs []string) ([][]float32, error) {
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = &http.Client{
+			Timeout: 60 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 
 	endpoint := strings.TrimSpace(c.APIURL)
@@ -322,7 +327,7 @@ func (c *EmbedClient) doEmbedPOST(ctx context.Context, client *http.Client, endp
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("rag: embedding API status %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
 }
 
 // EmbedCache persists quantized chunk embeddings keyed by sha256(model + "\x00" + formatted_text).

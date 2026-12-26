@@ -2,6 +2,7 @@ package searchindex
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -553,6 +554,25 @@ func RunPagefindWithScript(
 	return RunPagefindWithScriptAndMediaDir(scopes, site, mediaItems, searchBySchema, rend, outDir, scriptPath, "")
 }
 
+const pagefindCommandTimeout = 2 * time.Minute
+
+func sanitizedPagefindEnv() []string {
+	pathVal := strings.TrimSpace(os.Getenv("PATH"))
+	if pathVal == "" {
+		pathVal = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	tmpDir := strings.TrimSpace(os.TempDir())
+	if tmpDir == "" {
+		tmpDir = "/tmp"
+	}
+	return []string{
+		"PATH=" + pathVal,
+		"HOME=/tmp",
+		"TMPDIR=" + tmpDir,
+		"NODE_ENV=production",
+	}
+}
+
 // RunPagefindWithScriptAndMediaDir runs the Pagefind Node.js builder at scriptPath with
 // optional referenced media_lib document extraction from mediaDir.
 func RunPagefindWithScriptAndMediaDir(
@@ -583,8 +603,11 @@ func RunPagefindWithScriptAndMediaDir(
 	}
 
 	log.Printf("rebuilding %d pagefind index scope(s) via Node API (%s)", len(manifest.Scopes), scriptPath)
+	ctx, cancel := context.WithTimeout(context.Background(), pagefindCommandTimeout)
+	defer cancel()
 	// #nosec G204 -- fixed internal Pagefind runner script
-	cmd := exec.Command("node", scriptPath)
+	cmd := exec.CommandContext(ctx, "node", scriptPath)
+	cmd.Env = sanitizedPagefindEnv()
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

@@ -54,6 +54,15 @@ type Storage interface {
 	Delete(ctx context.Context, id string) error
 }
 
+func newFormsS3HTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // StorageConfig configures the active form definition storage backend.
 type StorageConfig struct {
 	Mode     string // "local" (default), "git", "s3", or "sftp"
@@ -137,7 +146,7 @@ func NewStorage(cfg StorageConfig) (Storage, error) {
 		}
 		client := cfg.HTTPClient
 		if client == nil {
-			client = &http.Client{Timeout: 30 * time.Second}
+			client = newFormsS3HTTPClient()
 		}
 		return &S3Storage{
 			Bucket:    bucket,
@@ -506,7 +515,7 @@ func (s *S3Storage) client() *http.Client {
 	if s.Client != nil {
 		return s.Client
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return newFormsS3HTTPClient()
 }
 
 func (s *S3Storage) objectURL(key string) string {

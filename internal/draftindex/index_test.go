@@ -3,6 +3,7 @@ package draftindex
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -405,4 +406,43 @@ func BenchmarkDraftIndexSQLite(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestDraftIndexPermissionsAndSymlinkRejection(t *testing.T) {
+	base := t.TempDir()
+	dbDir := filepath.Join(base, "private-cache")
+	dbPath := filepath.Join(dbDir, "draft-index.db")
+
+	idx, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer idx.Close()
+
+	dirInfo, err := os.Stat(dbDir)
+	if err != nil {
+		t.Fatalf("stat dir: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("expected dir mode 0700, got %04o", perm)
+	}
+	fileInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("stat db: %v", err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected db file mode 0600, got %04o", perm)
+	}
+
+	target := filepath.Join(base, "target.db")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	linkPath := filepath.Join(base, "link.db")
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := Open(linkPath); err == nil {
+		t.Fatal("expected Open to reject symlink DB path")
+	}
 }

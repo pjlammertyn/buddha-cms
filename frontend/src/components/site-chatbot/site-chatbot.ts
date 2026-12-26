@@ -176,12 +176,12 @@ function loadChatHistory(welcomeText: string): ChatMessage[] {
   }
 }
 
-function safeSourceUrl(raw: string): string {
+export function safeSourceUrl(raw: string): string {
   const trimmed = (raw || '').trim();
-  if (!trimmed) return '#';
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('/\\')) return '#';
+  if (trimmed.startsWith('/')) return trimmed;
   try {
-    const parsed = new URL(trimmed, window.location.origin);
+    const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.href;
     }

@@ -359,6 +359,34 @@ func (s *cmsServer) findMediaUsages(ctx context.Context, base, mediaURL string) 
 	return usages, nil
 }
 
+func (s *cmsServer) filterMediaUsagesForRequest(ctx context.Context, r *http.Request, usages []mediaUsage) ([]mediaUsage, error) {
+	if s.auth == nil || !s.auth.Enabled() || len(usages) == 0 {
+		if usages == nil {
+			return []mediaUsage{}, nil
+		}
+		return usages, nil
+	}
+	schemas, err := s.loadDraftSchemas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]mediaUsage, 0, len(usages))
+	for _, u := range usages {
+		if u.Kind == "content" {
+			sc := resolveContentSchemaForPath(schemas, u.Path)
+			if sc == nil {
+				continue
+			}
+			allowed, err := s.checkSchemaAccess(ctx, r, sc.Name, false)
+			if err != nil || !allowed {
+				continue
+			}
+		}
+		filtered = append(filtered, u)
+	}
+	return filtered, nil
+}
+
 func (s *cmsServer) handleMediaReferences(w http.ResponseWriter, r *http.Request) {
 	targetBase := strings.TrimSpace(r.URL.Query().Get("base"))
 	if targetBase == "" {
@@ -387,30 +415,10 @@ func (s *cmsServer) handleMediaReferences(w http.ResponseWriter, r *http.Request
 		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
-	if s.auth != nil && s.auth.Enabled() && len(usages) > 0 {
-		schemas, err := s.loadDraftSchemas(r.Context())
-		if err != nil {
-			writeInternalJSONError(w, r, "request failed", err)
-			return
-		}
-		filtered := make([]mediaUsage, 0, len(usages))
-		for _, u := range usages {
-			if u.Kind == "content" {
-				sc := resolveContentSchemaForPath(schemas, u.Path)
-				if sc == nil {
-					continue
-				}
-				allowed, err := s.checkSchemaAccess(r.Context(), r, sc.Name, false)
-				if err != nil || !allowed {
-					continue
-				}
-			}
-			filtered = append(filtered, u)
-		}
-		usages = filtered
-	}
-	if usages == nil {
-		usages = []mediaUsage{}
+	usages, err = s.filterMediaUsagesForRequest(r.Context(), r, usages)
+	if err != nil {
+		writeInternalJSONError(w, r, "request failed", err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"base":   matched.Base,
@@ -525,12 +533,21 @@ func (s *cmsServer) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(usages) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{
+		visibleUsages, filterErr := s.filterMediaUsagesForRequest(r.Context(), r, usages)
+		if filterErr != nil {
+			writeInternalJSONError(w, r, "request failed", filterErr)
+			return
+		}
+		resp := map[string]any{
 			"ok":     false,
 			"in_use": true,
 			"error":  "media is currently in use",
-			"usages": usages,
-		})
+			"usages": visibleUsages,
+		}
+		if hidden := len(usages) - len(visibleUsages); hidden > 0 {
+			resp["hidden_usages"] = hidden
+		}
+		writeJSON(w, http.StatusConflict, resp)
 		return
 	}
 
@@ -604,7 +621,11 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 	alt := r.FormValue("alt")
 
 	// 1. Check if client provided pre-converted WebP variants from client-side WebAssembly
-	variants, hashSeed := parseMultipartVariants(r)
+	variants, hashSeed, varErr := parseMultipartVariants(r)
+	if varErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": varErr.Error()})
+		return
+	}
 
 	if len(variants) > 0 {
 		if slug == "" {
@@ -831,9 +852,11 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res.Asset)
 }
 
-func parseMultipartVariants(r *http.Request) ([]media.VariantFile, []byte) {
+const maxMediaUploadVariants = 12
+
+func parseMultipartVariants(r *http.Request) ([]media.VariantFile, []byte, error) {
 	if r.MultipartForm == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var variants []media.VariantFile
 	var hashSeed []byte
@@ -850,13 +873,16 @@ func parseMultipartVariants(r *http.Request) ([]media.VariantFile, []byte) {
 			if width <= 0 {
 				continue
 			}
+			if len(variants) >= maxMediaUploadVariants {
+				return nil, nil, fmt.Errorf("too many image variants (max %d)", maxMediaUploadVariants)
+			}
 
 			f, err := hdr.Open()
 			if err != nil {
 				continue
 			}
 			data, err := io.ReadAll(io.LimitReader(f, 16<<20))
-			f.Close()
+			_ = f.Close()
 			if err != nil || len(data) == 0 {
 				continue
 			}
@@ -870,7 +896,7 @@ func parseMultipartVariants(r *http.Request) ([]media.VariantFile, []byte) {
 			})
 		}
 	}
-	return variants, hashSeed
+	return variants, hashSeed, nil
 }
 
 func (s *cmsServer) commitMediaBatch(r *http.Request, updated []media.MediaItem, batchFiles []gitstore.BatchFile, storageMode, commitMsg string) error {
@@ -933,7 +959,11 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid media folder"})
 		return
 	}
-	variants, _ := parseMultipartVariants(r)
+	variants, _, varErr := parseMultipartVariants(r)
+	if varErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": varErr.Error()})
+		return
+	}
 	storageMode := "local"
 	if s.mediaStore != nil {
 		storageMode = s.mediaStore.Mode()

@@ -264,6 +264,11 @@ func (s *cmsServer) effectiveDraftResultsSecret() string {
 	return strings.TrimSpace(os.Getenv("FORM_RESULTS_SECRET"))
 }
 
+var (
+	errResultsBackendNotConfigured = errors.New("results backend not configured")
+	errResultsBackendInvalidURL    = errors.New("results backend invalid url")
+)
+
 func (s *cmsServer) resolveResultsBackend(source string) (baseURL, secret string, err error) {
 	src := strings.ToLower(strings.TrimSpace(source))
 	var rawURL string
@@ -271,27 +276,38 @@ func (s *cmsServer) resolveResultsBackend(source string) (baseURL, secret string
 		rawURL = strings.TrimSpace(s.siteAPIURL)
 		secret = s.effectiveDraftResultsSecret()
 		if rawURL == "" {
-			return "", "", errors.New("SITE_API_URL is niet geconfigureerd op Draft.")
+			return "", "", fmt.Errorf("%w: SITE_API_URL is niet geconfigureerd op Draft.", errResultsBackendNotConfigured)
 		}
 		if secret == "" {
-			return "", "", errors.New("DRAFT_API_SECRET (of FORM_RESULTS_SECRET) is niet geconfigureerd op Draft.")
+			return "", "", fmt.Errorf("%w: DRAFT_API_SECRET (of FORM_RESULTS_SECRET) is niet geconfigureerd op Draft.", errResultsBackendNotConfigured)
 		}
 	} else {
 		rawURL = strings.TrimSpace(s.liveAPIURL)
 		secret = strings.TrimSpace(s.liveAPISecret)
 		if rawURL == "" {
-			return "", "", errors.New("LIVE_API_URL is niet geconfigureerd op Draft.")
+			return "", "", fmt.Errorf("%w: LIVE_API_URL is niet geconfigureerd op Draft.", errResultsBackendNotConfigured)
 		}
 		if secret == "" {
-			return "", "", errors.New("LIVE_API_SECRET is niet geconfigureerd op Draft.")
+			return "", "", fmt.Errorf("%w: LIVE_API_SECRET is niet geconfigureerd op Draft.", errResultsBackendNotConfigured)
 		}
 	}
 
 	parsed, parseErr := url.Parse(rawURL)
 	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", "", errors.New("Ongeldige API URL in configuratie (verwacht http:// of https://).")
+		return "", "", fmt.Errorf("%w: Ongeldige API URL in configuratie (verwacht http:// of https://).", errResultsBackendInvalidURL)
 	}
 	return strings.TrimRight(rawURL, "/"), secret, nil
+}
+
+func resultsBackendErrorResponse(envLabel string, err error) (int, string) {
+	switch {
+	case errors.Is(err, errResultsBackendNotConfigured):
+		return http.StatusServiceUnavailable, envLabel + " API is niet geconfigureerd op Draft."
+	case errors.Is(err, errResultsBackendInvalidURL):
+		return http.StatusBadGateway, "Ongeldige " + envLabel + " API URL in configuratie (verwacht http:// of https://)."
+	default:
+		return http.StatusBadGateway, "Kon geen verbinding maken met de " + envLabel + " API."
+	}
 }
 
 func (s *cmsServer) doResultsBackendRequest(r *http.Request, method, upstreamPathAndQuery, source string) (*http.Response, error) {
@@ -306,7 +322,12 @@ func (s *cmsServer) doResultsBackendRequest(r *http.Request, method, upstreamPat
 	req.Header.Set("Authorization", "Bearer "+secret)
 	req.Header.Set("X-Form-Results-Secret", secret)
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	return client.Do(req)
 }
 
@@ -320,11 +341,8 @@ func (s *cmsServer) proxyResultsRequest(w http.ResponseWriter, r *http.Request, 
 	resp, err := s.doResultsBackendRequest(r, method, upstreamPathAndQuery, source)
 	if err != nil {
 		log.Printf("cms: form-results proxy source=%s method=%s path=%q failed: %v", envLabel, method, upstreamPathAndQuery, err)
-		status := http.StatusBadGateway
-		if strings.Contains(err.Error(), "niet geconfigureerd") {
-			status = http.StatusServiceUnavailable
-		}
-		writeJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+		status, msg := resultsBackendErrorResponse(envLabel, err)
+		writeJSON(w, status, map[string]any{"ok": false, "error": msg})
 		return
 	}
 	defer resp.Body.Close()
@@ -448,11 +466,9 @@ func (s *cmsServer) handleAdminFormResultsExport(w http.ResponseWriter, r *http.
 
 		resp, err := s.doResultsBackendRequest(r, http.MethodGet, "/api/form-results?"+q.Encode(), source)
 		if err != nil {
-			status := http.StatusBadGateway
-			if strings.Contains(err.Error(), "niet geconfigureerd") {
-				status = http.StatusServiceUnavailable
-			}
-			writeJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+			log.Printf("cms: form-results export source=%s page=%d failed: %v", envLabel, page, err)
+			status, msg := resultsBackendErrorResponse(envLabel, err)
+			writeJSON(w, status, map[string]any{"ok": false, "error": msg})
 			return
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))

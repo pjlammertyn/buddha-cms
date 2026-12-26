@@ -175,7 +175,12 @@ type Config struct {
 // NewProvider constructs the configured Git provider implementation.
 func NewProvider(cfg Config) (Provider, error) {
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+		cfg.HTTPClient = &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	if cfg.AuthorName == "" {
 		cfg.AuthorName = "CMS Bot"

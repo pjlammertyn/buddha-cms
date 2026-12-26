@@ -65,14 +65,11 @@ func sanitizeHistoryRepoPath(raw string) (cleanPath string, section string, ok b
 		if ext == ".ts" {
 			return clean, "widgets", true
 		}
-		if ext == ".html" {
+		if ext == ".html" || ext == ".yaml" || ext == ".yml" {
 			return clean, "templates", true
 		}
 		if ext == ".css" {
-			return clean, "css", true
-		}
-		if ext == ".yaml" || ext == ".yml" {
-			return clean, "schemas", true
+			return clean, "css|templates", true
 		}
 		return "", "", false
 	case strings.HasPrefix(clean, "site/schemas/"), strings.HasPrefix(clean, "schemas/"):
@@ -181,13 +178,24 @@ func (s *cmsServer) checkHistoryPermission(w http.ResponseWriter, r *http.Reques
 		}
 		return true
 	}
-	allowed, err := s.checkSectionAccess(r.Context(), r, section)
-	if err != nil {
-		writeInternalJSONError(w, r, "request failed", err)
-		return false
+	allowed := false
+	for _, sec := range strings.Split(section, "|") {
+		sec = strings.TrimSpace(sec)
+		if sec == "" {
+			continue
+		}
+		ok, err := s.checkSectionAccess(r.Context(), r, sec)
+		if err != nil {
+			writeInternalJSONError(w, r, "request failed", err)
+			return false
+		}
+		if ok {
+			allowed = true
+			break
+		}
 	}
 	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden: insufficient permissions for section " + section})
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden: insufficient permissions for section " + strings.ReplaceAll(section, "|", " or ")})
 		return false
 	}
 	return true
@@ -378,8 +386,13 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 	// Validate structured files before committing the restore
 	switch {
 	case (path.Dir(cleanPath) == "site/schemas" || path.Dir(cleanPath) == "schemas") && (strings.HasSuffix(cleanPath, ".yaml") || strings.HasSuffix(cleanPath, ".yml")):
-		if _, err := content.ParseSchema(oldFC.Content); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot restore invalid schema YAML: " + err.Error()})
+		fileSlug := strings.TrimSuffix(strings.TrimSuffix(path.Base(cleanPath), ".yaml"), ".yml")
+		if _, errStatus, errMsg, errLine := s.validateSchemaSaveOrRestore(r.Context(), r, fileSlug, oldFC.Content); errStatus != 0 {
+			resp := map[string]any{"ok": false, "error": "cannot restore invalid schema YAML: " + errMsg}
+			if errLine > 0 {
+				resp["line"] = errLine
+			}
+			writeJSON(w, errStatus, resp)
 			return
 		}
 	case (strings.HasPrefix(cleanPath, "site/components/") || strings.HasPrefix(cleanPath, "site/widgets/")) && strings.HasSuffix(strings.ToLower(cleanPath), ".ts"):

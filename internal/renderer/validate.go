@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"html/template"
 	"os"
@@ -12,6 +13,25 @@ import (
 
 	"buddha-cms/internal/content"
 )
+
+const (
+	maxValidationOutputBytes       = 64 << 10
+	maxValidationEntitiesPerSchema = 5
+)
+
+var errValidationOutputLimit = errors.New("template output exceeded 64 KiB validation limit")
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buf.Len()+len(p) > l.max {
+		return 0, errValidationOutputLimit
+	}
+	return l.buf.Write(p)
+}
 
 // TemplateValidationResult reports whether a Go html/template parses, validates against content schemas, and executes cleanly.
 type TemplateValidationResult struct {
@@ -99,7 +119,7 @@ func (r *Renderer) ValidateTemplate(templatesDir, relPath, src string, site *con
 	}
 
 	data := r.buildValidationData(cleanRel, site)
-	var buf bytes.Buffer
+	buf := &limitedBuffer{max: maxValidationOutputBytes}
 
 	// Blocks and layout partials (header/footer) use {{define "..."}} so execute the defined template name if present
 	execName := baseName
@@ -114,7 +134,14 @@ func (r *Renderer) ValidateTemplate(templatesDir, relPath, src string, site *con
 		execName = "site_footer"
 	}
 
-	if err := parsed.ExecuteTemplate(&buf, execName, data); err != nil {
+	if err := parsed.ExecuteTemplate(buf, execName, data); err != nil {
+		if errors.Is(err, errValidationOutputLimit) {
+			return TemplateValidationResult{
+				OK:    false,
+				Phase: "execute",
+				Error: errValidationOutputLimit.Error(),
+			}
+		}
 		return TemplateValidationResult{
 			OK:    false,
 			Phase: "execute",
@@ -123,7 +150,7 @@ func (r *Renderer) ValidateTemplate(templatesDir, relPath, src string, site *con
 		}
 	}
 
-	preview := buf.String()
+	preview := buf.buf.String()
 	if len(preview) > 2000 {
 		preview = preview[:2000] + "\n..."
 	}
@@ -192,18 +219,43 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 	}
 
 	entitiesByType := make(map[string][]*content.Entity, len(schemas))
+	cappedEntities := make(map[string]map[string]*content.Entity, len(schemas))
+	cappedLists := make(map[string][]*content.Entity, len(schemas))
 	for _, sc := range schemas {
 		if sc == nil || sc.IsSingleton() {
 			continue
 		}
+		var list []*content.Entity
 		if site != nil && len(site.EntityLists[sc.Name]) > 0 {
-			entitiesByType[sc.Name] = site.EntitiesByTypeAndLang(sc.Name, lang)
-			if len(entitiesByType[sc.Name]) == 0 {
-				entitiesByType[sc.Name] = site.EntityLists[sc.Name]
+			list = site.EntitiesByTypeAndLang(sc.Name, lang)
+			if len(list) == 0 {
+				list = site.EntityLists[sc.Name]
+			}
+			if len(list) > maxValidationEntitiesPerSchema {
+				list = list[:maxValidationEntitiesPerSchema]
 			}
 		} else {
-			entitiesByType[sc.Name] = []*content.Entity{sampleEntityForSchema(sc, lang)}
+			list = []*content.Entity{sampleEntityForSchema(sc, lang)}
 		}
+		entitiesByType[sc.Name] = list
+		cappedLists[sc.Name] = list
+		entMap := make(map[string]*content.Entity, len(list))
+		for _, e := range list {
+			if e != nil {
+				entMap[e.ID] = e
+			}
+		}
+		cappedEntities[sc.Name] = entMap
+	}
+	cappedSite := &content.SiteData{
+		Settings:    settings,
+		Schemas:     schemas,
+		Entities:    cappedEntities,
+		EntityLists: cappedLists,
+	}
+	if site != nil {
+		cappedSite.SchemasByName = site.SchemasByName
+		cappedSite.SchemasByFolder = site.SchemasByFolder
 	}
 
 	if relPath == "layout.html" || relPath == "header.html" || relPath == "footer.html" {
@@ -226,10 +278,6 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 	}
 
 	if relPath == "index.html" {
-		s := site
-		if s == nil {
-			s = &content.SiteData{Settings: settings, Schemas: schemas}
-		}
 		return struct {
 			Site     *content.SiteData
 			Entities map[string][]*content.Entity
@@ -237,7 +285,7 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 			Labels   UILabels
 			IsDraft  bool
 		}{
-			Site:     s,
+			Site:     cappedSite,
 			Entities: entitiesByType,
 			Lang:     lang,
 			Labels:   labels,
@@ -281,7 +329,7 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 				Labels      UILabels
 				IsDraft     bool
 			}{
-				Site:        site,
+				Site:        cappedSite,
 				Schema:      sc,
 				Items:       entitiesByType[sc.Name],
 				Title:       sc.OverviewTitle(lang),
@@ -340,7 +388,7 @@ func (r *Renderer) buildValidationData(relPath string, site *content.SiteData) a
 		}
 		return map[string]any{
 			"Block":    blk,
-			"Site":     site,
+			"Site":     cappedSite,
 			"Entities": entitiesByType,
 			"Lang":     lang,
 			"Labels":   labels,

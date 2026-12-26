@@ -100,3 +100,24 @@ func TestBuildFormsStorageFromEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateAPISecrets(t *testing.T) {
+	valid32 := strings.Repeat("a", minAPISecretLen)
+	short31 := strings.Repeat("a", minAPISecretLen-1)
+
+	if err := validateAPISecrets("", ""); err == nil {
+		t.Fatal("expected empty ALTCHA_HMAC_SECRET to be rejected")
+	}
+	if err := validateAPISecrets(short31, ""); err == nil {
+		t.Fatal("expected short ALTCHA_HMAC_SECRET to be rejected")
+	}
+	if err := validateAPISecrets(valid32, short31); err == nil {
+		t.Fatal("expected short FORM_RESULTS_SECRET to be rejected")
+	}
+	if err := validateAPISecrets(valid32, ""); err != nil {
+		t.Fatalf("expected valid ALTCHA_HMAC_SECRET with empty FORM_RESULTS_SECRET to pass, got %v", err)
+	}
+	if err := validateAPISecrets(valid32, valid32); err != nil {
+		t.Fatalf("expected both valid 32-char secrets to pass, got %v", err)
+	}
+}

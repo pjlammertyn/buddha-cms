@@ -207,6 +207,9 @@ func parseWidgetBuilderEndpoint(rawURL string) (*http.Client, string, error) {
 			return nil, "", errors.New("widget builder unix socket path is empty")
 		}
 		client := &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 			Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					var d net.Dialer
@@ -223,7 +226,11 @@ func parseWidgetBuilderEndpoint(rawURL string) (*http.Client, string, error) {
 	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, "", fmt.Errorf("widget builder URL must use unix://, http://, or https://: %q", trimmed)
 	}
-	return &http.Client{}, strings.TrimRight(trimmed, "/") + "/build", nil
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, strings.TrimRight(trimmed, "/") + "/build", nil
 }
 
 // callRemoteWidgetBuild asks the isolated, secret-less widget-builder sidecar to run Vite build.

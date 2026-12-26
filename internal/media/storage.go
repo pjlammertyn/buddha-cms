@@ -30,6 +30,15 @@ type Storage interface {
 	DeleteMedia(ctx context.Context, folderSlug string, filenames []string) error
 }
 
+func newS3HTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // StorageConfig configures the active media storage backend.
 type StorageConfig struct {
 	Mode          string // "local" (default), "git", "s3", or "sftp"
@@ -101,7 +110,7 @@ func NewStorage(cfg StorageConfig) (Storage, error) {
 			SecretKey:     cfg.S3SecretKey,
 			Prefix:        prefix,
 			PublicBaseURL: strings.TrimRight(cfg.PublicBaseURL, "/"),
-			Client:        &http.Client{Timeout: 30 * time.Second},
+			Client:        newS3HTTPClient(),
 		}, nil
 
 	case "sftp":
@@ -360,7 +369,7 @@ func (s *S3Storage) StoreVariants(ctx context.Context, folderSlug string, varian
 	}
 	client := s.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = newS3HTTPClient()
 	}
 	for _, v := range variants {
 		if v.Width <= 0 || len(v.Content) == 0 {
@@ -395,7 +404,7 @@ func (s *S3Storage) StoreFile(ctx context.Context, folderSlug, filename, content
 	}
 	client := s.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = newS3HTTPClient()
 	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
@@ -429,7 +438,7 @@ func (s *S3Storage) DeleteMedia(ctx context.Context, folderSlug string, filename
 	}
 	client := s.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = newS3HTTPClient()
 	}
 	for _, cleanName := range cleanNames {
 		key := path.Join(s.Prefix, cleanFolder, cleanName)

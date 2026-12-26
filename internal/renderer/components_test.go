@@ -461,6 +461,54 @@ body: "Markdown **bold** body."
 	}
 }
 
+func TestLitComponentStripsUnsafeAndDataCMSAttrs(t *testing.T) {
+	tmpRoot := t.TempDir()
+	tmplDir := filepath.Join(tmpRoot, "site", "templates")
+	widgetDir := filepath.Join(tmpRoot, "site", "widgets", "safe-card")
+	for _, d := range []string{tmplDir, widgetDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmplDir, "layout.html"), []byte(`<html><body>{{.BodyHTML}}</body></html>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmplDir, "page.html"), []byte(`{{.Current.ContentHTML}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(widgetDir, "safe-card.ts"), []byte(`import { LitElement } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+@customElement('safe-card')
+export class SafeCard extends LitElement {
+  @property({ type: String }) title = '';
+  @property({ type: String }) onclick = '';
+  @property({ type: String }) onfocus = '';
+  @property({ type: String }) style = '';
+  @property({ type: String }) srcdoc = '';
+  @property({ type: String, attribute: 'data-cms-edit' }) cmsEdit = '';
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(tmplDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.RenderMarkdown(`<safe-card title="OK" onclick="alert(1)" onfocus="alert(2)" style="color:red" srcdoc="<script>" data-cms-edit="/admin/x"></safe-card>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if !strings.Contains(s, `title="OK"`) {
+		t.Fatalf("expected safe title attr preserved, got:\n%s", s)
+	}
+	for _, forbidden := range []string{"onclick", "onfocus", "style=", "srcdoc", "data-cms-edit"} {
+		if strings.Contains(s, forbidden) {
+			t.Fatalf("expected unsafe attr %q stripped, got:\n%s", forbidden, s)
+		}
+	}
+}
+
 func TestResolveFrontendRootSkipsDistOnlySiteFrontend(t *testing.T) {
 	siteRoot := t.TempDir()
 	distManifestDir := filepath.Join(siteRoot, "frontend", "dist", ".vite")

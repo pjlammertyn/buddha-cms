@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"net/url"
@@ -9,6 +10,16 @@ import (
 
 	"buddha-cms/internal/content"
 )
+
+func safeInlineJSString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	out := strings.ReplaceAll(string(b), "\u2028", `\u2028`)
+	out = strings.ReplaceAll(out, "\u2029", `\u2029`)
+	return out
+}
 
 // formatVisualLabel turns a snake_case or kebab-case identifier (e.g. "quick_actions", "hero")
 // into a clean Title Case label (e.g. "Quick Actions", "Hero").
@@ -370,17 +381,17 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang, adminOrigin, scriptNonce st
 (function () {
   if (window.__cmsVisualEditInit) return;
   window.__cmsVisualEditInit = true;
-  const ADMIN_ORIGIN = %q;
+  const ADMIN_ORIGIN = %s;
   const L = {
-    editContent: %q,
-    editMetadata: %q,
-    editSEO: %q,
-    editComponent: %q,
-    editTemplate: %q,
-    adminDashboard: %q,
-    hideOverlay: %q,
-    showOverlay: %q,
-    moreActions: %q
+    editContent: %s,
+    editMetadata: %s,
+    editSEO: %s,
+    editComponent: %s,
+    editTemplate: %s,
+    adminDashboard: %s,
+    hideOverlay: %s,
+    showOverlay: %s,
+    moreActions: %s
   };
   const STORAGE_KEY = 'cms_draft_visual_edit_hidden';
   let hidden = false;
@@ -398,7 +409,10 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang, adminOrigin, scriptNonce st
   const editLink = document.createElement('a');
   editLink.className = 'cms-ve-btn';
   editLink.setAttribute('data-no-router', '');
-  editLink.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg><span>' + L.editContent + '</span>';
+  editLink.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>';
+  const editLabel = document.createElement('span');
+  editLabel.textContent = L.editContent;
+  editLink.appendChild(editLabel);
 
   const dotsBtn = document.createElement('button');
   dotsBtn.type = 'button';
@@ -419,7 +433,10 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang, adminOrigin, scriptNonce st
   const restoreBtn = document.createElement('button');
   restoreBtn.type = 'button';
   restoreBtn.className = 'cms-ve-restore';
-  restoreBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg><span>' + L.showOverlay + '</span>';
+  restoreBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>';
+  const restoreLabel = document.createElement('span');
+  restoreLabel.textContent = L.showOverlay;
+  restoreBtn.appendChild(restoreLabel);
 
   const veStyle = document.querySelector('style[data-cms-ve]');
   if (veStyle && veStyle.parentElement !== document.head) {
@@ -591,5 +608,15 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang, adminOrigin, scriptNonce st
   });
 })();
 </script>
-`, nonceAttr, strings.TrimRight(strings.TrimSpace(adminOrigin), "/"), l.EditContent, l.EditMetadata, l.EditSEO, l.EditComponent, l.EditTemplate, l.AdminDashboard, l.HideOverlay, l.ShowOverlay, l.MoreActions)
+`, nonceAttr,
+		safeInlineJSString(strings.TrimRight(strings.TrimSpace(adminOrigin), "/")),
+		safeInlineJSString(l.EditContent),
+		safeInlineJSString(l.EditMetadata),
+		safeInlineJSString(l.EditSEO),
+		safeInlineJSString(l.EditComponent),
+		safeInlineJSString(l.EditTemplate),
+		safeInlineJSString(l.AdminDashboard),
+		safeInlineJSString(l.HideOverlay),
+		safeInlineJSString(l.ShowOverlay),
+		safeInlineJSString(l.MoreActions))
 }

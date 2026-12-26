@@ -31,33 +31,33 @@ import (
 )
 
 type cmsServer struct {
-	store               gitstore.Provider
-	rend                *renderer.Renderer
-	auth                *auth.Authenticator
-	mediaStore          media.Storage
-	formsStore          forms.Storage
-	draftBranch         string
-	liveBranch          string
-	frontendDir         string
-	templatesDir        string
-	pagefindOutDir      string
-	siteAPIURL          string
-	botAPIURL           string
-	liveAPIURL          string
-	liveAPISecret       string
-	draftAPISecret      string
+	store                 gitstore.Provider
+	rend                  *renderer.Renderer
+	auth                  *auth.Authenticator
+	mediaStore            media.Storage
+	formsStore            forms.Storage
+	draftBranch           string
+	liveBranch            string
+	frontendDir           string
+	templatesDir          string
+	pagefindOutDir        string
+	siteAPIURL            string
+	botAPIURL             string
+	liveAPIURL            string
+	liveAPISecret         string
+	draftAPISecret        string
 	adminHost             string
 	previewHost           string
 	allowSingleOriginAuth bool
 	devReload             bool
-	aiBotEnabled        bool
-	clientRouterEnabled bool
-	draftPreviewPublic  bool
-	trustedProxies      []*net.IPNet
-	widgetBuildDisabled bool
-	widgetBuilderURL    string
-	widgetBuilderToken  string
-	searchSync          *searchRebuilder
+	aiBotEnabled          bool
+	clientRouterEnabled   bool
+	draftPreviewPublic    bool
+	trustedProxies        []*net.IPNet
+	widgetBuildDisabled   bool
+	widgetBuilderURL      string
+	widgetBuilderToken    string
+	searchSync            *searchRebuilder
 
 	rendMu      sync.RWMutex
 	rendModTime time.Time
@@ -499,6 +499,13 @@ func buildProviderFromEnv(siteDir, liveBranch string, batchCfg gitstore.BatchCon
 	return gitstore.NewSitePrefixProvider(remote, sitePrefix), nil
 }
 
+func defaultDraftIndexDBPath() string {
+	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
+		return filepath.Join(cacheDir, "buddha-cms", "draft-index.db")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("buddha-cms-%d", os.Getuid()), "draft-index.db")
+}
+
 func envOrDefault(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -641,7 +648,7 @@ func main() {
 	oidcEnabled := flag.Bool("oidc", strings.EqualFold(os.Getenv("OIDC_ENABLED"), "true"), "Enable OIDC authentication (e.g. Entra ID) and claim-based RBAC for CMS Admin")
 	allowInsecureDevAuth := flag.Bool("allow-insecure-dev-auth", strings.EqualFold(os.Getenv("CMS_ALLOW_INSECURE_DEV_AUTH"), "true"), "Explicitly allow running cmd/cms without OIDC against a remote Git provider (dev/test only)")
 	allowSingleOriginAuth := flag.Bool("allow-single-origin-auth", strings.EqualFold(os.Getenv("CMS_ALLOW_SINGLE_ORIGIN_AUTH"), "true"), "Explicitly allow single-origin Draft preview + Admin when OIDC is enabled (templates/widgets editors share session origin with /api/review/publish)")
-	draftIndexDB := flag.String("draft-index-db", envOrDefault("DRAFT_INDEX_DB", filepath.Join(os.TempDir(), "buddha-cms-draft-index.db")), "Path to local SQLite WAL+FTS5 Draft metadata/body index (set 'off' to disable)")
+	draftIndexDB := flag.String("draft-index-db", envOrDefault("DRAFT_INDEX_DB", defaultDraftIndexDBPath()), "Path to local SQLite WAL+FTS5 Draft metadata/body index (set 'off' to disable)")
 	pagefindAuto := flag.Bool("pagefind-auto", !strings.EqualFold(os.Getenv("PAGEFIND_AUTO_REBUILD"), "false"), "Automatically rebuild dirty Pagefind search scopes on Draft saves/uploads")
 	pagefindOutDir := flag.String("pagefind-out", envOrDefault("PAGEFIND_OUT_DIR", "./dist"), "Output directory containing pagefind/ indexes for Draft")
 	siteAPIURL := flag.String("site-api-url", os.Getenv("SITE_API_URL"), "Base URL of the separate cmd/api service (used by Draft Admin for Draft form submissions and local dev /api/* proxying)")
@@ -916,35 +923,35 @@ func main() {
 	}
 
 	srv := &cmsServer{
-		store:               store,
-		draftIndex:          draftIdx,
-		collab:              newCollabHub(),
-		rend:                rend,
-		auth:                authn,
-		mediaStore:          mediaStore,
-		formsStore:          formsStore,
-		draftBranch:         draftBranch,
-		liveBranch:          liveBranch,
-		frontendDir:         "./frontend/dist",
-		templatesDir:        siteTemplatesDir,
-		pagefindOutDir:      *pagefindOutDir,
-		siteAPIURL:          *siteAPIURL,
-		botAPIURL:           *botAPIURL,
-		liveAPIURL:          *liveAPIURL,
-		liveAPISecret:       *liveAPISecret,
-		draftAPISecret:      *draftAPISecret,
+		store:                 store,
+		draftIndex:            draftIdx,
+		collab:                newCollabHub(),
+		rend:                  rend,
+		auth:                  authn,
+		mediaStore:            mediaStore,
+		formsStore:            formsStore,
+		draftBranch:           draftBranch,
+		liveBranch:            liveBranch,
+		frontendDir:           "./frontend/dist",
+		templatesDir:          siteTemplatesDir,
+		pagefindOutDir:        *pagefindOutDir,
+		siteAPIURL:            *siteAPIURL,
+		botAPIURL:             *botAPIURL,
+		liveAPIURL:            *liveAPIURL,
+		liveAPISecret:         *liveAPISecret,
+		draftAPISecret:        *draftAPISecret,
 		adminHost:             *adminHost,
 		previewHost:           *previewHost,
 		allowSingleOriginAuth: *allowSingleOriginAuth,
-		devReload:           *devMode,
-		aiBotEnabled:        *aiBotEnabled,
-		clientRouterEnabled: *clientRouterEnabled,
-		draftPreviewPublic:  *draftPreviewPublic,
-		trustedProxies:      trustedProxies,
-		widgetBuildDisabled: !*widgetBuildEnabled,
-		widgetBuilderURL:    strings.TrimSpace(*widgetBuilderURL),
-		widgetBuilderToken:  strings.TrimSpace(*widgetBuilderToken),
-		rendModTime:         maxMtimeInPaths(siteTemplatesDir, filepath.Join(*siteDir, "components"), filepath.Join(*siteDir, "widgets"), filepath.Join(*siteDir, "forms"), "./frontend/templates_admin", "./frontend/src/components", "./frontend/dist/.vite/manifest.json"),
+		devReload:             *devMode,
+		aiBotEnabled:          *aiBotEnabled,
+		clientRouterEnabled:   *clientRouterEnabled,
+		draftPreviewPublic:    *draftPreviewPublic,
+		trustedProxies:        trustedProxies,
+		widgetBuildDisabled:   !*widgetBuildEnabled,
+		widgetBuilderURL:      strings.TrimSpace(*widgetBuilderURL),
+		widgetBuilderToken:    strings.TrimSpace(*widgetBuilderToken),
+		rendModTime:           maxMtimeInPaths(siteTemplatesDir, filepath.Join(*siteDir, "components"), filepath.Join(*siteDir, "widgets"), filepath.Join(*siteDir, "forms"), "./frontend/templates_admin", "./frontend/src/components", "./frontend/dist/.vite/manifest.json"),
 	}
 	srv.configureRenderer(rend)
 	if isRemoteGitStore(store) {

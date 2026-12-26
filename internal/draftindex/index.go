@@ -118,12 +118,16 @@ func Open(dbPath string) (*Index, error) {
 	if p == "" {
 		return nil, errors.New("draftindex: dbPath is required")
 	}
-	if p != ":memory:" && !strings.HasPrefix(p, "file::memory:") {
+	isMemory := p == ":memory:" || strings.HasPrefix(p, "file::memory:")
+	if !isMemory {
 		dir := filepath.Dir(p)
 		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o750); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("draftindex: create sqlite directory: %w", err)
 			}
+		}
+		if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("draftindex: refusing to open symlink %s", p)
 		}
 	}
 
@@ -149,6 +153,19 @@ func Open(dbPath string) (*Index, error) {
 	if _, err := db.Exec(schemaDDL); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("draftindex: init sqlite schema: %w", err)
+	}
+
+	if !isMemory {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			_ = db.Close()
+			return nil, fmt.Errorf("draftindex: chmod sqlite db: %w", err)
+		}
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if err := os.Chmod(p+suffix, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+				_ = db.Close()
+				return nil, fmt.Errorf("draftindex: chmod sqlite sidecar %s: %w", suffix, err)
+			}
+		}
 	}
 
 	return &Index{db: db}, nil

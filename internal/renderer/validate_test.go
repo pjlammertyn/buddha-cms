@@ -165,3 +165,21 @@ func TestValidateTemplateSchemaFields(t *testing.T) {
 		t.Fatalf("expected 2 schema issues on lines 2 and 3, got %+v", resMulti)
 	}
 }
+
+func TestValidateTemplateAbortsAboveOutputLimit(t *testing.T) {
+	tmplDir := filepath.Join("..", "..", "testdata", "site", "templates")
+	r, err := New(tmplDir)
+	if err != nil {
+		t.Fatalf("New renderer failed: %v", err)
+	}
+	site := &content.SiteData{
+		Settings: content.DefaultSettings(),
+	}
+	// Repeat a 1 KiB literal 70 times inside range over a string slice built via nested loops or literal text.
+	chunk := strings.Repeat("X", 1024)
+	src := strings.Repeat(chunk, 70)
+	res := r.ValidateTemplate(tmplDir, "doctor.html", src, site)
+	if res.OK || !strings.Contains(res.Error, errValidationOutputLimit.Error()) {
+		t.Fatalf("expected output limit error (%q), got %+v", errValidationOutputLimit.Error(), res)
+	}
+}

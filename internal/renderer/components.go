@@ -560,7 +560,7 @@ func (r *Renderer) renderLitComponent(name, tagName string, props map[string]any
 			continue
 		}
 		attr := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(k)), "_", "-")
-		if !validHTMLAttrNameRegex.MatchString(attr) {
+		if !validHTMLAttrNameRegex.MatchString(attr) || !isSafeCustomElementAttr(attr) || strings.HasPrefix(attr, "data-cms-") {
 			continue
 		}
 		attrs.WriteString(fmt.Sprintf(` %s="%s"`, attr, html.EscapeString(valStr)))

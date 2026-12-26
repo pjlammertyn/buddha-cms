@@ -207,3 +207,19 @@ func TestBuildManifestWithMediaDirIndexesReferencedDocsInGlobalOnly(t *testing.T
 		t.Fatalf("media scope should remain metadata-only, got content: %q", mediaRec.Content)
 	}
 }
+
+func TestSanitizedPagefindEnvExcludesSecrets(t *testing.T) {
+	t.Setenv("GIT_TOKEN", "secret-git-token")
+	t.Setenv("OIDC_SESSION_SECRET", "secret-oidc-session-key")
+
+	env := sanitizedPagefindEnv()
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "GIT_TOKEN") || strings.Contains(joined, "OIDC_SESSION_SECRET") {
+		t.Fatalf("expected secrets excluded from Pagefind env, got: %q", joined)
+	}
+	for _, required := range []string{"PATH=", "HOME=/tmp", "TMPDIR=", "NODE_ENV=production"} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("expected %q in sanitized Pagefind env, got: %q", required, joined)
+		}
+	}
+}

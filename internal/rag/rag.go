@@ -104,15 +104,23 @@ type SourceRef struct {
 }
 
 var (
-	componentBlockRe = regexp.MustCompile(`(?m):::component:([a-z0-9_]+)[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*:::[ \t]*$`)
-	mdHeadingRe      = regexp.MustCompile(`(?m)^(#{2,3})\s+(.+?)\s*$`)
-	mdLinkRe         = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
-	mdSyntaxRe       = regexp.MustCompile(`[#*_` + "`" + `>|]+`)
-	multiSpaceRe     = regexp.MustCompile(`\s+`)
-	phoneRe          = regexp.MustCompile(`(?:\+\d{1,3}|0)\s*\d[\d\s./-]{5,12}\d`)
-	euroPriceRe      = regexp.MustCompile(`€\s*\d+(?:[.,]\d+)?`)
-	answerURLRe      = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"'\)\]]+`)
+	componentBlockRe     = regexp.MustCompile(`(?m):::component:([a-z0-9_]+)[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*:::[ \t]*$`)
+	mdHeadingRe          = regexp.MustCompile(`(?m)^(#{2,3})\s+(.+?)\s*$`)
+	mdLinkRe             = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+	mdSyntaxRe           = regexp.MustCompile(`[#*_` + "`" + `>|]+`)
+	multiSpaceRe         = regexp.MustCompile(`\s+`)
+	phoneRe              = regexp.MustCompile(`(?:\+\d{1,3}|0)\s*\d[\d\s./-]{5,12}\d`)
+	euroPriceRe          = regexp.MustCompile(`€\s*\d+(?:[.,]\d+)?`)
+	answerURLRe          = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"'\)\]]+`)
+	promptDelimiterTagRe = regexp.MustCompile(`(?i)</?\s*(?:sources|visitor_question)\b[^>]*>`)
 )
+
+func sanitizePromptData(s string) string {
+	return promptDelimiterTagRe.ReplaceAllStringFunc(s, func(m string) string {
+		m = strings.ReplaceAll(m, "<", "[")
+		return strings.ReplaceAll(m, ">", "]")
+	})
+}
 
 // Generic Dutch + English grammatical stopwords filtered during BM25 indexing/querying.
 var baseStopwords = map[string]bool{
@@ -917,10 +925,15 @@ STRICT RULES (NEVER VIOLATE):
 	var sb strings.Builder
 	sb.WriteString("<sources>\n")
 	for i, h := range hits {
-		fmt.Fprintf(&sb, "[BRON %d] Titel: %s | URL: %s\n%s\n\n", i+1, h.Chunk.Title, h.Chunk.URL, h.Chunk.Text)
+		fmt.Fprintf(&sb, "[BRON %d] Titel: %s | URL: %s\n%s\n\n",
+			i+1,
+			sanitizePromptData(h.Chunk.Title),
+			sanitizePromptData(h.Chunk.URL),
+			sanitizePromptData(h.Chunk.Text),
+		)
 	}
 	sb.WriteString("</sources>\n\n<visitor_question>\n")
-	sb.WriteString(strings.TrimSpace(question))
+	sb.WriteString(sanitizePromptData(strings.TrimSpace(question)))
 	sb.WriteString("\n</visitor_question>")
 	return systemPrompt, sb.String()
 }
@@ -967,30 +980,32 @@ func VerifyAnswerWithConfig(answer string, hits []SearchHit, allowedPhones, allo
 	}
 
 	var corpus strings.Builder
-	var urlCorpus strings.Builder
+	chunkDigits := make([]string, 0, len(hits))
+	allowedURLSet := make(map[string]bool)
 	for _, h := range hits {
+		chunkText := h.Chunk.Title + " " + h.Chunk.Text
 		corpus.WriteString(" ")
-		corpus.WriteString(h.Chunk.Title)
-		corpus.WriteString(" ")
-		corpus.WriteString(h.Chunk.Text)
-		if h.Chunk.URL != "" {
-			urlCorpus.WriteString(" ")
-			urlCorpus.WriteString(normalizeURLForVerify(h.Chunk.URL))
+		corpus.WriteString(chunkText)
+		if d := normalizeDigits(chunkText); d != "" {
+			chunkDigits = append(chunkDigits, d)
 		}
-		for _, u := range answerURLRe.FindAllString(h.Chunk.Title+" "+h.Chunk.Text, -1) {
-			urlCorpus.WriteString(" ")
-			urlCorpus.WriteString(normalizeURLForVerify(u))
+		if h.Chunk.URL != "" {
+			if norm := normalizeURLForVerify(h.Chunk.URL); norm != "" {
+				allowedURLSet[norm] = true
+			}
+		}
+		for _, u := range answerURLRe.FindAllString(chunkText, -1) {
+			if norm := normalizeURLForVerify(u); norm != "" {
+				allowedURLSet[norm] = true
+			}
 		}
 	}
 	for _, au := range allowedURLs {
 		if norm := normalizeURLForVerify(au); norm != "" {
-			urlCorpus.WriteString(" ")
-			urlCorpus.WriteString(norm)
+			allowedURLSet[norm] = true
 		}
 	}
 	corpusRaw := corpus.String()
-	corpusDigits := normalizeDigits(corpusRaw)
-	urlCorpusNorm := urlCorpus.String()
 
 	trusted := make(map[string]bool, len(allowedPhones)+2)
 	trusted["112"] = true
@@ -1001,7 +1016,7 @@ func VerifyAnswerWithConfig(answer string, hits []SearchHit, allowedPhones, allo
 		}
 	}
 
-	// 1. Every phone number in the LLM answer must appear in the retrieved chunks or trusted site phones
+	// 1. Every phone number in the LLM answer must appear within a single retrieved chunk or trusted site phones
 	for _, ph := range phoneRe.FindAllString(trimmed, -1) {
 		digits := normalizeDigits(ph)
 		if len(digits) < 6 {
@@ -1010,7 +1025,14 @@ func VerifyAnswerWithConfig(answer string, hits []SearchHit, allowedPhones, allo
 		if trusted[digits] {
 			continue
 		}
-		if !strings.Contains(corpusDigits, digits) {
+		foundInChunk := false
+		for _, cd := range chunkDigits {
+			if strings.Contains(cd, digits) {
+				foundInChunk = true
+				break
+			}
+		}
+		if !foundInChunk {
 			return "", false
 		}
 	}
@@ -1024,13 +1046,23 @@ func VerifyAnswerWithConfig(answer string, hits []SearchHit, allowedPhones, allo
 		}
 	}
 
-	// 3. Every URL in the LLM answer must appear in the retrieved chunks or allowedURLs
+	// 3. Every URL in the LLM answer must exactly match an allowed URL or be a path under it
 	for _, u := range answerURLRe.FindAllString(trimmed, -1) {
 		norm := normalizeURLForVerify(u)
 		if norm == "" {
 			continue
 		}
-		if !strings.Contains(urlCorpusNorm, norm) {
+		if allowedURLSet[norm] {
+			continue
+		}
+		matchedPrefix := false
+		for allowed := range allowedURLSet {
+			if strings.HasPrefix(norm, allowed+"/") {
+				matchedPrefix = true
+				break
+			}
+		}
+		if !matchedPrefix {
 			return "", false
 		}
 	}

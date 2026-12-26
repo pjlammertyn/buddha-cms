@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"path"
 	"slices"
@@ -63,10 +64,20 @@ func mcpTextResult(text string, isError bool) map[string]any {
 	return res
 }
 
+func mcpInternalError(r *http.Request, op string, err error) map[string]any {
+	if r != nil {
+		log.Printf("mcp: internal error (%s %s) %s: %v", r.Method, r.URL.Path, op, err)
+	} else {
+		log.Printf("mcp: internal error %s: %v", op, err)
+	}
+	return mcpTextResult(op+" failed", true)
+}
+
 func mcpJSONResult(v any) map[string]any {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return mcpTextResult("marshal error: "+err.Error(), true)
+		log.Printf("mcp: marshal error: %v", err)
+		return mcpTextResult("marshal error", true)
 	}
 	return mcpTextResult(string(b), false)
 }
@@ -274,7 +285,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 	case "list_schemas":
 		schemas, err := s.loadDraftSchemas(ctx)
 		if err != nil {
-			return mcpTextResult("load schemas failed: "+err.Error(), true)
+			return mcpInternalError(r, "load schemas", err)
 		}
 		visible := s.filterVisibleSchemas(ctx, r, schemas)
 		return mcpJSONResult(visible)
@@ -287,7 +298,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		site, err := s.loadDraftSiteOnly(ctx)
 		if err != nil {
-			return mcpTextResult("load site failed: "+err.Error(), true)
+			return mcpInternalError(r, "load site", err)
 		}
 		type itemSummary struct {
 			Slug  string `json:"slug"`
@@ -314,7 +325,10 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		fc, err := s.store.GetFile(ctx, s.draftBranch, repoPath)
 		if err != nil {
-			return mcpTextResult("read content failed: "+err.Error(), true)
+			if errors.Is(err, gitstore.ErrNotFound) {
+				return mcpTextResult("content not found", true)
+			}
+			return mcpInternalError(r, "read content", err)
 		}
 		sha := strings.TrimSpace(fc.SHA)
 		if sha == "" {
@@ -325,11 +339,11 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		fmBytes, mdBody, err := content.SplitFrontmatter(fc.Content)
 		if err != nil {
-			return mcpTextResult("parse entity failed: "+err.Error(), true)
+			return mcpInternalError(r, "parse entity", err)
 		}
 		var fm map[string]any
 		if err := yaml.Unmarshal(fmBytes, &fm); err != nil {
-			return mcpTextResult("parse frontmatter failed: "+err.Error(), true)
+			return mcpInternalError(r, "parse frontmatter", err)
 		}
 		return mcpJSONResult(map[string]any{
 			"path":        repoPath,
@@ -362,7 +376,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			outBytes, err = content.SerializeMarkdown(fm, body)
 		}
 		if err != nil {
-			return mcpTextResult("serialize content failed: "+err.Error(), true)
+			return mcpInternalError(r, "serialize content", err)
 		}
 
 		// Validate candidate against schema + relational links before committing to Draft
@@ -373,17 +387,17 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			}
 			site, err := s.loadDraftSiteOnly(ctx)
 			if err != nil {
-				return mcpTextResult("load Draft snapshot failed: "+err.Error(), true)
+				return mcpInternalError(r, "load Draft snapshot", err)
 			}
 			if site.Settings.DefaultLanguage != parsedSettings.DefaultLanguage ||
 				!slices.Equal(site.Settings.Languages, parsedSettings.Languages) {
 				_, rawFiles, err := s.loadDraftSite(ctx)
 				if err != nil {
-					return mcpTextResult("load Draft snapshot failed: "+err.Error(), true)
+					return mcpInternalError(r, "load Draft snapshot", err)
 				}
 				schemas, err := s.loadDraftSchemas(ctx)
 				if err != nil {
-					return mcpTextResult("load Draft schemas failed: "+err.Error(), true)
+					return mcpInternalError(r, "load Draft schemas", err)
 				}
 				candidate := make(map[string][]byte, len(rawFiles)+1)
 				for k, v := range rawFiles {
@@ -397,12 +411,12 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		} else {
 			site, err := s.loadDraftSiteOnly(ctx)
 			if err != nil {
-				return mcpTextResult("load Draft snapshot failed: "+err.Error(), true)
+				return mcpInternalError(r, "load Draft snapshot", err)
 			}
 			if s.draftIndex != nil && isRemoteGitStore(s.store) {
 				schemas, err := s.loadDraftSchemas(ctx)
 				if err != nil {
-					return mcpTextResult("load Draft schemas failed: "+err.Error(), true)
+					return mcpInternalError(r, "load Draft schemas", err)
 				}
 				if _, err := s.draftIndex.ValidateEntityUpsert(ctx, repoPath, outBytes, sc, schemas); err != nil {
 					return mcpTextResult("validation failed: "+err.Error(), true)
@@ -427,7 +441,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			if errors.Is(err, gitstore.ErrConflict) {
 				return mcpTextResult("conflict: file was modified since expected_sha "+expectedSHA+"; call get_content to reload the latest version before retrying", true)
 			}
-			return mcpTextResult("commit to Draft failed: "+err.Error(), true)
+			return mcpInternalError(r, "commit to Draft", err)
 		}
 		s.patchDraftCacheFile(repoPath, outBytes)
 		s.scheduleSearchRebuild(sc.Name)
@@ -459,7 +473,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		cleanSlug := strings.TrimSuffix(strings.TrimSpace(slug), ".md")
 		if refs, refErr := s.findMCPEntityReferences(ctx, sc.Name, cleanSlug); refErr != nil {
-			return mcpTextResult("referential integrity check failed: "+refErr.Error(), true)
+			return mcpInternalError(r, "referential integrity check", refErr)
 		} else if len(refs) > 0 {
 			return mcpTextResult(fmt.Sprintf("cannot delete %s/%s: still referenced by %s", sc.Name, cleanSlug, strings.Join(refs, ", ")), true)
 		}
@@ -468,7 +482,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			msg = fmt.Sprintf("mcp: delete %s (%s)", repoPath, s.currentUserEmail(r))
 		}
 		if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, []gitstore.BatchFile{{Path: repoPath, Delete: true}}, msg); err != nil {
-			return mcpTextResult("delete from Draft failed: "+err.Error(), true)
+			return mcpInternalError(r, "delete from Draft", err)
 		}
 		s.deleteDraftCacheFile(repoPath)
 		s.scheduleSearchRebuild(sc.Name)
@@ -485,7 +499,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		for _, dir := range []string{"site/templates", "site/components", "site/widgets", "templates"} {
 			paths, err := s.store.ListFiles(ctx, s.draftBranch, dir)
 			if err != nil && !errors.Is(err, gitstore.ErrNotFound) {
-				return mcpTextResult("list templates failed: "+err.Error(), true)
+				return mcpInternalError(r, "list templates", err)
 			}
 			for _, p := range paths {
 				isTmplDir := dir == "site/templates" || dir == "templates"
@@ -507,7 +521,10 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		fc, err := s.store.GetFile(ctx, s.draftBranch, rel)
 		if err != nil {
-			return mcpTextResult("read template failed: "+err.Error(), true)
+			if errors.Is(err, gitstore.ErrNotFound) {
+				return mcpTextResult("template not found", true)
+			}
+			return mcpInternalError(r, "read template", err)
 		}
 		return mcpJSONResult(map[string]any{"path": rel, "content": string(fc.Content)})
 
@@ -544,7 +561,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			msg = fmt.Sprintf("mcp: update template %s (%s)", rel, s.currentUserEmail(r))
 		}
 		if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, rel, []byte(src), msg); err != nil {
-			return mcpTextResult("save template failed: "+err.Error(), true)
+			return mcpInternalError(r, "save template", err)
 		}
 		s.syncLocalAssetAndReload(ctx, rel, []byte(src))
 		return mcpJSONResult(map[string]any{
@@ -572,7 +589,10 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			fc, err = s.store.GetFile(ctx, s.draftBranch, cssPath)
 		}
 		if err != nil {
-			return mcpTextResult("read "+cssPath+" failed: "+err.Error(), true)
+			if errors.Is(err, gitstore.ErrNotFound) {
+				return mcpTextResult("theme stylesheet not found", true)
+			}
+			return mcpInternalError(r, "read "+cssPath, err)
 		}
 		return mcpJSONResult(map[string]any{"path": cssPath, "theme": theme, "content": string(fc.Content)})
 
@@ -597,7 +617,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 			msg = fmt.Sprintf("mcp: update %s (%s)", cssPath, s.currentUserEmail(r))
 		}
 		if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cssPath, []byte(cssContent), msg); err != nil {
-			return mcpTextResult("save "+cssPath+" failed: "+err.Error(), true)
+			return mcpInternalError(r, "save "+cssPath, err)
 		}
 		s.syncLocalAssetAndReload(ctx, cssPath, []byte(cssContent))
 		return mcpJSONResult(map[string]any{
@@ -614,7 +634,7 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 		}
 		items, err := s.loadMediaManifest(ctx)
 		if err != nil {
-			return mcpTextResult("load media manifest failed: "+err.Error(), true)
+			return mcpInternalError(r, "load media manifest", err)
 		}
 		q := mcpStringArg(args, "query")
 		kind := mcpStringArg(args, "kind")
@@ -631,11 +651,11 @@ func (s *cmsServer) executeMCPTool(r *http.Request, name string, args map[string
 	case "get_draft_diff":
 		diff, err := s.filteredCMSDiffFiles(ctx)
 		if err != nil {
-			return mcpTextResult("compare branches failed: "+err.Error(), true)
+			return mcpInternalError(r, "compare branches", err)
 		}
 		diff, err = s.filterDiffForRequest(ctx, r, diff)
 		if err != nil {
-			return mcpTextResult("filter draft diff failed: "+err.Error(), true)
+			return mcpInternalError(r, "filter draft diff", err)
 		}
 		return mcpJSONResult(diff)
 
@@ -650,7 +670,8 @@ func (s *cmsServer) resolveMCPContentSchema(ctx context.Context, r *http.Request
 	}
 	schemas, err := s.loadDraftSchemas(ctx)
 	if err != nil {
-		return nil, "load schemas failed: " + err.Error()
+		log.Printf("mcp: load schemas failed: %v", err)
+		return nil, "load schemas failed"
 	}
 	sc := content.FindSchema(schemas, typ)
 	if sc == nil {
@@ -659,7 +680,8 @@ func (s *cmsServer) resolveMCPContentSchema(ctx context.Context, r *http.Request
 	if s.auth != nil && s.auth.Enabled() {
 		perms, err := s.loadAdminPermissions(ctx)
 		if err != nil {
-			return nil, "load permissions failed: " + err.Error()
+			log.Printf("mcp: load permissions failed: %v", err)
+			return nil, "load permissions failed"
 		}
 		claims := s.userClaims(r)
 		if !content.AllowContentTypeAccess(perms, sc, claims, requireWrite) {

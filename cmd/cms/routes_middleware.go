@@ -148,7 +148,7 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/schemas", requireRoleAPI(s.handleAdminListSchemas))
 	mux.HandleFunc("POST /api/admin/schemas/{name}", requireAPI(s.requireSectionAPI("schemas", s.handleAdminSaveSchema)))
 	mux.HandleFunc("GET /api/admin/templates", requireRoleAPI(s.handleAdminListTemplates))
-	mux.HandleFunc("POST /api/admin/templates/validate", requireRoleAPI(s.handleAdminValidateTemplate))
+	mux.HandleFunc("POST /api/admin/templates/validate", requireAPI(s.requireAnySectionAPI([]string{"templates", "widgets"}, s.handleAdminValidateTemplate)))
 	mux.HandleFunc("POST /api/admin/templates/save", requireAPI(s.requireSectionAPI("templates", s.handleAdminSaveTemplate)))
 	mux.HandleFunc("DELETE /api/admin/templates", requireAPI(s.requireSectionAPI("templates", s.handleAdminDeleteTemplate)))
 	mux.HandleFunc("GET /api/admin/components", requireRoleAPI(s.handleAdminListComponents))
@@ -653,7 +653,7 @@ func (s *cmsServer) requestOrigin(r *http.Request, fallback string) string {
 		if host != "" && !strings.ContainsAny(host, "\"'\\/@ \t\r\n") {
 			if parsed, err := url.Parse("https://" + host); err == nil && parsed.Host == host && parsed.User == nil {
 				scheme := "http"
-				if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+				if proxyip.IsHTTPS(r, s.trustedProxiesOrDefault()) {
 					scheme = "https"
 				}
 				return scheme + "://" + host

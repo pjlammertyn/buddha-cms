@@ -1,6 +1,7 @@
 package main
 
 import (
+	"buddha-cms/internal/content"
 	"buddha-cms/internal/gitstore"
 	"buddha-cms/internal/renderer"
 	"context"
@@ -135,6 +136,53 @@ func (s *cmsServer) handleAdminListTemplates(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"templates": items})
 }
 
+func (s *cmsServer) filterSiteForRequest(ctx context.Context, r *http.Request, site *content.SiteData) *content.SiteData {
+	if site == nil || s.auth == nil || !s.auth.Enabled() {
+		return site
+	}
+	visible := s.filterVisibleSchemas(ctx, r, site.Schemas)
+	visibleNames := make(map[string]bool, len(visible))
+	filtered := &content.SiteData{
+		Settings:        site.Settings,
+		Schemas:         visible,
+		SchemasByName:   make(map[string]*content.Schema, len(visible)),
+		SchemasByFolder: make(map[string]*content.Schema, len(visible)*2),
+		Entities:        make(map[string]map[string]*content.Entity, len(visible)),
+		EntityLists:     make(map[string][]*content.Entity, len(visible)),
+		Routes:          make(map[string]*content.Entity),
+	}
+	for _, sc := range visible {
+		if sc == nil {
+			continue
+		}
+		visibleNames[sc.Name] = true
+		filtered.SchemasByName[sc.Name] = sc
+		if !sc.IsSingleton() {
+			folder := sc.CleanFolder()
+			if folder != "" {
+				filtered.SchemasByFolder[folder] = sc
+				if strings.HasPrefix(folder, "site/") {
+					filtered.SchemasByFolder[strings.TrimPrefix(folder, "site/")] = sc
+				} else {
+					filtered.SchemasByFolder["site/"+folder] = sc
+				}
+			}
+			if m, ok := site.Entities[sc.Name]; ok {
+				filtered.Entities[sc.Name] = m
+			}
+			if list, ok := site.EntityLists[sc.Name]; ok {
+				filtered.EntityLists[sc.Name] = list
+			}
+		}
+	}
+	for route, ent := range site.Routes {
+		if ent != nil && visibleNames[ent.Type] {
+			filtered.Routes[route] = ent
+		}
+	}
+	return filtered
+}
+
 func (s *cmsServer) handleAdminValidateTemplate(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	var payload struct {
@@ -155,13 +203,21 @@ func (s *cmsServer) handleAdminValidateTemplate(w http.ResponseWriter, r *http.R
 		})
 		return
 	}
+	requiredSection := "templates"
+	if strings.HasPrefix(rel, "widgets/") {
+		requiredSection = "widgets"
+	}
+	if !s.requireComponentSection(w, r, requiredSection) {
+		return
+	}
 
 	tmplDir := s.templatesDir
 	if tmplDir == "" {
 		tmplDir = "./site/templates"
 	}
 	site, _ := s.loadDraftSiteOnly(r.Context())
-	res := s.getRenderer().ValidateTemplate(tmplDir, rel, payload.Content, site)
+	filteredSite := s.filterSiteForRequest(r.Context(), r, site)
+	res := s.getRenderer().ValidateTemplate(tmplDir, rel, payload.Content, filteredSite)
 	if !res.OK {
 		writeJSON(w, http.StatusOK, res)
 		return

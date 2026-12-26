@@ -4,6 +4,7 @@ import (
 	"buddha-cms/internal/content"
 	"buddha-cms/internal/gitstore"
 	"buddha-cms/internal/media"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,6 +151,123 @@ func (s *cmsServer) handleAdminListSchemas(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"schemas": items})
 }
 
+func normalizeSchemaTargetPath(p string) string {
+	clean := strings.Trim(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))), "/")
+	clean = strings.TrimPrefix(clean, "site/")
+	return strings.ToLower(clean)
+}
+
+func (s *cmsServer) schemaTargetHasExistingFiles(ctx context.Context, sc *content.Schema) bool {
+	if s.store == nil || sc == nil {
+		return false
+	}
+	branches := []string{s.draftBranch}
+	if s.liveBranch != "" && s.liveBranch != s.draftBranch {
+		branches = append(branches, s.liveBranch)
+	}
+	if sc.IsSingleton() {
+		rel := normalizeSchemaTargetPath(sc.SingletonFile())
+		if rel == "" {
+			return false
+		}
+		for _, br := range branches {
+			for _, candidate := range []string{"site/" + rel, rel} {
+				if fc, err := s.store.GetFile(ctx, br, candidate); err == nil && fc != nil {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	relDir := normalizeSchemaTargetPath(sc.CleanFolder())
+	if relDir == "" {
+		return false
+	}
+	for _, br := range branches {
+		for _, candidate := range []string{"site/" + relDir, relDir} {
+			if files, err := s.store.ListFiles(ctx, br, candidate); err == nil && len(files) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateSchemaSaveOrRestore validates schema YAML syntax, reserved names, filename/name binding,
+// duplicate folder/singleton ownership, and content-type RBAC for both save and history restore.
+func (s *cmsServer) validateSchemaSaveOrRestore(ctx context.Context, r *http.Request, fileSlug string, raw []byte) (*content.Schema, int, string, int) {
+	slugNorm := media.Slugify(fileSlug)
+	if slugNorm == "" {
+		return nil, http.StatusBadRequest, "invalid schema name", 0
+	}
+	if strings.EqualFold(slugNorm, "settings") {
+		return nil, http.StatusForbidden, "settings schema is built-in and cannot be modified in CMS Studio", 0
+	}
+	sc, err := content.ParseSchema(raw)
+	if err != nil {
+		return nil, http.StatusBadRequest, err.Error(), extractYAMLErrorLine(err)
+	}
+	if sc.Name == "" {
+		return nil, http.StatusBadRequest, "schema YAML must define a non-empty 'name' field", 1
+	}
+	if strings.EqualFold(sc.Name, "settings") {
+		return nil, http.StatusForbidden, "settings schema is built-in and cannot be modified in CMS Studio", 0
+	}
+	if !strings.EqualFold(media.Slugify(sc.Name), slugNorm) {
+		return nil, http.StatusBadRequest, fmt.Sprintf("schema YAML name %q must match filename %q", sc.Name, fileSlug), 1
+	}
+
+	existingSchemas, loadErr := s.loadDraftSchemas(ctx)
+	if loadErr != nil {
+		return nil, http.StatusInternalServerError, "request failed", 0
+	}
+
+	var existingMatch *content.Schema
+	for _, existing := range existingSchemas {
+		if existing == nil {
+			continue
+		}
+		if strings.EqualFold(media.Slugify(existing.Name), slugNorm) {
+			existingMatch = existing
+			continue
+		}
+		if sc.IsSingleton() && existing.IsSingleton() &&
+			normalizeSchemaTargetPath(sc.SingletonFile()) == normalizeSchemaTargetPath(existing.SingletonFile()) {
+			return nil, http.StatusForbidden, fmt.Sprintf("singleton file %q is already owned by schema %q", sc.SingletonFile(), existing.Name), 0
+		}
+		if !sc.IsSingleton() && !existing.IsSingleton() &&
+			normalizeSchemaTargetPath(sc.CleanFolder()) == normalizeSchemaTargetPath(existing.CleanFolder()) {
+			return nil, http.StatusForbidden, fmt.Sprintf("content folder %q is already owned by schema %q", sc.CleanFolder(), existing.Name), 0
+		}
+	}
+
+	if s.auth != nil && s.auth.Enabled() {
+		perms, permErr := s.loadAdminPermissions(ctx)
+		if permErr != nil {
+			return nil, http.StatusInternalServerError, "request failed", 0
+		}
+		claims := s.userClaims(r)
+		if existingMatch != nil && !content.AllowContentTypeAccess(perms, existingMatch, claims, true) {
+			return nil, http.StatusForbidden, fmt.Sprintf("forbidden: insufficient permissions to modify schema %q", existingMatch.Name), 0
+		}
+		if !perms.AllowContentType(sc.Name, claims) {
+			return nil, http.StatusForbidden, fmt.Sprintf("forbidden: insufficient permissions for content type %q", sc.Name), 0
+		}
+		targetChanged := existingMatch == nil || existingMatch.IsSingleton() != sc.IsSingleton()
+		if !targetChanged {
+			if sc.IsSingleton() {
+				targetChanged = normalizeSchemaTargetPath(sc.SingletonFile()) != normalizeSchemaTargetPath(existingMatch.SingletonFile())
+			} else {
+				targetChanged = normalizeSchemaTargetPath(sc.CleanFolder()) != normalizeSchemaTargetPath(existingMatch.CleanFolder())
+			}
+		}
+		if targetChanged && s.schemaTargetHasExistingFiles(ctx, sc) && !perms.AllowSection("publish", claims) {
+			return nil, http.StatusForbidden, "forbidden: pointing a schema to existing content files requires publish permission", 0
+		}
+	}
+	return sc, 0, "", 0
+}
+
 func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	name := media.Slugify(r.PathValue("name"))
@@ -172,61 +290,17 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
 		return
 	}
-	sc, err := content.ParseSchema([]byte(payload.Content))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
+	sc, errStatus, errMsg, errLine := s.validateSchemaSaveOrRestore(r.Context(), r, name, []byte(payload.Content))
+	if errStatus != 0 {
+		resp := map[string]any{
 			"ok":    false,
-			"error": err.Error(),
-			"line":  extractYAMLErrorLine(err),
-		})
-		return
-	}
-	if sc.Name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"error": "schema YAML must define a non-empty 'name' field",
-			"line":  1,
-		})
-		return
-	}
-	if strings.EqualFold(sc.Name, "settings") {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"ok":    false,
-			"error": "settings schema is built-in and cannot be modified in CMS Studio",
-		})
-		return
-	}
-
-	normalizeTarget := func(p string) string {
-		clean := strings.Trim(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))), "/")
-		clean = strings.TrimPrefix(clean, "site/")
-		return strings.ToLower(clean)
-	}
-	if existingSchemas, loadErr := s.loadDraftSchemas(r.Context()); loadErr != nil {
-		writeInternalJSONError(w, r, "request failed", loadErr)
-		return
-	} else {
-		for _, existing := range existingSchemas {
-			if existing == nil || strings.EqualFold(existing.Name, sc.Name) {
-				continue
-			}
-			if sc.IsSingleton() && existing.IsSingleton() &&
-				normalizeTarget(sc.SingletonFile()) == normalizeTarget(existing.SingletonFile()) {
-				writeJSON(w, http.StatusForbidden, map[string]any{
-					"ok":    false,
-					"error": fmt.Sprintf("singleton file %q is already owned by schema %q", sc.SingletonFile(), existing.Name),
-				})
-				return
-			}
-			if !sc.IsSingleton() && !existing.IsSingleton() &&
-				normalizeTarget(sc.CleanFolder()) == normalizeTarget(existing.CleanFolder()) {
-				writeJSON(w, http.StatusForbidden, map[string]any{
-					"ok":    false,
-					"error": fmt.Sprintf("content folder %q is already owned by schema %q", sc.CleanFolder(), existing.Name),
-				})
-				return
-			}
+			"error": errMsg,
 		}
+		if errLine > 0 {
+			resp["line"] = errLine
+		}
+		writeJSON(w, errStatus, resp)
+		return
 	}
 
 	repoPath := fmt.Sprintf("site/schemas/%s.yaml", name)
@@ -250,10 +324,19 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 		Content: []byte(payload.Content),
 	}}
 
-	// Auto-create starter detail (and optional overview) templates for non-singleton schemas if they don't exist yet.
+	// Auto-create starter detail (and optional overview) templates for non-singleton schemas if permitted and missing.
 	var createdTemplates []string
 	var createdAssets []gitstore.BatchFile
-	if !sc.IsSingleton() {
+	canCreateTemplates := true
+	if s.auth != nil && s.auth.Enabled() {
+		ok, permErr := s.checkSectionAccess(r.Context(), r, "templates")
+		if permErr != nil {
+			writeInternalJSONError(w, r, "request failed", permErr)
+			return
+		}
+		canCreateTemplates = ok
+	}
+	if canCreateTemplates && !sc.IsSingleton() {
 		tmplDir := s.templatesDir
 		if tmplDir == "" {
 			tmplDir = "./site/templates"

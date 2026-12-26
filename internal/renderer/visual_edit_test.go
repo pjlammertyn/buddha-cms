@@ -165,3 +165,29 @@ func TestVisualEditCrossOriginAdminURLs(t *testing.T) {
 		t.Errorf("expected Draft nonce CSP without sha256 hashes")
 	}
 }
+
+func TestVisualEditEscapesScriptBreakoutAndAvoidsLabelInnerHTML(t *testing.T) {
+	i18n := &AdminI18n{
+		bundles: map[string]map[string]string{
+			"en": {
+				"visual_edit.edit_content": "</script><script>alert(1)</script>\u2028",
+				"visual_edit.show_overlay": "<img src=x onerror=alert(2)>",
+			},
+		},
+	}
+	snip := visualEditOverlaySnippet(i18n, "en", "https://admin.example.com</script>", "n1")
+	if strings.Contains(snip, "</script><script>alert(1)") {
+		t.Fatalf("expected </script> breakout to be escaped in overlay snippet")
+	}
+	if strings.Contains(snip, "innerHTML = ") && (strings.Contains(snip, "L.editContent") || strings.Contains(snip, "L.showOverlay")) {
+		// Ensure neither label is interpolated directly into an innerHTML assignment line.
+		for _, line := range strings.Split(snip, "\n") {
+			if strings.Contains(line, "innerHTML") && (strings.Contains(line, "L.editContent") || strings.Contains(line, "L.showOverlay")) {
+				t.Fatalf("expected label not concatenated into innerHTML, found line: %s", line)
+			}
+		}
+	}
+	if !strings.Contains(snip, "editLabel.textContent = L.editContent;") || !strings.Contains(snip, "restoreLabel.textContent = L.showOverlay;") {
+		t.Fatalf("expected labels assigned via textContent")
+	}
+}
