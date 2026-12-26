@@ -83,6 +83,57 @@ func (p *AdminPermissions) AllowSection(section string, claims map[string]any) b
 	}
 }
 
+// WidgetsHasNonPublisherGrant reports whether permissions.yaml grants the `widgets` section
+// to any claim value that does not also satisfy the `publish` section rules.
+func (p *AdminPermissions) WidgetsHasNonPublisherGrant() bool {
+	if p == nil || len(p.Widgets.Allow) == 0 {
+		return false
+	}
+	for claimKey, vals := range p.Widgets.Allow {
+		for _, raw := range vals {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				continue
+			}
+			synthetic := map[string]any{claimKey: []string{v}}
+			if p.Widgets.Allowed(synthetic) && !p.Publish.Allowed(synthetic) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasContentTypeRule reports whether permissions.yaml declares an explicit content_types rule for entityType.
+func (p *AdminPermissions) HasContentTypeRule(entityType string) bool {
+	if p == nil || len(p.ContentTypes) == 0 {
+		return false
+	}
+	key := strings.ToLower(strings.TrimSpace(entityType))
+	if _, ok := p.ContentTypes[key]; ok {
+		return true
+	}
+	canonical := strings.TrimSuffix(key, "s")
+	_, ok := p.ContentTypes[canonical]
+	return ok
+}
+
+// AllowContentTypeAccess evaluates combined permissions.yaml + schema claim rules for a content type.
+// Writes always fail closed when permissions.write is omitted or empty; reads fail closed when neither
+// permissions.yaml nor the schema declares a rule for the content type.
+func AllowContentTypeAccess(perms *AdminPermissions, sc *Schema, claims map[string]any, requireWrite bool) bool {
+	if sc == nil {
+		return false
+	}
+	if requireWrite {
+		return perms.AllowContentType(sc.Name, claims) && sc.CanWrite(claims)
+	}
+	if !perms.HasContentTypeRule(sc.Name) && !sc.HasPermissionRule() {
+		return false
+	}
+	return perms.AllowContentType(sc.Name, claims) && sc.CanRead(claims)
+}
+
 // AllowContentType checks whether claims grant access to a specific content type (e.g. "doctor", "specialism", "settings").
 func (p *AdminPermissions) AllowContentType(entityType string, claims map[string]any) bool {
 	if p == nil || len(p.ContentTypes) == 0 {

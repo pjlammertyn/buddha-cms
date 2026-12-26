@@ -83,6 +83,9 @@ type cmsServer struct {
 	lastSyncedSHA         string
 	collab                *collabHub
 
+	previewMu        sync.Mutex
+	previewSnapshots map[string]previewSnapshot
+
 	publishMu             sync.Mutex
 	scheduleCacheMu       sync.RWMutex
 	scheduleCache         *PublishSchedule
@@ -224,8 +227,7 @@ func (s *cmsServer) getRenderer() *renderer.Renderer {
 	if s.frontendDir != "" {
 		_ = fresh.SetAssetManifest(s.frontendDir)
 	}
-	fresh.SetAIBotEnabled(s.aiBotEnabled)
-	fresh.SetClientRouterEnabled(s.clientRouterEnabled)
+	s.configureRenderer(fresh)
 	s.syncRendererForms(context.Background(), fresh)
 	s.rend = fresh
 	s.rendModTime = latest
@@ -240,6 +242,33 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeInternalJSONError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	if r != nil {
+		log.Printf("cms: internal error (%s %s) %s: %v", r.Method, r.URL.Path, op, err)
+	} else {
+		log.Printf("cms: internal error %s: %v", op, err)
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+}
+
+func writeInternalJSONOKError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	if r != nil {
+		log.Printf("cms: internal error (%s %s) %s: %v", r.Method, r.URL.Path, op, err)
+	} else {
+		log.Printf("cms: internal error %s: %v", op, err)
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "internal server error"})
+}
+
+func writeInternalHTTPError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	if r != nil {
+		log.Printf("cms: internal error (%s %s) %s: %v", r.Method, r.URL.Path, op, err)
+	} else {
+		log.Printf("cms: internal error %s: %v", op, err)
+	}
+	http.Error(w, "internal server error", http.StatusInternalServerError)
 }
 
 func (s *cmsServer) loadDraftSiteOnly(ctx context.Context) (*content.SiteData, error) {
@@ -476,15 +505,85 @@ func envOrDefault(key, def string) string {
 	return def
 }
 
+type previewSnapshot struct {
+	HTML                 []byte
+	AllowedInlineScripts []string
+	AllowedExternalSrcs  []string
+	OwnerSub             string
+	ExpiresAt            int64
+}
+
+func (s *cmsServer) isDualOrigin() bool {
+	if s == nil {
+		return false
+	}
+	a := normalizeConfiguredHost(s.adminHost)
+	p := normalizeConfiguredHost(s.previewHost)
+	return a != "" && p != "" && !hostMatches(p, a)
+}
+
+func (s *cmsServer) configuredScheme(rawHost string, r *http.Request) string {
+	if r != nil && proxyip.IsHTTPS(r, s.trustedProxiesOrDefault()) {
+		return "https"
+	}
+	low := strings.ToLower(strings.TrimSpace(rawHost))
+	if strings.HasPrefix(low, "https://") {
+		return "https"
+	}
+	if strings.HasPrefix(low, "http://") {
+		return "http"
+	}
+	if s != nil && s.auth != nil && s.auth.IsHTTPSConfigured() {
+		return "https"
+	}
+	if r != nil && r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+func (s *cmsServer) adminOriginURL(r *http.Request) string {
+	if !s.isDualOrigin() {
+		return ""
+	}
+	host := normalizeConfiguredHost(s.adminHost)
+	return s.configuredScheme(s.adminHost, r) + "://" + host
+}
+
+func (s *cmsServer) previewOriginURL(r *http.Request) string {
+	if !s.isDualOrigin() {
+		return ""
+	}
+	host := normalizeConfiguredHost(s.previewHost)
+	return s.configuredScheme(s.previewHost, r) + "://" + host
+}
+
+func (s *cmsServer) configuredAdminOrigin() string {
+	return s.adminOriginURL(nil)
+}
+
+func (s *cmsServer) configureRenderer(r *renderer.Renderer) {
+	if r == nil {
+		return
+	}
+	r.SetAIBotEnabled(s.aiBotEnabled)
+	r.SetClientRouterEnabled(s.clientRouterEnabled)
+	r.SetAdminOrigin(s.configuredAdminOrigin())
+}
+
 type cmsStartupSecurityConfig struct {
-	OIDCEnabled          bool
-	RemoteGitProvider    bool
-	AllowInsecureDevAuth bool
-	OIDCIssuer           string
-	OIDCClientID         string
-	OIDCSessionSecret    string
-	PublicOrigin         string
-	RedirectURL          string
+	OIDCEnabled                 bool
+	RemoteGitProvider           bool
+	AllowInsecureDevAuth        bool
+	AllowSingleOriginAuth       bool
+	WidgetsHasNonPublisherGrant bool
+	AdminHost                   string
+	PreviewHost                 string
+	OIDCIssuer                  string
+	OIDCClientID                string
+	OIDCSessionSecret           string
+	PublicOrigin                string
+	RedirectURL                 string
 }
 
 func hasValidHTTPOrigin(raw string) bool {
@@ -518,6 +617,14 @@ func validateCMSStartupSecurity(cfg cmsStartupSecurityConfig) error {
 	if !hasValidHTTPOrigin(cfg.PublicOrigin) && !hasValidHTTPOrigin(cfg.RedirectURL) {
 		return errors.New("-oidc (or OIDC_ENABLED=true) requires a valid http(s) SITE_URL or OIDC_REDIRECT_URL so canonical origins never fall back to untrusted Host headers")
 	}
+	adminHost := normalizeConfiguredHost(cfg.AdminHost)
+	previewHost := normalizeConfiguredHost(cfg.PreviewHost)
+	if (adminHost != "") != (previewHost != "") || (adminHost != "" && hostMatches(previewHost, adminHost)) {
+		return errors.New("CMS_ADMIN_HOST and CMS_PREVIEW_HOST must both be set to distinct hostnames for dual-origin mode, or both left unset for single-origin mode")
+	}
+	if adminHost == "" && previewHost == "" && cfg.WidgetsHasNonPublisherGrant && !cfg.AllowSingleOriginAuth {
+		return errors.New("refusing to start cmd/cms with OIDC in single-origin mode while permissions.yaml grants widgets to non-publisher roles: set distinct CMS_ADMIN_HOST and CMS_PREVIEW_HOST (recommended), restrict widgets to publishers in permissions.yaml, or set CMS_ALLOW_SINGLE_ORIGIN_AUTH=true")
+	}
 	return nil
 }
 
@@ -532,6 +639,7 @@ func main() {
 	widgetBuilderToken := flag.String("widget-builder-token", os.Getenv("WIDGET_BUILDER_TOKEN"), "Optional Bearer token sent to WIDGET_BUILDER_URL")
 	oidcEnabled := flag.Bool("oidc", strings.EqualFold(os.Getenv("OIDC_ENABLED"), "true"), "Enable OIDC authentication (e.g. Entra ID) and claim-based RBAC for CMS Admin")
 	allowInsecureDevAuth := flag.Bool("allow-insecure-dev-auth", strings.EqualFold(os.Getenv("CMS_ALLOW_INSECURE_DEV_AUTH"), "true"), "Explicitly allow running cmd/cms without OIDC against a remote Git provider (dev/test only)")
+	allowSingleOriginAuth := flag.Bool("allow-single-origin-auth", strings.EqualFold(os.Getenv("CMS_ALLOW_SINGLE_ORIGIN_AUTH"), "true"), "Explicitly allow single-origin Draft preview + Admin when OIDC is enabled (templates/widgets editors share session origin with /api/review/publish)")
 	draftIndexDB := flag.String("draft-index-db", envOrDefault("DRAFT_INDEX_DB", filepath.Join(os.TempDir(), "buddha-cms-draft-index.db")), "Path to local SQLite WAL+FTS5 Draft metadata/body index (set 'off' to disable)")
 	pagefindAuto := flag.Bool("pagefind-auto", !strings.EqualFold(os.Getenv("PAGEFIND_AUTO_REBUILD"), "false"), "Automatically rebuild dirty Pagefind search scopes on Draft saves/uploads")
 	pagefindOutDir := flag.String("pagefind-out", envOrDefault("PAGEFIND_OUT_DIR", "./dist"), "Output directory containing pagefind/ indexes for Draft")
@@ -713,15 +821,39 @@ func main() {
 	formsLoadCancel()
 
 	trustedProxies := proxyip.ParseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	widgetsHasNonPublisherGrant := false
+	if *oidcEnabled {
+		permsCtx, permsCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		fc, permsErr := store.GetFile(permsCtx, draftBranch, "site/content/permissions.yaml")
+		if permsErr != nil && errors.Is(permsErr, gitstore.ErrNotFound) {
+			fc, permsErr = store.GetFile(permsCtx, draftBranch, "content/permissions.yaml")
+		}
+		permsCancel()
+		if permsErr == nil && fc != nil {
+			if perms, parseErr := content.ParseAdminPermissions(fc.Content); parseErr != nil {
+				log.Printf("security warning: failed to parse permissions.yaml for startup widgets check: %v", parseErr)
+				widgetsHasNonPublisherGrant = true
+			} else {
+				widgetsHasNonPublisherGrant = perms.WidgetsHasNonPublisherGrant()
+			}
+		} else if permsErr != nil && !errors.Is(permsErr, gitstore.ErrNotFound) {
+			log.Printf("security warning: failed to load permissions.yaml for startup widgets check: %v", permsErr)
+			widgetsHasNonPublisherGrant = true
+		}
+	}
 	if err := validateCMSStartupSecurity(cmsStartupSecurityConfig{
-		OIDCEnabled:          *oidcEnabled,
-		RemoteGitProvider:    isRemoteGitStore(store),
-		AllowInsecureDevAuth: *allowInsecureDevAuth,
-		OIDCIssuer:           os.Getenv("OIDC_ISSUER"),
-		OIDCClientID:         os.Getenv("OIDC_CLIENT_ID"),
-		OIDCSessionSecret:    os.Getenv("OIDC_SESSION_SECRET"),
-		PublicOrigin:         os.Getenv("SITE_URL"),
-		RedirectURL:          os.Getenv("OIDC_REDIRECT_URL"),
+		OIDCEnabled:                 *oidcEnabled,
+		RemoteGitProvider:           isRemoteGitStore(store),
+		AllowInsecureDevAuth:        *allowInsecureDevAuth,
+		AllowSingleOriginAuth:       *allowSingleOriginAuth,
+		WidgetsHasNonPublisherGrant: widgetsHasNonPublisherGrant,
+		AdminHost:                   *adminHost,
+		PreviewHost:                 *previewHost,
+		OIDCIssuer:                  os.Getenv("OIDC_ISSUER"),
+		OIDCClientID:                os.Getenv("OIDC_CLIENT_ID"),
+		OIDCSessionSecret:           os.Getenv("OIDC_SESSION_SECRET"),
+		PublicOrigin:                os.Getenv("SITE_URL"),
+		RedirectURL:                 os.Getenv("OIDC_REDIRECT_URL"),
 	}); err != nil {
 		log.Fatalf("init oidc auth: %v", err)
 	}
@@ -752,11 +884,16 @@ func main() {
 	}
 	if !authn.Enabled() {
 		log.Println("OIDC disabled (pass -oidc or set OIDC_ENABLED=true to enable Entra ID / OIDC login)")
-	} else if !*draftPreviewPublic &&
-		normalizeConfiguredHost(*adminHost) != "" &&
-		normalizeConfiguredHost(*previewHost) != "" &&
-		!hostMatches(*previewHost, *adminHost) {
-		log.Printf("warning: OIDC is enabled with separate CMS_ADMIN_HOST and CMS_PREVIEW_HOST while DRAFT_PREVIEW_PUBLIC=false; because cms_session is host-only on CMS_ADMIN_HOST, Draft preview requests on CMS_PREVIEW_HOST will fail auth — set DRAFT_PREVIEW_PUBLIC=true with reverse-proxy authentication on CMS_PREVIEW_HOST, or use single-origin Draft for in-app session auth and Visual Edit")
+	} else if normalizeConfiguredHost(*adminHost) != "" && normalizeConfiguredHost(*previewHost) != "" && !hostMatches(*previewHost, *adminHost) {
+		previewAuthMode := "in-app-handoff"
+		if *draftPreviewPublic {
+			previewAuthMode = "proxy/public"
+		}
+		log.Printf("auth: dual-origin OIDC enabled (admin=%s, preview=%s, preview_auth=%s)", normalizeConfiguredHost(*adminHost), normalizeConfiguredHost(*previewHost), previewAuthMode)
+	} else if widgetsHasNonPublisherGrant {
+		log.Printf("security warning: OIDC is enabled in single-origin mode (CMS_ALLOW_SINGLE_ORIGIN_AUTH=true) while permissions.yaml grants widgets to non-publisher roles; restrict widgets to publishers or configure distinct CMS_ADMIN_HOST and CMS_PREVIEW_HOST")
+	} else {
+		log.Printf("auth: single-origin OIDC enabled; Draft preview enforces strict per-request nonce CSP and widgets is restricted to publishers")
 	}
 	if authn.Enabled() && *widgetBuildEnabled && strings.TrimSpace(*widgetBuilderURL) == "" {
 		log.Printf("security: OIDC is enabled without WIDGET_BUILDER_URL; in-process Vite widget builds are refused (configure the isolated secret-less widget-builder sidecar via WIDGET_BUILDER_URL or set WIDGET_BUILD_ENABLED=false)")
@@ -807,6 +944,7 @@ func main() {
 		widgetBuilderToken:  strings.TrimSpace(*widgetBuilderToken),
 		rendModTime:         maxMtimeInPaths(siteTemplatesDir, filepath.Join(*siteDir, "components"), filepath.Join(*siteDir, "widgets"), filepath.Join(*siteDir, "forms"), "./frontend/templates_admin", "./frontend/src/components", "./frontend/dist/.vite/manifest.json"),
 	}
+	srv.configureRenderer(rend)
 	if isRemoteGitStore(store) {
 		log.Printf("draft-cache: warming up Draft content & schemas from %s...", draftBranch)
 		warmStart := time.Now()

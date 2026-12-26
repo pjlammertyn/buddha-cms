@@ -95,6 +95,15 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
+      # Excluded gosec rules (compensating controls documented in SECURITY.md):
+      # - G122: filepath.Walk TOCTOU on build/site directories controlled by the CMS operator.
+      # - G124: session cookies set Secure dynamically based on HTTPS/TRUSTED_PROXIES for local HTTP dev.
+      # - G301/G306: 0755/0644 permissions on static/prerendered public assets and templates.
+      # - G304: file reads from operator-configured SITE_DIR/templates/dist paths (media paths validated in internal/media/storage.go).
+      # - G703/G704/G705/G710: taint rules producing false positives across renderer HTML output,
+      #   static file serving, S3/OIDC/webhook clients, and sanitized redirects (covered by
+      #   TestStorageRejectsPathTraversal, TestVisualEditStripsUntrustedMarkdownDataCMSAttrs,
+      #   TestPreviewHandoffAndSessionIsolation, and TestStampDraftTrustedScriptNonces).
       - name: Run gosec
         run: go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet -severity medium -confidence medium -exclude-generated -exclude=G122,G124,G301,G304,G306,G703,G704,G705,G710 ./...
 

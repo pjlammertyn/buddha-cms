@@ -53,12 +53,12 @@ func TestWidgetBuilderHealthAndBuildEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 and 1 build call, got code=%d called=%d body=%s", buildRec.Code, called, buildRec.Body.String())
 	}
 
-	// Failing build
+	// Failing build returns sanitized 500 without leaking raw internal error text
 	buildErr = errors.New("vite failed")
 	failRec := httptest.NewRecorder()
 	h.ServeHTTP(failRec, httptest.NewRequest(http.MethodPost, "/build", nil))
-	if failRec.Code != http.StatusInternalServerError || !strings.Contains(failRec.Body.String(), "vite failed") {
-		t.Fatalf("expected 500 with error message, got %d: %s", failRec.Code, failRec.Body.String())
+	if failRec.Code != http.StatusInternalServerError || !strings.Contains(failRec.Body.String(), "build failed") || strings.Contains(failRec.Body.String(), "vite failed") {
+		t.Fatalf("expected sanitized 500 with 'build failed', got %d: %s", failRec.Code, failRec.Body.String())
 	}
 }
 

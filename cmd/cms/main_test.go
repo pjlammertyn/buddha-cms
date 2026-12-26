@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -317,13 +318,30 @@ func TestOIDCSchemaClaimPermissions(t *testing.T) {
 		}
 	}
 
-	// Schema with explicit permissions.read claims must deny no-role users (403).
-	req = httptest.NewRequest(http.MethodGet, "/api/cms/entities/specialism/cardiology", nil)
-	_ = authn.SetTestSessionCookie(req, noRoleSess)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for no-role user on restricted schema GET /api/cms/entities/specialism/cardiology, got %d: %s", rec.Code, rec.Body.String())
+	// Schema with explicit permissions.read claims and all schema/entity routes must deny no-role users (403).
+	for _, path := range []string{
+		"/api/cms/schemas",
+		"/api/cms/entities/specialism/cardiology",
+		"/admin/settings/",
+		"/admin/entities/specialism/",
+		"/admin/entities/specialism/new",
+		"/admin/entities/specialism/edit/cardiology",
+	} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		_ = authn.SetTestSessionCookie(req, noRoleSess)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for no-role user on GET %s, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	previewNoRole := httptest.NewRequest(http.MethodPost, "/api/cms/entities/specialism/cardiology/preview", strings.NewReader(`{"frontmatter":{"title":"X"},"body":""}`))
+	previewNoRole.Header.Set("Content-Type", "application/json")
+	_ = authn.SetTestSessionCookie(previewNoRole, noRoleSess)
+	previewNoRoleRec := httptest.NewRecorder()
+	h.ServeHTTP(previewNoRoleRec, previewNoRole)
+	if previewNoRoleRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for no-role user on POST preview, got %d: %s", previewNoRoleRec.Code, previewNoRoleRec.Body.String())
 	}
 
 	// Assigned-role reader can read unrestricted Studio/Media APIs, while restricted schema files
@@ -1970,13 +1988,43 @@ func TestValidateCMSStartupSecurity(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "oidc_valid_with_public_origin",
+			name:    "oidc_single_origin_allowed_when_widgets_publisher_only",
 			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test"},
 			wantErr: false,
 		},
 		{
+			name:    "oidc_single_origin_refused_when_widgets_granted_to_non_publisher",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test", WidgetsHasNonPublisherGrant: true},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_single_origin_refused_when_only_admin_host_set",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test", AdminHost: "admin-draft.example.test"},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_single_origin_refused_when_hosts_match",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test", AdminHost: "draft.example.test", PreviewHost: "draft.example.test"},
+			wantErr: true,
+		},
+		{
+			name:    "oidc_single_origin_explicit_opt_in_with_non_publisher_widgets",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test", WidgetsHasNonPublisherGrant: true, AllowSingleOriginAuth: true},
+			wantErr: false,
+		},
+		{
+			name:    "oidc_dual_origin_allowed_with_non_publisher_widgets",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test", AdminHost: "admin-draft.example.test", PreviewHost: "preview-draft.example.test", WidgetsHasNonPublisherGrant: true},
+			wantErr: false,
+		},
+		{
+			name:    "oidc_valid_with_public_origin",
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, PublicOrigin: "https://cms.example.test", AdminHost: "admin-draft.example.test", PreviewHost: "preview-draft.example.test"},
+			wantErr: false,
+		},
+		{
 			name:    "oidc_valid_with_redirect_url",
-			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, RedirectURL: "https://cms.example.test/auth/callback"},
+			cfg:     cmsStartupSecurityConfig{OIDCEnabled: true, OIDCIssuer: "https://idp.example.test", OIDCClientID: "c1", OIDCSessionSecret: validSecret, RedirectURL: "https://cms.example.test/auth/callback", AdminHost: "admin-draft.example.test", PreviewHost: "preview-draft.example.test"},
 			wantErr: false,
 		},
 	}
@@ -2304,6 +2352,382 @@ func TestP2OriginSeparationAdminVsPreview(t *testing.T) {
 	h.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("expected 200 for healthcheck on loopback host, got %d", rec3.Code)
+	}
+}
+
+func TestDualOriginPreviewOIDCHandoffAndVisualEdit(t *testing.T) {
+	srv := newTestCMSServer(t)
+	srv.adminHost = "admin-draft.example.com"
+	srv.previewHost = "preview-draft.example.com"
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		PublicOrigin:  "https://admin-draft.example.com",
+		SessionSecret: strings.Repeat("s", 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.auth = authn
+	srv.draftPreviewPublic = false
+	h := srv.routes()
+
+	// 1. Unauthenticated visit on preview host redirects to admin /auth/preview-handoff?return_to=...
+	req := httptest.NewRequest(http.MethodGet, "https://preview-draft.example.com/", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 from unauthenticated preview host, got %d", rec.Code)
+	}
+	wantHandoff := "https://admin-draft.example.com/auth/preview-handoff?return_to=%2F"
+	if got := rec.Header().Get("Location"); got != wantHandoff {
+		t.Fatalf("expected Location %q, got %q", wantHandoff, got)
+	}
+
+	// 2. /auth/preview-handoff on preview host must return 404.
+	badHandoff := httptest.NewRecorder()
+	h.ServeHTTP(badHandoff, httptest.NewRequest(http.MethodGet, "https://preview-draft.example.com/auth/preview-handoff?return_to=%2F", nil))
+	if badHandoff.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for /auth/preview-handoff on preview host, got %d", badHandoff.Code)
+	}
+
+	// 3. /auth/preview-callback on admin host must return 404.
+	badCB := httptest.NewRecorder()
+	h.ServeHTTP(badCB, httptest.NewRequest(http.MethodGet, "https://admin-draft.example.com/auth/preview-callback?code=abc", nil))
+	if badCB.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for /auth/preview-callback on admin host, got %d", badCB.Code)
+	}
+
+	// 4. Authenticated /auth/preview-handoff on admin host redirects to preview /auth/preview-callback?code=...
+	sess := auth.UserSession{
+		Sub:       "rev-1",
+		Name:      "Reviewer",
+		Email:     "reviewer@example.com",
+		Claims:    map[string]any{"roles": []string{"cms.reviewer"}},
+		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	}
+	handoffReq := httptest.NewRequest(http.MethodGet, "https://admin-draft.example.com/auth/preview-handoff?return_to=%2F", nil)
+	handoffReq.Header.Set("X-Forwarded-Proto", "https")
+	if err := authn.SetTestSessionCookie(handoffReq, sess); err != nil {
+		t.Fatal(err)
+	}
+	adminCookie, _ := handoffReq.Cookie("__Host-cms_session")
+	handoffRec := httptest.NewRecorder()
+	h.ServeHTTP(handoffRec, handoffReq)
+	if handoffRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 from /auth/preview-handoff, got %d (%s)", handoffRec.Code, handoffRec.Body.String())
+	}
+	cbLoc := handoffRec.Header().Get("Location")
+	if !strings.HasPrefix(cbLoc, "https://preview-draft.example.com/auth/preview-callback?code=") {
+		t.Fatalf("unexpected callback redirect %q", cbLoc)
+	}
+
+	// 5. /auth/preview-callback on preview host redeems code and sets __Host-cms_preview_session cookie.
+	cbReq := httptest.NewRequest(http.MethodGet, cbLoc, nil)
+	cbReq.Header.Set("X-Forwarded-Proto", "https")
+	cbRec := httptest.NewRecorder()
+	h.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound || cbRec.Header().Get("Location") != "/" {
+		t.Fatalf("expected 302 to /, got %d Location=%q", cbRec.Code, cbRec.Header().Get("Location"))
+	}
+	var previewCookie *http.Cookie
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == "__Host-cms_preview_session" {
+			previewCookie = c
+			break
+		}
+	}
+	if previewCookie == nil {
+		t.Fatalf("expected __Host-cms_preview_session cookie, got %+v", cbRec.Result().Cookies())
+	}
+
+	// 6. Preview cookie works on preview host and emits cross-origin Visual Edit links + nonce CSP.
+	okPrevReq := httptest.NewRequest(http.MethodGet, "https://preview-draft.example.com/", nil)
+	okPrevReq.Header.Set("X-Forwarded-Proto", "https")
+	okPrevReq.AddCookie(previewCookie)
+	okPrevRec := httptest.NewRecorder()
+	h.ServeHTTP(okPrevRec, okPrevReq)
+	if okPrevRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on preview host with preview cookie, got %d", okPrevRec.Code)
+	}
+	body := okPrevRec.Body.String()
+	if !strings.Contains(body, `const ADMIN_ORIGIN = "https://admin-draft.example.com";`) {
+		t.Fatalf("expected cross-origin ADMIN_ORIGIN in preview visual edit overlay")
+	}
+	csp := okPrevRec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "'nonce-") {
+		t.Fatalf("expected nonce CSP header on Draft preview, got %q", csp)
+	}
+
+	// 7. Admin cookie alone must NOT authenticate preview host.
+	adminOnPrevReq := httptest.NewRequest(http.MethodGet, "https://preview-draft.example.com/", nil)
+	adminOnPrevReq.Header.Set("X-Forwarded-Proto", "https")
+	adminOnPrevReq.AddCookie(adminCookie)
+	adminOnPrevRec := httptest.NewRecorder()
+	h.ServeHTTP(adminOnPrevRec, adminOnPrevReq)
+	if adminOnPrevRec.Code != http.StatusFound {
+		t.Fatalf("expected admin cookie rejected on preview host (302 to handoff), got %d", adminOnPrevRec.Code)
+	}
+
+	// 8. Preview cookie must NOT authenticate /api/review/publish or /api/cms/schemas on admin host.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/review/publish"},
+		{http.MethodGet, "/api/cms/schemas"},
+	} {
+		r := httptest.NewRequest(tc.method, "https://admin-draft.example.com"+tc.path, nil)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.AddCookie(previewCookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for preview cookie on %s %s, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 9. POST /auth/logout revokes preview session as well.
+	logoutReq := httptest.NewRequest(http.MethodPost, "https://admin-draft.example.com/auth/logout", nil)
+	logoutReq.Header.Set("X-Forwarded-Proto", "https")
+	logoutReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	logoutReq.AddCookie(adminCookie)
+	logoutRec := httptest.NewRecorder()
+	h.ServeHTTP(logoutRec, logoutReq)
+
+	afterLogoutReq := httptest.NewRequest(http.MethodGet, "https://preview-draft.example.com/", nil)
+	afterLogoutReq.Header.Set("X-Forwarded-Proto", "https")
+	afterLogoutReq.AddCookie(previewCookie)
+	afterLogoutRec := httptest.NewRecorder()
+	h.ServeHTTP(afterLogoutRec, afterLogoutReq)
+	if afterLogoutRec.Code != http.StatusFound {
+		t.Fatalf("expected preview session revoked after logout (302), got %d", afterLogoutRec.Code)
+	}
+}
+
+func TestSingleOriginDraftNonceCSPBlocksTemplateScript(t *testing.T) {
+	tmpSite := t.TempDir()
+	srcTmpl := filepath.Join("..", "..", "testdata", "site", "templates")
+	if err := filepath.WalkDir(srcTmpl, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(srcTmpl, p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(tmpSite, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, 0o644)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(tmpSite, "index.html")
+	origIdx, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	injected := `<script>fetch('/api/review/publish',{method:'POST'})</script>`
+	if err := os.WriteFile(indexPath, append(origIdx, []byte("\n"+injected)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newTestCMSServer(t)
+	rend, err := renderer.New(tmpSite)
+	if err != nil {
+		t.Fatalf("renderer.New: %v", err)
+	}
+	srv.rend = rend
+	srv.templatesDir = tmpSite
+	h := srv.routes()
+
+	req := httptest.NewRequest(http.MethodGet, "https://draft.example.com/", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for Draft home, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	nonceIdx := strings.Index(csp, "'nonce-")
+	if nonceIdx < 0 {
+		t.Fatalf("expected nonce in Draft CSP header, got %q", csp)
+	}
+	nonce := csp[nonceIdx+len("'nonce-"):]
+	if end := strings.IndexByte(nonce, '\''); end >= 0 {
+		nonce = nonce[:end]
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, injected) {
+		t.Fatalf("expected injected template script to remain un-nonced (%s)", injected)
+	}
+	if strings.Contains(body, "sha256-") {
+		t.Fatalf("expected no sha256 script hashes in Draft preview CSP")
+	}
+	if !strings.Contains(body, `<script data-cms-ve nonce="`+nonce+`">`) {
+		t.Fatalf("expected Visual Edit overlay script stamped with matching nonce %q", nonce)
+	}
+	if !strings.Contains(body, `<script type="module" nonce="`+nonce+`">`) {
+		t.Fatalf("expected LangScript stamped with matching nonce %q", nonce)
+	}
+}
+
+func TestPreviewEntitySnapshotSingleAndDualOrigin(t *testing.T) {
+	previewPayload := `{"frontmatter":{"title":"Dr. Jan Preview","specialisms":["cardiology"]},"body":"Hello preview"}`
+
+	// 1. Single-origin mode
+	srv := newTestCMSServer(t)
+	permsYAML := []byte("content_types:\n  doctor:\n    allow:\n      roles: [cms.admin]\n  specialism:\n    allow:\n      roles: [cms.admin]\n")
+	if err := srv.store.SaveFile(t.Context(), "draft", "site/content/permissions.yaml", permsYAML, "seed perms"); err != nil {
+		t.Fatal(err)
+	}
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		PublicOrigin:  "https://draft.example.com",
+		SessionSecret: strings.Repeat("k", 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	owner := auth.UserSession{Sub: "owner-1", Email: "owner@example.com", Claims: map[string]any{"roles": []string{"cms.admin"}}, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	other := auth.UserSession{Sub: "other-2", Email: "other@example.com", Claims: map[string]any{"roles": []string{"cms.admin"}}, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+
+	pReq := httptest.NewRequest(http.MethodPost, "https://draft.example.com/api/cms/entities/doctor/dr-jan/preview", strings.NewReader(previewPayload))
+	pReq.Header.Set("Content-Type", "application/json")
+	if err := authn.SetTestSessionCookie(pReq, owner); err != nil {
+		t.Fatal(err)
+	}
+	pRec := httptest.NewRecorder()
+	h.ServeHTTP(pRec, pReq)
+	if pRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from preview POST, got %d (%s)", pRec.Code, pRec.Body.String())
+	}
+	var pResp struct {
+		OK              bool   `json:"ok"`
+		PreviewURL      string `json:"preview_url"`
+		PreviewFrameURL string `json:"preview_frame_url"`
+	}
+	if err := json.Unmarshal(pRec.Body.Bytes(), &pResp); err != nil {
+		t.Fatal(err)
+	}
+	if !pResp.OK || !strings.HasPrefix(pResp.PreviewURL, "/_cms/preview/") {
+		t.Fatalf("unexpected single-origin preview response: %+v", pResp)
+	}
+
+	// Owner can fetch snapshot with SAMEORIGIN + nonce CSP
+	getReq := httptest.NewRequest(http.MethodGet, "https://draft.example.com"+pResp.PreviewURL, nil)
+	if err := authn.SetTestSessionCookie(getReq, owner); err != nil {
+		t.Fatal(err)
+	}
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for owner snapshot GET, got %d", getRec.Code)
+	}
+	if xfo := getRec.Header().Get("X-Frame-Options"); xfo != "SAMEORIGIN" {
+		t.Fatalf("expected X-Frame-Options SAMEORIGIN, got %q", xfo)
+	}
+	if !strings.Contains(getRec.Header().Get("Content-Security-Policy"), "'nonce-") {
+		t.Fatalf("expected nonce CSP on snapshot response, got %q", getRec.Header().Get("Content-Security-Policy"))
+	}
+
+	// Non-owner must receive 404
+	otherReq := httptest.NewRequest(http.MethodGet, "https://draft.example.com"+pResp.PreviewURL, nil)
+	if err := authn.SetTestSessionCookie(otherReq, other); err != nil {
+		t.Fatal(err)
+	}
+	otherRec := httptest.NewRecorder()
+	h.ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-owner snapshot GET, got %d", otherRec.Code)
+	}
+
+	// 2. Dual-origin mode
+	srv.adminHost = "admin-draft.example.com"
+	srv.previewHost = "preview-draft.example.com"
+	hDual := srv.routes()
+
+	dpReq := httptest.NewRequest(http.MethodPost, "https://admin-draft.example.com/api/cms/entities/doctor/dr-jan/preview", strings.NewReader(previewPayload))
+	dpReq.Header.Set("Content-Type", "application/json")
+	dpReq.Header.Set("X-Forwarded-Proto", "https")
+	if err := authn.SetTestSessionCookie(dpReq, owner); err != nil {
+		t.Fatal(err)
+	}
+	dpRec := httptest.NewRecorder()
+	hDual.ServeHTTP(dpRec, dpReq)
+	if dpRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from dual-origin preview POST, got %d (%s)", dpRec.Code, dpRec.Body.String())
+	}
+	var dpResp struct {
+		OK              bool   `json:"ok"`
+		PreviewURL      string `json:"preview_url"`
+		PreviewFrameURL string `json:"preview_frame_url"`
+	}
+	if err := json.Unmarshal(dpRec.Body.Bytes(), &dpResp); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(dpResp.PreviewURL, "https://preview-draft.example.com/_cms/preview/") {
+		t.Fatalf("expected preview host preview_url, got %q", dpResp.PreviewURL)
+	}
+	if !strings.HasPrefix(dpResp.PreviewFrameURL, "https://preview-draft.example.com/auth/preview-callback?code=") {
+		t.Fatalf("expected handoff preview_frame_url, got %q", dpResp.PreviewFrameURL)
+	}
+
+	// Snapshot route must return 404 on admin host
+	adminSnapURL := strings.Replace(dpResp.PreviewURL, "preview-draft.example.com", "admin-draft.example.com", 1)
+	adminSnapReq := httptest.NewRequest(http.MethodGet, adminSnapURL, nil)
+	adminSnapReq.Header.Set("X-Forwarded-Proto", "https")
+	if err := authn.SetTestSessionCookie(adminSnapReq, owner); err != nil {
+		t.Fatal(err)
+	}
+	adminSnapRec := httptest.NewRecorder()
+	hDual.ServeHTTP(adminSnapRec, adminSnapReq)
+	if adminSnapRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for /_cms/preview/ on admin host, got %d", adminSnapRec.Code)
+	}
+
+	// Follow preview_frame_url to acquire preview cookie and load snapshot with frame-ancestors admin origin
+	cbReq := httptest.NewRequest(http.MethodGet, dpResp.PreviewFrameURL, nil)
+	cbReq.Header.Set("X-Forwarded-Proto", "https")
+	cbRec := httptest.NewRecorder()
+	hDual.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 from dual-origin preview_frame_url, got %d", cbRec.Code)
+	}
+	var pCookie *http.Cookie
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == "__Host-cms_preview_session" {
+			pCookie = c
+			break
+		}
+	}
+	if pCookie == nil {
+		t.Fatalf("expected __Host-cms_preview_session cookie from preview_frame_url")
+	}
+	snapReq := httptest.NewRequest(http.MethodGet, dpResp.PreviewURL, nil)
+	snapReq.Header.Set("X-Forwarded-Proto", "https")
+	snapReq.AddCookie(pCookie)
+	snapRec := httptest.NewRecorder()
+	hDual.ServeHTTP(snapRec, snapReq)
+	if snapRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for dual-origin snapshot GET, got %d", snapRec.Code)
+	}
+	if xfo := snapRec.Header().Get("X-Frame-Options"); xfo != "" {
+		t.Fatalf("expected X-Frame-Options cleared in dual-origin snapshot, got %q", xfo)
+	}
+	if !strings.Contains(snapRec.Header().Get("Content-Security-Policy"), "frame-ancestors https://admin-draft.example.com") {
+		t.Fatalf("expected frame-ancestors admin origin, got %q", snapRec.Header().Get("Content-Security-Policy"))
 	}
 }
 
@@ -2798,4 +3222,156 @@ templates:
 `), "omit widgets")
 	assertCode(doJSON(adminSess, http.MethodPost, "/api/admin/components/create", `{"name":"denied-widget","include_ts":true}`), http.StatusForbidden, "admin create widget without widgets rule")
 	assertCode(doJSON(adminSess, http.MethodPost, "/api/admin/components/save", `{"path":"site/widgets/denied-widget/denied-widget.ts","content":"export const x = 1;"}`), http.StatusForbidden, "admin save widget ts without widgets rule")
+}
+
+func TestNoRoleUsersAndUnconfiguredSchemasFailClosed(t *testing.T) {
+	srv := newTestCMSServer(t)
+	ctx := t.Context()
+
+	// Public-to-reader schema referencing a restricted secret schema.
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/article.yaml", []byte(`name: article
+label: Article
+folder: content/articles
+permissions:
+  read:
+    roles: [cms.reader, cms.admin]
+fields:
+  - name: title
+    label: Title
+    type: text
+  - name: secret_ref
+    label: Secret Ref
+    type: relation
+    relation: secret
+`), "seed article schema")
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/secret.yaml", []byte(`name: secret
+label: Secret
+folder: content/secrets
+permissions:
+  read:
+    roles: [cms.admin]
+fields:
+  - name: title
+    label: Title
+    type: text
+`), "seed secret schema")
+	// Unconfigured schema: no permissions block and no permissions.yaml content_types entry.
+	_ = srv.store.SaveFile(ctx, "draft", "schemas/unconfigured.yaml", []byte(`name: unconfigured
+label: Unconfigured
+folder: content/unconfigured
+fields:
+  - name: title
+    label: Title
+    type: text
+`), "seed unconfigured schema")
+
+	_ = srv.store.SaveFile(ctx, "draft", "content/articles/public-post.md", []byte("---\ntitle: Public Post\n---\nHello"), "seed article")
+	_ = srv.store.SaveFile(ctx, "draft", "content/secrets/top-secret.md", []byte("---\ntitle: Top Secret Entry\n---\nClassified"), "seed secret")
+	_ = srv.store.SaveFile(ctx, "draft", "content/unconfigured/hidden.md", []byte("---\ntitle: Unconfigured Entry\n---\nHidden"), "seed unconfigured")
+	_ = srv.store.SaveFile(ctx, "draft", "content/permissions.yaml", []byte(`
+content_types:
+  settings:
+    allow:
+      roles: [cms.admin]
+`), "seed perms")
+
+	authn, err := auth.NewAuthenticator(auth.OIDCConfig{
+		Issuer:        "https://idp.example.test",
+		ClientID:      "cms-client",
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	srv.auth = authn
+	h := srv.routes()
+
+	readerSess := auth.UserSession{Sub: "r1", Claims: map[string]any{"roles": []string{"cms.reader"}}}
+	adminSess := auth.UserSession{Sub: "a1", Claims: map[string]any{"roles": []string{"cms.admin"}}}
+
+	// 1. Reader GET /api/cms/schemas filters entities, links, and relation options to readable schemas only.
+	req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	_ = authn.SetTestSessionCookie(req, readerSess)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reader GET /api/cms/schemas, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, forbidden := range []string{"Top Secret Entry", "top-secret", "Unconfigured Entry", "hidden.md", `"settings"`} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("reader /api/cms/schemas leaked %q: %s", forbidden, body)
+		}
+	}
+	if !strings.Contains(body, "Public Post") || !strings.Contains(body, "articles/public-post.md") {
+		t.Fatalf("expected readable article in /api/cms/schemas entities and links, got: %s", body)
+	}
+
+	// 2. Unconfigured schema fails closed even for role-bearing users (cms.reader and cms.admin).
+	for _, tc := range []struct {
+		label string
+		sess  auth.UserSession
+	}{
+		{"reader", readerSess},
+		{"admin", adminSess},
+	} {
+		entReq := httptest.NewRequest(http.MethodGet, "/api/cms/entities/unconfigured/hidden", nil)
+		_ = authn.SetTestSessionCookie(entReq, tc.sess)
+		entRec := httptest.NewRecorder()
+		h.ServeHTTP(entRec, entReq)
+		if entRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s reading unconfigured schema, got %d: %s", tc.label, entRec.Code, entRec.Body.String())
+		}
+
+		schReq := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+		_ = authn.SetTestSessionCookie(schReq, tc.sess)
+		schRec := httptest.NewRecorder()
+		h.ServeHTTP(schRec, schReq)
+		if schRec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for %s GET /api/cms/schemas, got %d", tc.label, schRec.Code)
+		}
+		if strings.Contains(schRec.Body.String(), "Unconfigured Entry") || strings.Contains(schRec.Body.String(), `"unconfigured"`) {
+			t.Fatalf("expected unconfigured schema omitted from /api/cms/schemas for %s, got: %s", tc.label, schRec.Body.String())
+		}
+	}
+}
+
+type failingListStore struct {
+	gitstore.Provider
+	err error
+}
+
+func (f *failingListStore) ListFiles(_ context.Context, _, _ string) ([]string, error) {
+	return nil, f.err
+}
+
+func TestInternalServerErrorsAreSanitized(t *testing.T) {
+	const sentinel = "sensitive-db-secret-path-leak"
+	srv := newTestCMSServer(t)
+	srv.store = &failingListStore{
+		Provider: srv.store,
+		err:      errors.New(sentinel),
+	}
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/cms/schemas", nil)
+	srv.routes().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "internal server error") {
+		t.Fatalf("expected generic 'internal server error' response, got: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), sentinel) {
+		t.Fatalf("HTTP 500 response leaked internal error detail %q: %s", sentinel, rec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), sentinel) {
+		t.Fatalf("expected server log to record %q, got: %s", sentinel, logBuf.String())
+	}
 }

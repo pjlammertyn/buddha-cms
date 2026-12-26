@@ -170,7 +170,7 @@ func main() {
 		Limiter:               api.NewRateLimiter(10, time.Minute),
 		ContactLimiter:        api.NewIPRateLimiter(rate.Every(20*time.Second), 3),
 		ChallengeLimiter:      api.NewIPRateLimiter(rate.Every(5*time.Second), 10),
-		ReplayStore:           api.NewReplayStore(),
+		ReplayStore:           api.NewPersistentReplayStore(formStore),
 		TrustedProxies:        trustedProxies,
 		TrustCFConnectingIP:   trustCF,
 		FormStorage:           formsStorage,

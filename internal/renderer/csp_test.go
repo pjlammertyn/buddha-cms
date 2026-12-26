@@ -44,3 +44,45 @@ func TestInjectStrictScriptCSPMeta(t *testing.T) {
 		t.Fatalf("expected CSP meta before first script tag (metaPos=%d scriptPos=%d)", metaPos, scriptPos)
 	}
 }
+
+func TestStampDraftTrustedScriptNonces(t *testing.T) {
+	langJS := `const lang = "en";`
+	importMap := `{"imports":{"main":"/static/assets/main.js"}}`
+	evilJS := `fetch('/api/review/publish',{method:'POST'});`
+	nonce := "abc123NONCE"
+
+	in := []byte(`<!DOCTYPE html><html><head><meta charset="UTF-8"><script type="importmap">` + importMap + `</script><script type="module">` + langJS + `</script></head><body>` +
+		`<script>` + evilJS + `</script>` +
+		`<script nonce="forged">` + evilJS + `</script>` +
+		`<script type="module" src="/evil.js"></script>` +
+		`<script type="module" src="/static/assets/main.js"></script>` +
+		`</body></html>`)
+
+	got := string(StampDraftTrustedScriptNonces(in, nonce, []string{langJS, importMap}, []string{"/static/assets/main.js"}))
+
+	wantMeta := `content="script-src 'self' 'wasm-unsafe-eval' 'nonce-abc123NONCE'"`
+	if !strings.Contains(got, wantMeta) {
+		t.Fatalf("expected nonce CSP meta %q, got:\n%s", wantMeta, got)
+	}
+	if strings.Contains(got, "sha256-") {
+		t.Fatalf("draft nonce CSP meta must not contain sha256 script hashes, got:\n%s", got)
+	}
+	if !strings.Contains(got, `<script type="importmap" nonce="abc123NONCE">`) {
+		t.Fatalf("expected importmap stamped with nonce, got:\n%s", got)
+	}
+	if !strings.Contains(got, `<script type="module" nonce="abc123NONCE">`+langJS) {
+		t.Fatalf("expected lang script stamped with nonce, got:\n%s", got)
+	}
+	if !strings.Contains(got, `<script type="module" src="/static/assets/main.js" nonce="abc123NONCE"></script>`) {
+		t.Fatalf("expected main module script stamped with nonce, got:\n%s", got)
+	}
+	if !strings.Contains(got, `<script>`+evilJS+`</script>`) {
+		t.Fatalf("expected untrusted inline script to remain un-nonced, got:\n%s", got)
+	}
+	if strings.Contains(got, `<script nonce="forged" nonce=`) {
+		t.Fatalf("expected forged script not to receive real nonce, got:\n%s", got)
+	}
+	if !strings.Contains(got, `<script type="module" src="/evil.js"></script>`) {
+		t.Fatalf("expected untrusted external script to remain un-nonced, got:\n%s", got)
+	}
+}

@@ -162,7 +162,7 @@ func (s *builderServer) routes() http.Handler {
 			log.Printf("widget-builder: build failed after %s: %v", time.Since(start).Round(time.Millisecond), err)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"ok":    false,
-				"error": err.Error(),
+				"error": "build failed",
 			})
 			return
 		}

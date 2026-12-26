@@ -1581,13 +1581,18 @@ func (s *SiteData) EntitiesByLangMap(lang string) map[string][]*Entity {
 // LinkablePages returns unique language-agnostic .md paths (e.g. "doctors/dr-jan-peeters.md")
 // across all non-singleton schemas for inserting cross-page links in the CMS Markdown editor.
 func (s *SiteData) LinkablePages() []SelectOption {
+	return s.LinkablePagesForSchemas(s.Schemas)
+}
+
+// LinkablePagesForSchemas returns unique language-agnostic .md paths restricted to the provided schemas.
+func (s *SiteData) LinkablePagesForSchemas(schemas []*Schema) []SelectOption {
 	seen := make(map[string]bool)
 	var opts []SelectOption
 	defaultLang := s.Settings.DefaultLanguage
 	if defaultLang == "" {
 		defaultLang = "nl"
 	}
-	for _, sc := range s.Schemas {
+	for _, sc := range schemas {
 		if sc == nil || sc.IsSingleton() {
 			continue
 		}

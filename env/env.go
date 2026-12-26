@@ -25,10 +25,13 @@ type Env struct {
 	SiteDir string
 	// Public base URL (overrides site_url in site/content/settings.yaml for sitemap.xml, robots.txt, canonicals, and OIDC / RFC 9728 metadata)
 	SiteUrl *string
-	// Optional dual-hostname origin separation on the single cmd/cms service (requires reverse proxy routing both hostnames to cmd/cms):
+	// Dual-hostname origin separation on the single cmd/cms service (requires reverse proxy routing both hostnames to cmd/cms):
+	// REQUIRED when OIDC_ENABLED=true unless CMS_ALLOW_SINGLE_ORIGIN_AUTH=true is explicitly set.
 	// When distinct, Preview serves public preview pages + shared assets only (Admin/API return 404), and Admin redirects GET preview routes to Preview.
 	CmsAdminHost   *string
 	CmsPreviewHost *string
+	// Explicit opt-in to allow single-origin Draft preview + Admin with OIDC_ENABLED=true (templates/widgets editors share session origin with /api/review/publish).
+	CmsAllowSingleOriginAuth bool
 	// Require an authenticated OIDC session for Draft preview routes when OIDC_ENABLED=true.
 	// Set to true only when Draft preview access is enforced by the reverse proxy (e.g. dual-origin mode).
 	DraftPreviewPublic bool
@@ -39,7 +42,7 @@ type Env struct {
 	// Optional Bearer token sent to WIDGET_BUILDER_URL when using HTTP instead of a Unix socket.
 	WidgetBuilderToken *string
 	// Trusted reverse-proxy CIDRs/IPs for X-Forwarded-For / X-Real-IP in cmd/api & cmd/bot
-	// (empty = loopback + RFC 1918/ULA defaults; set explicit proxy CIDRs for cloud LBs/CDNs, or "none" when exposed directly)
+	// (empty = loopback only 127.0.0.0/8,::1/128; invalid entries fail closed; set explicit proxy CIDRs for Docker Compose or cloud LBs/CDNs, or "none" when exposed directly)
 	TrustedProxies *string
 	// Opt-in: only enable when running behind Cloudflare with origin ingress restricted to Cloudflare IPs.
 	TrustCfConnectingIp bool
@@ -228,6 +231,7 @@ func Load() (Env, error) {
 		{"SITE_URL", &e.SiteUrl, false},
 		{"CMS_ADMIN_HOST", &e.CmsAdminHost, false},
 		{"CMS_PREVIEW_HOST", &e.CmsPreviewHost, false},
+		{"CMS_ALLOW_SINGLE_ORIGIN_AUTH", &e.CmsAllowSingleOriginAuth, true},
 		{"DRAFT_PREVIEW_PUBLIC", &e.DraftPreviewPublic, true},
 		{"WIDGET_BUILD_ENABLED", &e.WidgetBuildEnabled, true},
 		{"WIDGET_BUILDER_URL", &e.WidgetBuilderUrl, false},

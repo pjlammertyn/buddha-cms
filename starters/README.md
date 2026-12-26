@@ -13,7 +13,7 @@ Pick a starter site instead of building templates from scratch. All starters wor
 ### Option A — 30-Second Docker Demo (zero config, preloaded with `starters/company`)
 
 ```sh
-docker run --rm -p 8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest
 ```
 
 ### Option B — Local Go Run (switch between starters)

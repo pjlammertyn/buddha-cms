@@ -15,7 +15,7 @@ Adding a new content type, template, overview page, scoped search index, stylesh
 No Git tokens, no OIDC setup, no `.env` files required — preloaded with [`starters/company/`](starters/company/):
 
 ```sh
-docker run --rm -p 8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest
 ```
 
 Open **`http://localhost:8080/`** to browse the preview, hover any section and click **Edit content**, or open **`http://localhost:8080/admin/`** to inspect CMS Studio and `Draft -> Live` diffs.
@@ -102,10 +102,10 @@ Per-service environment templates are provided in [`.env.draft.cms.example`](.en
 | `PORT` | `cmd/cms`, `cmd/api`, `cmd/bot` | `8080` (`cms`), `8081` (`api`), `8082` (`bot`) | HTTP listen port. |
 | `SITE_DIR` | `cmd/cms` | `./site` | Site root directory containing `content/`, `schemas/`, `forms/`, `templates/`, `styles/`, `components/`, `widgets/`, `static/`, `media_lib/`. |
 | `SITE_URL` | `cmd/cms`, `cmd/prerender` | *(from `site/content/settings.yaml`)* | Public base URL override (e.g. `https://www.example.com`) used for `sitemap.xml`, `robots.txt`, canonical/OG URLs, and OIDC / RFC 9728 canonical origin. |
-| `CMS_ADMIN_HOST` | `cmd/cms` | *(empty — single-origin)* | Optional Admin hostname (flag `-admin-host`) to separate Admin/Auth/CMS API routes from Draft preview on the same `cmd/cms` service behind a reverse proxy. |
-| `CMS_PREVIEW_HOST` | `cmd/cms` | *(empty — single-origin)* | Optional Draft preview hostname (flag `-preview-host`). When distinct from `CMS_ADMIN_HOST`, `/admin`, `/auth`, and CMS APIs return `404` on preview, while `GET`/`HEAD` preview routes `302`-redirect off the Admin host. |
+| `CMS_ADMIN_HOST` | `cmd/cms` | *(optional — recommended with OIDC)* | Admin hostname (flag `-admin-host`) to separate Admin/Auth/CMS API routes from Draft preview on the same `cmd/cms` service behind a reverse proxy. Both `CMS_ADMIN_HOST` and `CMS_PREVIEW_HOST` must be set to distinct hostnames (dual-origin, required if `widgets` is granted to non-publishers unless `CMS_ALLOW_SINGLE_ORIGIN_AUTH=true`) or both left unset (single-origin with strict Draft nonce CSP). |
+| `CMS_PREVIEW_HOST` | `cmd/cms` | *(optional — recommended with OIDC)* | Draft preview hostname (flag `-preview-host`). When distinct from `CMS_ADMIN_HOST`, `/admin`, `/auth` (except `GET /auth/preview-callback`), and CMS APIs return `404` on preview, while `GET`/`HEAD` preview routes `302`-redirect off the Admin host. Supports native in-app OIDC preview auth (`DRAFT_PREVIEW_PUBLIC=false` via `__Host-cms_preview_session`) and cross-origin Visual Edit links. |
 | `DRAFT_PREVIEW_PUBLIC` | `cmd/cms` | `false` | Opt-out (`true`) to allow unauthenticated access to Draft preview routes (`/`, `/pagefind/`, `/static/`, `/styles/`, `/sitemap.xml`, `/manifest.webmanifest`) when `OIDC_ENABLED=true`. Only enable when access is enforced at the reverse proxy (e.g. dual-origin mode). |
-| `TRUSTED_PROXIES` | `cmd/api`, `cmd/bot` | *(loopback + RFC 1918/ULA CIDRs)* | Comma-separated reverse-proxy CIDRs/IPs trusted for `X-Real-IP` / right-to-left `X-Forwarded-For` rate limiting (`none` disables proxy header trust). |
+| `TRUSTED_PROXIES` | `cmd/api`, `cmd/bot`, `cmd/cms` | `127.0.0.0/8,::1/128` | Comma-separated reverse-proxy CIDRs/IPs trusted for `X-Real-IP` / right-to-left `X-Forwarded-For` (`none` disables proxy header trust; invalid entries fail closed). Set explicitly to your proxy IP/CIDR when behind Docker Compose or a remote proxy. |
 | `TRUST_CF_CONNECTING_IP` | `cmd/api`, `cmd/bot` | `false` | Opt-in (`true`/`1`) to honor `CF-Connecting-IP` from peers in `TRUSTED_PROXIES`. Bundled proxies strip this header; only enable when behind Cloudflare with origin ingress restricted to Cloudflare IPs. |
 | `ALTCHA_HMAC_SECRET` | `cmd/api` | *(required)* | HMAC secret used to sign and verify ALTCHA proof-of-work challenges (`GET /api/challenge`, `POST /api/forms/{id}`). |
 | `CORS_ALLOWED_ORIGIN` | `cmd/api` | *(empty — same-origin)* | Optional allowed `Origin` header for cross-origin API requests. |

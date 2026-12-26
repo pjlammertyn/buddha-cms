@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -133,28 +134,25 @@ func (s *cmsServer) checkSchemaAccess(ctx context.Context, r *http.Request, enti
 		return false, nil
 	}
 	claims := s.userClaims(r)
+	if !hasAssignedRoles(claims) {
+		return false, nil
+	}
 	perms, err := s.loadAdminPermissions(ctx)
 	if err != nil {
 		return false, err
 	}
-	if !perms.AllowContentType(sc.Name, claims) {
-		return false, nil
-	}
-	if !requireWrite {
-		return sc.CanRead(claims), nil
-	}
-	return sc.CanWrite(claims), nil
+	return content.AllowContentTypeAccess(perms, sc, claims, requireWrite), nil
 }
 
 func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "load draft schemas", err)
 		return
 	}
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "load draft site", err)
 		return
 	}
 
@@ -165,7 +163,7 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 		var permsErr error
 		perms, permsErr = s.loadAdminPermissions(r.Context())
 		if permsErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": permsErr.Error()})
+			writeInternalJSONError(w, r, "load admin permissions", permsErr)
 			return
 		}
 	}
@@ -174,18 +172,32 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 		CanWrite bool `json:"can_write"`
 	}
 
-	visibleSchemas := make([]schemaWithAccess, 0, len(schemas))
+	visibleRawSchemas := make([]*content.Schema, 0, len(schemas))
+	visibleByName := make(map[string]bool, len(schemas))
 	for _, sc := range schemas {
 		if sc == nil {
 			continue
 		}
-		if authEnabled && (!perms.AllowContentType(sc.Name, claims) || !sc.CanRead(claims)) {
+		if authEnabled && (!hasAssignedRoles(claims) || !content.AllowContentTypeAccess(perms, sc, claims, false)) {
 			continue
 		}
+		visibleRawSchemas = append(visibleRawSchemas, sc)
+		visibleByName[sc.Name] = true
+	}
+
+	visibleSchemas := make([]schemaWithAccess, 0, len(visibleRawSchemas))
+	for _, sc := range visibleRawSchemas {
 		cloned := *sc
 		cloned.Fields = append([]content.SchemaField(nil), sc.Fields...)
 		for i := range cloned.Fields {
 			if cloned.Fields[i].Relation != "" {
+				if authEnabled {
+					target := content.FindSchema(schemas, cloned.Fields[i].Relation)
+					if target == nil || !visibleByName[target.Name] {
+						cloned.Fields[i].Options = nil
+						continue
+					}
+				}
 				cloned.Fields[i].Options = site.RelationOptions(cloned.Fields[i].Relation)
 			}
 			if cloned.Fields[i].Type == "blocks" {
@@ -194,7 +206,7 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 		}
 		canWrite := true
 		if authEnabled {
-			canWrite = perms.AllowContentType(sc.Name, claims) && cloned.CanWrite(claims)
+			canWrite = content.AllowContentTypeAccess(perms, sc, claims, true)
 		}
 		visibleSchemas = append(visibleSchemas, schemaWithAccess{
 			Schema:   &cloned,
@@ -202,16 +214,18 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	entities := make(map[string][]content.SelectOption, len(schemas))
-	for _, sc := range schemas {
-		if sc == nil {
-			continue
-		}
+	entities := make(map[string][]content.SelectOption, len(visibleRawSchemas))
+	for _, sc := range visibleRawSchemas {
 		if sc.IsSingleton() {
 			entities[sc.Name] = []content.SelectOption{{Label: sc.LabelForLang(site.Settings.DefaultLanguage), Labels: sc.Labels, Value: "site"}}
 		} else {
 			entities[sc.Name] = site.RelationOptions(sc.Name)
 		}
+	}
+
+	links := site.LinkablePages()
+	if authEnabled {
+		links = site.LinkablePagesForSchemas(visibleRawSchemas)
 	}
 
 	components, _ := s.loadDraftComponents(r.Context())
@@ -226,7 +240,7 @@ func (s *cmsServer) handleGetSchemas(w http.ResponseWriter, r *http.Request) {
 		"entities":            entities,
 		"languages":           site.Settings.Languages,
 		"default_language":    site.Settings.DefaultLanguage,
-		"links":               site.LinkablePages(),
+		"links":               links,
 	})
 }
 
@@ -279,7 +293,7 @@ func (s *cmsServer) handleGetEntity(w http.ResponseWriter, r *http.Request) {
 	entityType := r.PathValue("type")
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	_, filePath, slug, isYAML, ok := entityFilePath(schemas, entityType, r.PathValue("slug"))
@@ -289,7 +303,7 @@ func (s *cmsServer) handleGetEntity(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed, err := s.checkSchemaAccess(r.Context(), r, entityType, false)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -303,7 +317,7 @@ func (s *cmsServer) handleGetEntity(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "entity not found"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -311,17 +325,17 @@ func (s *cmsServer) handleGetEntity(w http.ResponseWriter, r *http.Request) {
 	var body string
 	if isYAML {
 		if err := yaml.Unmarshal(fc.Content, &fm); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	} else {
 		fmBytes, mdBody, err := content.SplitFrontmatter(fc.Content)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		if err := yaml.Unmarshal(fmBytes, &fm); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		body = mdBody
@@ -358,7 +372,7 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 	entityType := r.PathValue("type")
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	sc, filePath, slug, isYAML, ok := entityFilePath(schemas, entityType, r.PathValue("slug"))
@@ -368,7 +382,7 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed, err := s.checkSchemaAccess(r.Context(), r, entityType, true)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -410,14 +424,14 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 		}
 		site, err := s.loadDraftSiteOnly(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		if site.Settings.DefaultLanguage != parsedSettings.DefaultLanguage ||
 			!slices.Equal(site.Settings.Languages, parsedSettings.Languages) {
 			_, files, err := s.loadDraftSite(r.Context())
 			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				writeInternalJSONError(w, r, "request failed", err)
 				return
 			}
 			putSiteFile(files, filePath, rawBytes)
@@ -429,7 +443,7 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 	} else {
 		site, err := s.loadDraftSiteOnly(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		if s.draftIndex != nil && isRemoteGitStore(s.store) {
@@ -464,7 +478,7 @@ func (s *cmsServer) handleSaveEntity(w http.ResponseWriter, r *http.Request) {
 			s.writeConflictJSON(w, r, filePath, expectedSHA)
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.patchDraftCacheFile(filePath, rawBytes)
@@ -488,7 +502,7 @@ func (s *cmsServer) handlePreviewEntity(w http.ResponseWriter, r *http.Request) 
 	entityType := r.PathValue("type")
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeInternalJSONOKError(w, r, "request failed", err)
 		return
 	}
 	sc, filePath, slug, isYAML, ok := entityFilePath(schemas, entityType, r.PathValue("slug"))
@@ -498,7 +512,7 @@ func (s *cmsServer) handlePreviewEntity(w http.ResponseWriter, r *http.Request) 
 	}
 	allowed, err := s.checkSchemaAccess(r.Context(), r, entityType, false)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeInternalJSONOKError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -526,7 +540,7 @@ func (s *cmsServer) handlePreviewEntity(w http.ResponseWriter, r *http.Request) 
 
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeInternalJSONOKError(w, r, "request failed", err)
 		return
 	}
 	candidateEnt, err := site.ValidateEntityUpsert(filePath, rawBytes, sc)
@@ -545,17 +559,47 @@ func (s *cmsServer) handlePreviewEntity(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	htmlBytes, err := s.getRenderer().RenderEntity(previewSite, ent, sc, false)
+	res, err := s.getRenderer().RenderPreviewEntity(previewSite, ent, sc)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeInternalJSONOKError(w, r, "request failed", err)
 		return
 	}
 
+	ownerSub := ""
+	if s.auth != nil && s.auth.Enabled() {
+		if sess, ok := s.auth.CurrentSession(r); ok && sess != nil {
+			ownerSub = sess.Sub
+		}
+	}
+	token, err := s.savePreviewSnapshot(res, ownerSub)
+	if err != nil {
+		writeInternalJSONOKError(w, r, "save preview snapshot", err)
+		return
+	}
+
+	rel := "/_cms/preview/" + token
+	previewURL := rel
+	previewFrameURL := rel
+	if s.isDualOrigin() {
+		previewOrigin := s.previewOriginURL(r)
+		previewURL = previewOrigin + rel
+		previewFrameURL = previewURL
+		if s.auth != nil && s.auth.Enabled() && !s.draftPreviewPublic {
+			if sess, ok := s.auth.CurrentSession(r); ok && sess != nil {
+				if code, codeErr := s.auth.IssuePreviewHandoff(*sess, rel); codeErr == nil {
+					previewFrameURL = previewOrigin + "/auth/preview-callback?code=" + url.QueryEscape(code)
+				}
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"html":  string(htmlBytes),
-		"route": ent.Route,
-		"title": ent.Title,
+		"ok":                true,
+		"html":              string(res.HTML),
+		"route":             ent.Route,
+		"title":             ent.Title,
+		"preview_url":       previewURL,
+		"preview_frame_url": previewFrameURL,
 	})
 }
 
@@ -563,7 +607,7 @@ func (s *cmsServer) handleDeleteEntity(w http.ResponseWriter, r *http.Request) {
 	entityType := r.PathValue("type")
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	sc, filePath, slug, isYAML, ok := entityFilePath(schemas, entityType, r.PathValue("slug"))
@@ -573,7 +617,7 @@ func (s *cmsServer) handleDeleteEntity(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed, err := s.checkSchemaAccess(r.Context(), r, entityType, true)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -585,7 +629,7 @@ func (s *cmsServer) handleDeleteEntity(w http.ResponseWriter, r *http.Request) {
 		{Path: filePath, Delete: true},
 	}, fmt.Sprintf("cms: delete %s", filePath))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.deleteDraftCacheFile(filePath)

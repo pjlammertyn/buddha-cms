@@ -82,16 +82,17 @@ Reference Compose and reverse proxy configurations live under [`deploy/`](deploy
    - **SQLite Draft Index (`DRAFT_INDEX_DB`):** `cmd/cms` maintains a disposable local SQLite WAL + FTS5 metadata/relation/body index at `<tmp>/buddha-cms-draft-index.db` by default (reduces RAM usage via lazy Markdown body loading and enables fast FTS5 admin lists). Mount `DRAFT_INDEX_DB` on a persistent volume for zero-crawl container restarts with diff-based resume via `GIT_SYNC_INTERVAL_SEC`, or set `DRAFT_INDEX_DB=off` to disable it.
    - **Graceful Shutdown:** `cmd/cms` traps `SIGINT`/`SIGTERM` (30s timeout), draining HTTP requests, active Pagefind/Vite/git-sync background tasks, and closing the SQLite Draft index cleanly on restarts.
 
-### Optional Dual-Origin Draft Isolation
+### Dual-Origin & Single-Origin Draft Isolation
 
-To isolate Draft Admin cookies (`cms_session`) from editable Draft preview pages on a separate origin, configure:
+To isolate Draft Admin cookies (`cms_session`) from editable Draft preview HTML/scripts (especially when delegating custom Lit `widgets` to non-publishers), configure distinct hostnames:
 
 ```env
 CMS_ADMIN_HOST=admin-draft.example.com
 CMS_PREVIEW_HOST=preview-draft.example.com
 ```
 
-`cmd/cms` enforces `404` for `/admin*`, `/auth*`, and CMS API routes on `CMS_PREVIEW_HOST`, and `302`-redirects preview `GET`/`HEAD` requests off `CMS_ADMIN_HOST`.
+- **Dual-origin mode (`CMS_ADMIN_HOST` ≠ `CMS_PREVIEW_HOST`):** `cmd/cms` returns `404` for `/admin*`, `/auth/*` (except `GET /auth/preview-callback`), and CMS API routes on `CMS_PREVIEW_HOST`, and `302`-redirects preview `GET`/`HEAD` requests off `CMS_ADMIN_HOST`. In-app OIDC Draft preview auth works natively with `DRAFT_PREVIEW_PUBLIC=false` via a single-use `/auth/preview-handoff` → `/auth/preview-callback` flow issuing an isolated preview-only cookie (`__Host-cms_preview_session`). Cross-origin Visual Edit links point directly to `https://<CMS_ADMIN_HOST>/admin/...`, and `/admin/` inline/new-tab previews use owner-scoped `/_cms/preview/{token}` snapshots on `CMS_PREVIEW_HOST`.
+- **Single-origin mode (both hostnames unset):** Supported out of the box when `widgets` is restricted to publishers (default in `site/` and `starters/`). Draft preview enforces strict per-request nonce CSP (blocking template `<script>` tags from calling `/api/review/publish`). `cmd/cms` refuses single-origin OIDC startup if `permissions.yaml` grants `widgets` to non-publisher roles unless `CMS_ALLOW_SINGLE_ORIGIN_AUTH=true` is explicitly set. Half-configured hostnames (only one set or identical) are rejected at startup.
 
 ### Level 3 — Hardened Enterprise (Rootless Podman Only)
 
@@ -142,7 +143,7 @@ In CI/CD on merges to `live`, run deploys in 5 ordered stages so live HTML never
 
 ## 5. Forms, Storage Backends & Live -> Draft Form Results Bridge
 
-`cmd/api` is a stateless, SQLite-backed Forms service (`FORM_DB_PATH`).
+`cmd/api` is a stateless-API, single-instance SQLite-backed Forms service (`FORM_DB_PATH`). Claimed ALTCHA signature hashes are persisted in SQLite (`altcha_replays`) so replay protection survives restarts; do not run multiple `cmd/api` replicas against separate local SQLite files.
 
 - **Storage (`FORMS_STORAGE`):**
   - **Live:** set `FORMS_STORAGE=local` and mount your deployed `forms/*.yaml` folder read-only (e.g. `FORMS_DIR=/site/forms`).
@@ -167,7 +168,7 @@ For example, the cost estimator widget in `buddha-cms-example` (`<cost-simulator
 - [ ] **Immutable Container Digests & Supply Chain (Levels 2–3):** Pin all engine and third-party container images to immutable `@sha256:<digest>` hashes in Compose files, Podman Quadlets, and CI workflows — never deploy `:latest`. Release tags (`v*`) publish `:latest`; `main` publishes `:<short-sha>` and `:edge` with Buildx SBOM/provenance, Trivy scans, and keyless Cosign signatures.
 - [ ] **Unique Secrets & MCP Access Tokens:** Generate strong random secrets for `ALTCHA_HMAC_SECRET`, `FORM_RESULTS_SECRET`, and `OIDC_SESSION_SECRET` (`openssl rand -hex 32`). For `/api/mcp` Bearer clients, configure `OIDC_MCP_AUDIENCE` (and optionally `OIDC_MCP_REQUIRED_SCOPE`) — browser ID tokens are rejected.
 - [ ] **Fail-Closed RBAC, `widgets` Trust & Build Isolation:** Restrict write permissions in `site/content/permissions.yaml` and `site/schemas/*.yaml` to explicit OIDC groups/emails. RBAC fails closed if `permissions.yaml` is missing or omits an `allow:` map, and `Schema.CanWrite` denies writes by default unless a schema explicitly defines `permissions.write`. Keep the dedicated **`widgets`** permission restricted to trusted developers/admins. When `OIDC_ENABLED=true`, in-process Vite builds are refused — you **must** run the isolated secret-less `cmd/widget-builder` sidecar (`WIDGET_BUILDER_URL`, `network_mode: "none"`, Unix socket IPC) or set `WIDGET_BUILD_ENABLED=false`. Pre-save validation and Vite hooks are defense-in-depth only, not the security boundary.
-- [ ] **Draft Preview Auth & Proxy Allowlists:** Keep `DRAFT_PREVIEW_PUBLIC=false` (default) when `OIDC_ENABLED=true` on single-origin Draft so preview pages and assets require an OIDC session (`private, no-store`), enable **"Assignment required = Yes"** on the Entra ID app if not every tenant user should view drafts, and narrow the bundled Draft reverse-proxy private-network allowlists to your corporate/VPN CIDRs (or add proxy auth). In dual-origin mode (`CMS_ADMIN_HOST` ≠ `CMS_PREVIEW_HOST`), set `DRAFT_PREVIEW_PUBLIC=true` and enforce access at the reverse proxy on `CMS_PREVIEW_HOST`. Note that browser sessions are stored in memory on the single `cmd/cms` instance (restarts require re-login).
+- [ ] **Draft Preview Auth & Proxy Allowlists:** When `OIDC_ENABLED=true`, prefer distinct `CMS_ADMIN_HOST` and `CMS_PREVIEW_HOST` (especially if non-publishers hold `widgets`). Keep `DRAFT_PREVIEW_PUBLIC=false` to use native in-app OIDC preview handoff (`__Host-cms_preview_session`) with **\"Assignment required = Yes\"** on Entra ID, or set `DRAFT_PREVIEW_PUBLIC=true` if access on `CMS_PREVIEW_HOST` is enforced at the reverse proxy. In single-origin mode (both hostnames unset), Draft preview enforces per-request nonce CSP and `cmd/cms` blocks non-publisher `widgets` grants unless `CMS_ALLOW_SINGLE_ORIGIN_AUTH=true`. Narrow the bundled Draft reverse-proxy private-network allowlists to your corporate/VPN CIDRs, and preserve `cmd/cms`'s CSP and `frame-ancestors` headers (including `/_cms/preview/`). Note that browser and preview sessions are stored in memory on the single `cmd/cms` instance (restarts require re-login).
 - [ ] **Trusted Proxies & `CF-Connecting-IP`:** Set `TRUSTED_PROXIES` on `cmd/api` and `cmd/bot` to your actual reverse-proxy IP/CIDR so rate limiting and `FORM_RESULTS_ALLOWED_IPS` inspect the right client IP. Keep `TRUST_CF_CONNECTING_IP=false` (default) unless origin ingress is strictly restricted to Cloudflare IPs, and keep proxy configs stripping `CF-Connecting-IP` (and overwriting `X-Real-IP` in Caddy).
 - [ ] **SSH Host-Key Pinning:** When using `SFTP`, configure `MEDIA_SFTP_KNOWN_HOSTS` / `MEDIA_SFTP_HOST_KEY` and never enable insecure host-key skipping in production.
 - [ ] **HTTPS + Headers:** Terminate TLS with HSTS at Nginx/Caddy/HAProxy and preserve `nginx-security-headers.conf` / CSP rules, including sandboxed `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox` on `/static/media_lib/` in **both Draft and Live** reverse proxies.

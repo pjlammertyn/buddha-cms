@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"mime"
 	"net"
@@ -52,10 +54,27 @@ func isTrustedIP(ip net.IP, trusted []*net.IPNet) bool {
 }
 
 // ReplayStore tracks used ALTCHA payloads to prevent replay attacks.
+// When constructed via NewPersistentReplayStore, entries are persisted atomically in SQLite
+// so replay protection survives process restarts.
 type ReplayStore struct {
 	mu         sync.Mutex
 	used       map[[32]byte]time.Time
 	maxEntries int
+	backend    interface {
+		ClaimReplay(sigHash string, ttl time.Duration, maxEntries int) bool
+	}
+}
+
+// NewPersistentReplayStore creates a ReplayStore backed by SQLite SubmissionStore.
+// Falls back to an in-memory ReplayStore if store is nil.
+func NewPersistentReplayStore(store *SubmissionStore) *ReplayStore {
+	if store == nil {
+		return NewReplayStore()
+	}
+	return &ReplayStore{
+		maxEntries: defaultMaxReplayEntries,
+		backend:    store,
+	}
 }
 
 // NewReplayStore creates a ReplayStore and periodically evicts expired entries.
@@ -88,6 +107,9 @@ func (s *ReplayStore) Claim(payload string, ttl time.Duration) bool {
 		return true
 	}
 	hash := sha256.Sum256([]byte(payload))
+	if s.backend != nil {
+		return s.backend.ClaimReplay(hex.EncodeToString(hash[:]), ttl, s.maxEntries)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -107,6 +129,32 @@ func (s *ReplayStore) Claim(payload string, ttl time.Duration) bool {
 	}
 	s.used[hash] = now.Add(ttl)
 	return true
+}
+
+// VerifyAndClaimAltcha verifies rawPayload using constant-time comparison and claims its
+// canonical signature in replays so JSON/base64 formatting variations cannot replay a solution.
+// Returns verified=false when invalid/expired, or verified=true, replayed=true when already used.
+func VerifyAndClaimAltcha(replays *ReplayStore, rawPayload, hmacSecret string, ttl time.Duration) (verified bool, replayed bool, err error) {
+	ok, err := altcha.VerifySolutionSafe(rawPayload, hmacSecret, true)
+	if err != nil || !ok {
+		return false, false, err
+	}
+	decoded, err := base64.StdEncoding.DecodeString(rawPayload)
+	if err != nil {
+		return false, false, err
+	}
+	var parsed altcha.Payload
+	if err := json.Unmarshal(decoded, &parsed); err != nil {
+		return false, false, err
+	}
+	sig := strings.TrimSpace(parsed.Signature)
+	if sig == "" {
+		return false, false, errors.New("altcha payload missing signature")
+	}
+	if replays != nil && !replays.Claim(sig, ttl) {
+		return true, true, nil
+	}
+	return true, false, nil
 }
 
 type visitor struct {
@@ -475,6 +523,14 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		})
 		return false
 	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, JSONResponse{
+			OK:    false,
+			Error: "Invalid JSON payload.",
+		})
+		return false
+	}
 	return true
 }
 
@@ -519,7 +575,11 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, cfg Config) {
 	}
 	replays := cfg.ReplayStore
 	if replays == nil {
-		replays = NewReplayStore()
+		if cfg.FormStore != nil {
+			replays = NewPersistentReplayStore(cfg.FormStore)
+		} else {
+			replays = NewReplayStore()
+		}
 	}
 	challengeTTL := cfg.ChallengeTTL
 	if challengeTTL <= 0 {

@@ -215,8 +215,12 @@ func visualEditLabelsForLang(i18n *AdminI18n, lang string) visualEditLabels {
 // visualEditOverlaySnippet returns a self-contained, Draft-only style + script snippet
 // implementing a Primo.build-style hover frame and floating Edit button over [data-cms-edit] blocks.
 // It is never injected into Live builds.
-func visualEditOverlaySnippet(i18n *AdminI18n, lang string) string {
+func visualEditOverlaySnippet(i18n *AdminI18n, lang, adminOrigin, scriptNonce string) string {
 	l := visualEditLabelsForLang(i18n, lang)
+	nonceAttr := ""
+	if n := strings.TrimSpace(scriptNonce); n != "" {
+		nonceAttr = ` nonce="` + html.EscapeString(n) + `"`
+	}
 	return fmt.Sprintf(`
 <style data-cms-ve>
 .cms-ve-frame {
@@ -362,10 +366,11 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang string) string {
   }
 }
 </style>
-<script data-cms-ve>
+<script data-cms-ve%s>
 (function () {
   if (window.__cmsVisualEditInit) return;
   window.__cmsVisualEditInit = true;
+  const ADMIN_ORIGIN = %q;
   const L = {
     editContent: %q,
     editMetadata: %q,
@@ -453,9 +458,16 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang string) string {
   function safeAdminHref(raw) {
     if (!raw || typeof raw !== 'string') return '';
     const s = raw.trim();
-    if (!s.startsWith('/admin/') || s.startsWith('//')) return '';
-    return s;
+    if (s.startsWith('/admin/') && !s.startsWith('//')) {
+      return ADMIN_ORIGIN ? (ADMIN_ORIGIN + s) : s;
+    }
+    if (ADMIN_ORIGIN && s.startsWith(ADMIN_ORIGIN + '/admin/')) {
+      return s;
+    }
+    return '';
   }
+
+  const adminHomeHref = ADMIN_ORIGIN ? (ADMIN_ORIGIN + '/admin/') : '/admin/';
 
   function buildMenu(el) {
     menu.innerHTML = '';
@@ -473,7 +485,7 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang string) string {
     addLink(L.editSEO, el.getAttribute('data-cms-seo-url'));
     addLink(L.editComponent, el.getAttribute('data-cms-component-url'));
     addLink(L.editTemplate, el.getAttribute('data-cms-template-url'));
-    addLink(L.adminDashboard, '/admin/');
+    addLink(L.adminDashboard, adminHomeHref);
 
     const sep = document.createElement('div');
     sep.className = 'cms-ve-menu-sep';
@@ -549,7 +561,7 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang string) string {
     if (match !== activeEl) {
       activeEl = match;
       badge.textContent = match.getAttribute('data-cms-label') || 'Content';
-      editLink.href = safeAdminHref(match.getAttribute('data-cms-edit')) || '/admin/';
+      editLink.href = safeAdminHref(match.getAttribute('data-cms-edit')) || adminHomeHref;
       buildMenu(match);
     }
     schedulePosition();
@@ -579,5 +591,5 @@ func visualEditOverlaySnippet(i18n *AdminI18n, lang string) string {
   });
 })();
 </script>
-`, l.EditContent, l.EditMetadata, l.EditSEO, l.EditComponent, l.EditTemplate, l.AdminDashboard, l.HideOverlay, l.ShowOverlay, l.MoreActions)
+`, nonceAttr, strings.TrimRight(strings.TrimSpace(adminOrigin), "/"), l.EditContent, l.EditMetadata, l.EditSEO, l.EditComponent, l.EditTemplate, l.AdminDashboard, l.HideOverlay, l.ShowOverlay, l.MoreActions)
 }

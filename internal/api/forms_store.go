@@ -91,6 +91,12 @@ CREATE INDEX IF NOT EXISTS idx_form_submissions_form_created
 	ON form_submissions (form_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_form_submissions_created
 	ON form_submissions (created_at DESC);
+CREATE TABLE IF NOT EXISTS altcha_replays (
+	sig_hash TEXT PRIMARY KEY,
+	expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_altcha_replays_expires
+	ON altcha_replays (expires_at);
 `
 	if _, err := db.Exec(schemaSQL); err != nil {
 		_ = db.Close()
@@ -261,6 +267,46 @@ WHERE id = ?
 		return nil, err
 	}
 	return &sub, nil
+}
+
+// ClaimReplay atomically records sigHash in SQLite until now+ttl, pruning expired entries first.
+// Returns false if sigHash was already claimed and unexpired, or if maxEntries active rows exist.
+func (s *SubmissionStore) ClaimReplay(sigHash string, ttl time.Duration, maxEntries int) bool {
+	if s == nil || s.db == nil || strings.TrimSpace(sigHash) == "" {
+		return false
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().Unix()
+	if _, err := tx.Exec(`DELETE FROM altcha_replays WHERE expires_at <= ?`, now); err != nil {
+		return false
+	}
+	if maxEntries > 0 {
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM altcha_replays`).Scan(&count); err != nil {
+			return false
+		}
+		if count >= maxEntries {
+			return false
+		}
+	}
+	exp := time.Now().Add(ttl).Unix()
+	if exp <= now {
+		exp = now + 1
+	}
+	res, err := tx.Exec(`INSERT OR IGNORE INTO altcha_replays (sig_hash, expires_at) VALUES (?, ?)`, sigHash, exp)
+	if err != nil {
+		return false
+	}
+	rows, err := res.RowsAffected()
+	if err != nil || rows != 1 {
+		return false
+	}
+	return tx.Commit() == nil
 }
 
 // Delete removes one submission by numeric primary key id.

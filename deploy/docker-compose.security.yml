@@ -48,6 +48,8 @@ services:
     environment:
       - PORT=8081
       - FORM_DB_PATH=/data/db/forms.db
+      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
+      # - TRUSTED_PROXIES=172.18.0.2/32
     volumes:
       - ../site/forms:/site/forms:ro
       - api-forms-data:/data/db
@@ -78,6 +80,8 @@ services:
       - BOT_MAX_CONCURRENT=2
       - BOT_RATE_LIMIT_PER_MIN=5
       - BOT_CACHE_TTL_MIN=30
+      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
+      # - TRUSTED_PROXIES=172.18.0.2/32
     volumes:
       - ../dist/rag:/data/rag:ro
     depends_on:

@@ -181,7 +181,7 @@ func (s *cmsServer) filteredCMSDiffFiles(ctx context.Context) (*gitstore.BranchD
 func (s *cmsServer) handleGetReviewSchedule(w http.ResponseWriter, r *http.Request) {
 	sched, _, _, err := s.loadPublishSchedule(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, sched)
@@ -236,7 +236,7 @@ func (s *cmsServer) handleSaveReviewSchedule(w http.ResponseWriter, r *http.Requ
 
 	diff, err := s.filteredCMSDiffFiles(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if len(diff.Files) == 0 {
@@ -246,7 +246,7 @@ func (s *cmsServer) handleSaveReviewSchedule(w http.ResponseWriter, r *http.Requ
 
 	_, existingPath, _, err := s.loadPublishSchedule(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	targetPath := existingPath
@@ -268,13 +268,13 @@ func (s *cmsServer) handleSaveReviewSchedule(w http.ResponseWriter, r *http.Requ
 
 	raw, err := yaml.Marshal(sched)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
 	commitMsg := fmt.Sprintf("cms: schedule publish for %s", sched.PublishAt)
 	if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, targetPath, raw, commitMsg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.setCachedPublishSchedule(sched, s.nowUTC())
@@ -288,12 +288,12 @@ func (s *cmsServer) handleCancelReviewSchedule(w http.ResponseWriter, r *http.Re
 
 	_, existingPath, _, err := s.loadPublishSchedule(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if existingPath != "" {
 		if err := s.deletePublishScheduleFile(s.commitContext(r), existingPath, "cms: cancel scheduled publish"); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	}

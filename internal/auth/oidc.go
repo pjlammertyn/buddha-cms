@@ -26,17 +26,23 @@ import (
 )
 
 const (
-	txCookieName          = "cms_oidc_tx"
-	sessionCookieName     = "cms_session"
-	hostTxCookieName      = "__Host-cms_oidc_tx"
-	hostSessionCookieName = "__Host-cms_session"
+	txCookieName                 = "cms_oidc_tx"
+	sessionCookieName            = "cms_session"
+	previewSessionCookieName     = "cms_preview_session"
+	hostTxCookieName             = "__Host-cms_oidc_tx"
+	hostSessionCookieName        = "__Host-cms_session"
+	hostPreviewSessionCookieName = "__Host-cms_preview_session"
 
-	cookieTypeSession = "session"
-	cookieTypeOIDCTx  = "oidc_tx"
+	cookieTypeSession        = "session"
+	cookieTypePreviewSession = "preview_session"
+	cookieTypeOIDCTx         = "oidc_tx"
 
-	cookieHKDFSalt    = "buddha-cms-auth-hkdf-v1"
-	cookieInfoSession = "buddha-cms:cookie:session:v1"
-	cookieInfoOIDCTx  = "buddha-cms:cookie:oidc_tx:v1"
+	cookieHKDFSalt           = "buddha-cms-auth-hkdf-v1"
+	cookieInfoSession        = "buddha-cms:cookie:session:v1"
+	cookieInfoPreviewSession = "buddha-cms:cookie:preview_session:v1"
+	cookieInfoOIDCTx         = "buddha-cms:cookie:oidc_tx:v1"
+
+	previewHandoffTTL = 30 * time.Second
 
 	defaultMaxSessions = 10000
 	defaultMaxTxStates = 10000
@@ -99,6 +105,12 @@ type txState struct {
 	ExpiresAt    int64  `json:"exp"`
 }
 
+type previewHandoffEntry struct {
+	User      UserSession
+	ReturnTo  string
+	ExpiresAt int64
+}
+
 func sanitizeReturnTo(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || len(s) > 2048 || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/\\") {
@@ -112,8 +124,32 @@ func sanitizeReturnTo(raw string) string {
 		return "/admin/"
 	}
 	cleanPath := path.Clean(parsed.Path)
-	if cleanPath == "/auth" || strings.HasPrefix(cleanPath, "/auth/") {
+	if cleanPath != "/auth/preview-handoff" && (cleanPath == "/auth" || strings.HasPrefix(cleanPath, "/auth/")) {
 		return "/admin/"
+	}
+	return parsed.RequestURI()
+}
+
+// SanitizePreviewReturnTo validates a relative return path for Draft preview redirects,
+// allowing public preview routes and /_cms/preview/* while rejecting /auth, /admin, /api,
+// and cross-origin URLs.
+func SanitizePreviewReturnTo(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 2048 || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/\\") {
+		return "/"
+	}
+	if strings.ContainsAny(s, "\r\n\x00\\") {
+		return "/"
+	}
+	parsed, err := url.Parse(s)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" || !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
+		return "/"
+	}
+	cleanPath := path.Clean(parsed.Path)
+	for _, blocked := range []string{"/auth", "/admin", "/api"} {
+		if cleanPath == blocked || strings.HasPrefix(cleanPath, blocked+"/") {
+			return "/"
+		}
 	}
 	return parsed.RequestURI()
 }
@@ -121,22 +157,27 @@ func sanitizeReturnTo(raw string) string {
 // Authenticator handles OIDC Discovery, PKCE Authorization Code Flow, ID/access token verification
 // via coreos/go-oidc/v3, and revocable server-side sessions backed by compact HMAC-signed cookies.
 type Authenticator struct {
-	cfg            OIDCConfig
-	enabled        bool
-	sessionKey     []byte
-	txKey          []byte
-	trustedProxies []*net.IPNet
-	client         *http.Client
-	mu             sync.Mutex
-	provider       *oidc.Provider
-	verifier       *oidc.IDTokenVerifier
-	mcpVerifier    *oidc.IDTokenVerifier
-	sessMu         sync.RWMutex
-	sessions       map[string]UserSession
-	maxSessions    int
-	usedTxMu       sync.Mutex
-	usedTxStates   map[string]int64
-	maxTxStates    int
+	cfg               OIDCConfig
+	enabled           bool
+	sessionKey        []byte
+	previewSessionKey []byte
+	txKey             []byte
+	trustedProxies    []*net.IPNet
+	client            *http.Client
+	mu                sync.Mutex
+	provider          *oidc.Provider
+	verifier          *oidc.IDTokenVerifier
+	mcpVerifier       *oidc.IDTokenVerifier
+	sessMu            sync.RWMutex
+	sessions          map[string]UserSession
+	maxSessions       int
+	previewSessMu     sync.RWMutex
+	previewSessions   map[string]UserSession
+	handoffMu         sync.Mutex
+	handoffCodes      map[string]previewHandoffEntry
+	usedTxMu          sync.Mutex
+	usedTxStates      map[string]int64
+	maxTxStates       int
 }
 
 // NewAuthenticator creates an OIDC Authenticator.
@@ -163,6 +204,10 @@ func NewAuthenticator(cfg OIDCConfig) (*Authenticator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("auth: derive session key: %w", err)
 	}
+	previewSessionKey, err := hkdf.Key(sha256.New, ikm, []byte(cookieHKDFSalt), cookieInfoPreviewSession, 32)
+	if err != nil {
+		return nil, fmt.Errorf("auth: derive preview session key: %w", err)
+	}
 	txKey, err := hkdf.Key(sha256.New, ikm, []byte(cookieHKDFSalt), cookieInfoOIDCTx, 32)
 	if err != nil {
 		return nil, fmt.Errorf("auth: derive tx key: %w", err)
@@ -175,16 +220,19 @@ func NewAuthenticator(cfg OIDCConfig) (*Authenticator, error) {
 
 	enabled := strings.TrimSpace(cfg.Issuer) != "" && strings.TrimSpace(cfg.ClientID) != ""
 	return &Authenticator{
-		cfg:            cfg,
-		enabled:        enabled,
-		sessionKey:     sessionKey,
-		txKey:          txKey,
-		trustedProxies: trusted,
-		client:         cfg.HTTPClient,
-		sessions:       make(map[string]UserSession),
-		maxSessions:    defaultMaxSessions,
-		usedTxStates:   make(map[string]int64),
-		maxTxStates:    defaultMaxTxStates,
+		cfg:               cfg,
+		enabled:           enabled,
+		sessionKey:        sessionKey,
+		previewSessionKey: previewSessionKey,
+		txKey:             txKey,
+		trustedProxies:    trusted,
+		client:            cfg.HTTPClient,
+		sessions:          make(map[string]UserSession),
+		maxSessions:       defaultMaxSessions,
+		previewSessions:   make(map[string]UserSession),
+		handoffCodes:      make(map[string]previewHandoffEntry),
+		usedTxStates:      make(map[string]int64),
+		maxTxStates:       defaultMaxTxStates,
 	}, nil
 }
 
@@ -748,6 +796,271 @@ func (a *Authenticator) sessionCookieNameForRequest(r *http.Request) string {
 	return sessionCookieName
 }
 
+func (a *Authenticator) previewSessionCookieNameForRequest(r *http.Request) string {
+	if a.isSecureRequest(r) {
+		return hostPreviewSessionCookieName
+	}
+	return previewSessionCookieName
+}
+
+// IsHTTPSConfigured reports whether RedirectURL or PublicOrigin is configured with https://.
+func (a *Authenticator) IsHTTPSConfigured() bool {
+	if a == nil {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.cfg.RedirectURL)), "https://") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.cfg.PublicOrigin)), "https://")
+}
+
+func hashTokenKey(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// IssuePreviewHandoff mints a short-lived, single-use handoff code that the Draft preview host
+// can exchange for a preview-only session cookie without sharing the Admin session cookie or claims.
+func (a *Authenticator) IssuePreviewHandoff(sess UserSession, returnTo string) (string, error) {
+	if a == nil {
+		return "", errors.New("auth: nil authenticator")
+	}
+	if strings.TrimSpace(sess.Sub) == "" {
+		return "", errors.New("auth: empty session subject")
+	}
+	now := time.Now().Unix()
+	userExp := sess.ExpiresAt
+	if userExp <= 0 {
+		userExp = time.Now().Add(time.Hour).Unix()
+	}
+	if userExp <= now {
+		return "", errors.New("auth: session expired")
+	}
+	code, err := randomBase64URL(32)
+	if err != nil {
+		return "", fmt.Errorf("auth: generate preview handoff code: %w", err)
+	}
+	key := hashTokenKey(code)
+	maxCap := a.maxTxStates
+	if maxCap <= 0 {
+		maxCap = defaultMaxTxStates
+	}
+	a.handoffMu.Lock()
+	defer a.handoffMu.Unlock()
+	if a.handoffCodes == nil {
+		a.handoffCodes = make(map[string]previewHandoffEntry)
+	}
+	if len(a.handoffCodes) >= maxCap {
+		for k, entry := range a.handoffCodes {
+			if entry.ExpiresAt <= now {
+				delete(a.handoffCodes, k)
+			}
+		}
+		if len(a.handoffCodes) >= maxCap {
+			return "", errors.New("auth: preview handoff store full")
+		}
+	}
+	a.handoffCodes[key] = previewHandoffEntry{
+		User: UserSession{
+			Sub:       sess.Sub,
+			Name:      sess.Name,
+			Email:     sess.Email,
+			ExpiresAt: userExp,
+		},
+		ReturnTo:  SanitizePreviewReturnTo(returnTo),
+		ExpiresAt: time.Now().Add(previewHandoffTTL).Unix(),
+	}
+	return code, nil
+}
+
+func (a *Authenticator) createPreviewSession(sess UserSession) (string, error) {
+	if strings.TrimSpace(sess.Sub) == "" {
+		return "", errors.New("auth: empty preview session subject")
+	}
+	if sess.ExpiresAt <= 0 {
+		return "", errors.New("auth: missing preview session expiry")
+	}
+	sid, err := randomBase64URL(24)
+	if err != nil {
+		return "", fmt.Errorf("auth: generate preview session id: %w", err)
+	}
+	sess.SID = sid
+	sess.Claims = nil
+
+	now := time.Now().Unix()
+	maxCap := a.maxSessions
+	if maxCap <= 0 {
+		maxCap = defaultMaxSessions
+	}
+	a.previewSessMu.Lock()
+	if a.previewSessions == nil {
+		a.previewSessions = make(map[string]UserSession)
+	}
+	if len(a.previewSessions) >= maxCap {
+		for k, v := range a.previewSessions {
+			if v.ExpiresAt <= now {
+				delete(a.previewSessions, k)
+			}
+		}
+	}
+	if len(a.previewSessions) >= maxCap {
+		var oldestKey string
+		var oldestExp int64
+		for k, v := range a.previewSessions {
+			if oldestKey == "" || v.ExpiresAt < oldestExp {
+				oldestKey = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(a.previewSessions, oldestKey)
+		}
+	}
+	a.previewSessions[sid] = sess
+	a.previewSessMu.Unlock()
+
+	return signWithKey(a.previewSessionKey, signedSessionCookie{
+		Typ:       cookieTypePreviewSession,
+		SID:       sid,
+		Sub:       sess.Sub,
+		ExpiresAt: sess.ExpiresAt,
+	})
+}
+
+// RedeemPreviewHandoff atomically consumes a single-use handoff code and creates a preview-only
+// server-side session signed with the isolated previewSessionKey.
+func (a *Authenticator) RedeemPreviewHandoff(code string) (token string, returnTo string, expiresAt int64, ok bool) {
+	if a == nil || strings.TrimSpace(code) == "" {
+		return "", "", 0, false
+	}
+	key := hashTokenKey(code)
+	a.handoffMu.Lock()
+	entry, exists := a.handoffCodes[key]
+	if exists {
+		delete(a.handoffCodes, key)
+	}
+	a.handoffMu.Unlock()
+	if !exists {
+		return "", "", 0, false
+	}
+	now := time.Now().Unix()
+	if entry.ExpiresAt <= now || entry.User.ExpiresAt <= now {
+		return "", "", 0, false
+	}
+	tok, err := a.createPreviewSession(entry.User)
+	if err != nil {
+		return "", "", 0, false
+	}
+	return tok, entry.ReturnTo, entry.User.ExpiresAt, true
+}
+
+// SetPreviewSessionCookie attaches the isolated preview-only session cookie to w.
+func (a *Authenticator) SetPreviewSessionCookie(w http.ResponseWriter, r *http.Request, token string, expiresAt int64) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     a.previewSessionCookieNameForRequest(r),
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   a.isSecureRequest(r),
+		MaxAge:   int(max(60, expiresAt-time.Now().Unix())),
+	})
+}
+
+func (a *Authenticator) revokePreviewSession(sid string) {
+	if a == nil || sid == "" {
+		return
+	}
+	a.previewSessMu.Lock()
+	delete(a.previewSessions, sid)
+	a.previewSessMu.Unlock()
+}
+
+// RevokePreviewSessionsBySub removes all preview sessions and pending handoff codes for sub.
+func (a *Authenticator) RevokePreviewSessionsBySub(sub string) {
+	if a == nil || strings.TrimSpace(sub) == "" {
+		return
+	}
+	a.previewSessMu.Lock()
+	for sid, sess := range a.previewSessions {
+		if sess.Sub == sub {
+			delete(a.previewSessions, sid)
+		}
+	}
+	a.previewSessMu.Unlock()
+
+	a.handoffMu.Lock()
+	for k, entry := range a.handoffCodes {
+		if entry.User.Sub == sub {
+			delete(a.handoffCodes, k)
+		}
+	}
+	a.handoffMu.Unlock()
+}
+
+func (a *Authenticator) verifyPreviewSession(token string) (*UserSession, error) {
+	var env signedSessionCookie
+	if err := verifyWithKey(a.previewSessionKey, token, &env); err != nil {
+		return nil, err
+	}
+	if env.Typ != cookieTypePreviewSession {
+		return nil, errors.New("auth: invalid preview session cookie type")
+	}
+	if strings.TrimSpace(env.SID) == "" {
+		return nil, errors.New("auth: missing preview session id")
+	}
+	if strings.TrimSpace(env.Sub) == "" {
+		return nil, errors.New("auth: empty preview session subject")
+	}
+	now := time.Now().Unix()
+	if env.ExpiresAt <= now {
+		return nil, errors.New("auth: preview session expired")
+	}
+	a.previewSessMu.RLock()
+	stored, ok := a.previewSessions[env.SID]
+	a.previewSessMu.RUnlock()
+	if !ok || stored.Sub != env.Sub {
+		return nil, errors.New("auth: preview session revoked or unknown")
+	}
+	if stored.ExpiresAt <= now {
+		a.revokePreviewSession(env.SID)
+		return nil, errors.New("auth: preview session expired")
+	}
+	sess := stored
+	return &sess, nil
+}
+
+// CurrentPreviewSession extracts and verifies the isolated preview-only session cookie.
+// Admin session cookies and Bearer tokens are strictly rejected.
+func (a *Authenticator) CurrentPreviewSession(r *http.Request) (*UserSession, bool) {
+	if !a.Enabled() {
+		return a.localDevSession(), true
+	}
+	if _, isBearer := parseBearerHeader(r); isBearer {
+		return nil, false
+	}
+	cookie, err := r.Cookie(a.previewSessionCookieNameForRequest(r))
+	if err != nil {
+		return nil, false
+	}
+	sess, err := a.verifyPreviewSession(cookie.Value)
+	if err != nil {
+		return nil, false
+	}
+	return sess, true
+}
+
+// SetTestPreviewSessionCookie is a helper for tests to attach a preview-only session cookie.
+func (a *Authenticator) SetTestPreviewSessionCookie(req *http.Request, sess UserSession) error {
+	if sess.ExpiresAt == 0 {
+		sess.ExpiresAt = time.Now().Add(time.Hour).Unix()
+	}
+	tok, err := a.createPreviewSession(sess)
+	if err != nil {
+		return err
+	}
+	req.AddCookie(&http.Cookie{Name: a.previewSessionCookieNameForRequest(req), Value: tok})
+	return nil
+}
+
 func (a *Authenticator) txCookieNameForRequest(r *http.Request) string {
 	if a.isSecureRequest(r) {
 		return hostTxCookieName
@@ -968,15 +1281,33 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, sanitizeReturnTo(tx.ReturnTo), http.StatusFound)
 }
 
-// HandleLogout revokes the server-side session and clears the CMS session cookie.
+// HandleLogout revokes the server-side admin and preview sessions and clears both cookies.
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	setNoStoreHeaders(w)
 	secureCookie := a.isSecureRequest(r)
 	for _, name := range []string{hostSessionCookieName, sessionCookieName} {
 		if cookie, err := r.Cookie(name); err == nil {
 			var env signedSessionCookie
-			if verifyWithKey(a.sessionKey, cookie.Value, &env) == nil && env.Typ == cookieTypeSession && env.SID != "" {
-				a.RevokeSession(env.SID)
+			if verifyWithKey(a.sessionKey, cookie.Value, &env) == nil && env.Typ == cookieTypeSession {
+				if env.SID != "" {
+					a.RevokeSession(env.SID)
+				}
+				if env.Sub != "" {
+					a.RevokePreviewSessionsBySub(env.Sub)
+				}
+			}
+		}
+	}
+	for _, name := range []string{hostPreviewSessionCookieName, previewSessionCookieName} {
+		if cookie, err := r.Cookie(name); err == nil {
+			var env signedSessionCookie
+			if verifyWithKey(a.previewSessionKey, cookie.Value, &env) == nil && env.Typ == cookieTypePreviewSession {
+				if env.SID != "" {
+					a.revokePreviewSession(env.SID)
+				}
+				if env.Sub != "" {
+					a.RevokePreviewSessionsBySub(env.Sub)
+				}
 			}
 		}
 	}
@@ -990,9 +1321,27 @@ func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 			Secure:   true,
 			MaxAge:   -1,
 		})
+		http.SetCookie(w, &http.Cookie{
+			Name:     hostPreviewSessionCookieName,
+			Value:    "",
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			Secure:   true,
+			MaxAge:   -1,
+		})
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secureCookie,
+		MaxAge:   -1,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     previewSessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,

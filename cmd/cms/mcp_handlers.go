@@ -662,13 +662,10 @@ func (s *cmsServer) resolveMCPContentSchema(ctx context.Context, r *http.Request
 			return nil, "load permissions failed: " + err.Error()
 		}
 		claims := s.userClaims(r)
-		if !perms.AllowContentType(sc.Name, claims) {
-			return nil, "forbidden: insufficient OIDC claims for content type " + sc.Name
-		}
-		if requireWrite && !sc.CanWrite(claims) {
-			return nil, "forbidden: insufficient write claims for content type " + sc.Name
-		}
-		if !requireWrite && !sc.CanRead(claims) {
+		if !content.AllowContentTypeAccess(perms, sc, claims, requireWrite) {
+			if requireWrite {
+				return nil, "forbidden: insufficient write claims for content type " + sc.Name
+			}
 			return nil, "forbidden: insufficient read claims for content type " + sc.Name
 		}
 	}

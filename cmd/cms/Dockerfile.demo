@@ -3,7 +3,7 @@
 # zero Git tokens, zero OIDC config, zero .env files required.
 #
 # Usage:
-#   docker run --rm -p 8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest
+#   docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/pjlammertyn/buddha-cms/demo:latest
 #   Open http://localhost:8080/ (preview) or http://localhost:8080/admin/ (CMS Studio)
 
 FROM docker.io/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS frontend

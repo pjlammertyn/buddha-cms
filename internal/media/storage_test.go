@@ -296,3 +296,79 @@ func TestSFTPStorageHostKeyVerification(t *testing.T) {
 		t.Fatalf("NewStorage with SFTPInsecureIgnoreHostKey failed: %v", err)
 	}
 }
+
+func TestStorageRejectsPathTraversal(t *testing.T) {
+	ctx := context.Background()
+	parent := t.TempDir()
+	mediaDir := filepath.Join(parent, "media_lib")
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(parent, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	local := &LocalStorage{MediaDir: mediaDir}
+	git := &GitStorage{}
+	s3 := &S3Storage{
+		Bucket:    "bucket",
+		Region:    "eu-west-1",
+		Endpoint:  "http://127.0.0.1:1",
+		AccessKey: "k",
+		SecretKey: "s",
+		Prefix:    "media_lib",
+	}
+	sftpSt := &SFTPStorage{
+		Host:                  "127.0.0.1",
+		Port:                  "22",
+		User:                  "u",
+		Password:              "p",
+		RemoteDir:             "/media_lib",
+		InsecureIgnoreHostKey: true,
+	}
+
+	badSlugs := []string{"..", ".", "../escape", "a/../../escape", "/etc/passwd", `foo\..\bar`, "bad//slug"}
+	for _, slug := range badSlugs {
+		for _, st := range []Storage{local, git, s3, sftpSt} {
+			if _, err := st.StoreVariants(ctx, slug, []VariantFile{{Width: 400, Content: []byte("x")}}); err == nil {
+				t.Errorf("%s.StoreVariants(%q): expected traversal error, got nil", st.Mode(), slug)
+			}
+			if _, err := st.StoreFile(ctx, slug, "file.pdf", "application/pdf", []byte("x")); err == nil {
+				t.Errorf("%s.StoreFile(%q): expected traversal error, got nil", st.Mode(), slug)
+			}
+		}
+		for _, st := range []Storage{local, s3, sftpSt} {
+			if err := st.DeleteMedia(ctx, slug, []string{"file.pdf"}); err == nil {
+				t.Errorf("%s.DeleteMedia(%q): expected traversal error, got nil", st.Mode(), slug)
+			}
+		}
+	}
+
+	for _, st := range []Storage{local, git, s3, sftpSt} {
+		if _, err := st.StoreVariants(ctx, "", []VariantFile{{Width: 400, Content: []byte("x")}}); err == nil {
+			t.Errorf("%s.StoreVariants empty slug: expected error, got nil", st.Mode())
+		}
+	}
+	if err := local.DeleteMedia(ctx, "", nil); err == nil {
+		t.Errorf("local.DeleteMedia empty slug: expected error, got nil")
+	}
+
+	badNames := []string{"", ".", "..", "../evil.txt", "sub/file.pdf", `sub\file.pdf`}
+	for _, name := range badNames {
+		for _, st := range []Storage{local, git, s3, sftpSt} {
+			if _, err := st.StoreFile(ctx, "valid-12345678", name, "application/pdf", []byte("x")); err == nil {
+				t.Errorf("%s.StoreFile filename %q: expected error, got nil", st.Mode(), name)
+			}
+		}
+		for _, st := range []Storage{s3, sftpSt} {
+			if err := st.DeleteMedia(ctx, "valid-12345678", []string{name}); err == nil {
+				t.Errorf("%s.DeleteMedia filename %q: expected error, got nil", st.Mode(), name)
+			}
+		}
+	}
+
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("sentinel file outside MediaDir must remain intact: %v", err)
+	}
+}

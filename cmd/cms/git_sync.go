@@ -230,8 +230,7 @@ func (s *cmsServer) reloadRenderer(ctx context.Context) error {
 	if s.frontendDir != "" {
 		_ = fresh.SetAssetManifest(s.frontendDir)
 	}
-	fresh.SetAIBotEnabled(s.aiBotEnabled)
-	fresh.SetClientRouterEnabled(s.clientRouterEnabled)
+	s.configureRenderer(fresh)
 	if s.store != nil {
 		if schemas, scErr := s.loadDraftSchemas(ctx); scErr == nil {
 			fresh.SetSchemas(schemas)
@@ -513,7 +512,7 @@ func (s *cmsServer) tryDiffSyncFromGit(ctx context.Context, prevSHA, headSHA str
 func (s *cmsServer) handleAdminSync(w http.ResponseWriter, r *http.Request) {
 	changed, err := s.syncFromGit(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeInternalJSONOKError(w, r, "request failed", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": changed})

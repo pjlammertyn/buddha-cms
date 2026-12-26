@@ -144,9 +144,9 @@ func (m *AssetManifest) ModulePreloads(fallbacks []string, keysOrNames ...string
 	return urls
 }
 
-// ImportMapTagWithNonce returns an inline <script type="importmap"> element scoped to JS
-// modules reachable from roots, optionally carrying a CSP nonce attribute.
-func (m *AssetManifest) ImportMapTagWithNonce(nonce string, roots ...string) template.HTML {
+// ImportMapJSON returns the JSON body of an import map scoped to JS modules reachable from roots.
+// Returns "" when no import map is loaded.
+func (m *AssetManifest) ImportMapJSON(roots ...string) string {
 	if m == nil || len(m.importMap) == 0 {
 		return ""
 	}
@@ -192,11 +192,21 @@ func (m *AssetManifest) ImportMapTagWithNonce(nonce string, roots ...string) tem
 	if err != nil {
 		return ""
 	}
+	return string(raw)
+}
+
+// ImportMapTagWithNonce returns an inline <script type="importmap"> element scoped to JS
+// modules reachable from roots, optionally carrying a CSP nonce attribute.
+func (m *AssetManifest) ImportMapTagWithNonce(nonce string, roots ...string) template.HTML {
+	raw := m.ImportMapJSON(roots...)
+	if raw == "" {
+		return ""
+	}
 	nonceAttr := ""
 	if n := strings.TrimSpace(nonce); n != "" {
 		nonceAttr = ` nonce="` + template.HTMLEscapeString(n) + `"`
 	}
-	return template.HTML(`<script type="importmap"` + nonceAttr + `>` + string(raw) + `</script>`)
+	return template.HTML(`<script type="importmap"` + nonceAttr + `>` + raw + `</script>`)
 }
 
 // ImportMapTag returns an inline <script type="importmap">...</script> element scoped to JS

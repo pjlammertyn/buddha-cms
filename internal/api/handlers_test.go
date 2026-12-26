@@ -128,7 +128,7 @@ func TestCORSMiddlewareAndClientIP(t *testing.T) {
 	// clientIP priority: X-Real-IP > rightmost X-Forwarded-For > RemoteAddr
 	// CF-Connecting-IP is ignored by default unless explicitly opted in.
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.RemoteAddr = "10.0.0.1:1234"
+	r.RemoteAddr = "127.0.0.1:1234"
 	r.Header.Set("X-Forwarded-For", "1.1.1.1, 2.2.2.2")
 	if got := clientIP(r); got != "2.2.2.2" {
 		t.Fatalf("expected rightmost XFF 2.2.2.2, got %q", got)
@@ -143,6 +143,12 @@ func TestCORSMiddlewareAndClientIP(t *testing.T) {
 	}
 	if got := clientIPWithOptions(r, DefaultTrustedProxies(), true); got != "4.4.4.4" {
 		t.Fatalf("expected CF-Connecting-IP 4.4.4.4 when opt-in enabled from trusted peer, got %q", got)
+	}
+	rPrivate := httptest.NewRequest(http.MethodGet, "/", nil)
+	rPrivate.RemoteAddr = "10.0.0.2:4321"
+	rPrivate.Header.Set("X-Real-IP", "203.0.113.99")
+	if got := clientIP(rPrivate); got != "10.0.0.2" {
+		t.Fatalf("expected RFC 1918 peer X-Real-IP ignored under loopback-only default, got %q", got)
 	}
 	rUntrusted := httptest.NewRequest(http.MethodGet, "/", nil)
 	rUntrusted.RemoteAddr = "198.51.100.42:4321"
@@ -164,10 +170,11 @@ func TestTrustedProxyClientIPAndLimiterBounds(t *testing.T) {
 	}
 
 	// Trusted proxy with spoofed left XFF entry + internal hop: must pick rightmost untrusted IP.
+	explicitProxies := ParseTrustedProxies("127.0.0.0/8,10.0.0.0/8,192.168.0.0/16")
 	req2 := httptest.NewRequest(http.MethodGet, "/api/challenge", nil)
 	req2.RemoteAddr = "10.0.0.2:4321"
 	req2.Header.Set("X-Forwarded-For", "203.0.113.1, 198.51.100.77, 192.168.1.10")
-	if got := clientIP(req2); got != "198.51.100.77" {
+	if got := clientIPWithTrusted(req2, explicitProxies); got != "198.51.100.77" {
 		t.Fatalf("expected rightmost untrusted XFF hop 198.51.100.77, got %q", got)
 	}
 
@@ -196,7 +203,7 @@ func TestTrustedProxyClientIPAndLimiterBounds(t *testing.T) {
 	})
 	for i := 0; i < 3; i++ {
 		cfReq := httptest.NewRequest(http.MethodGet, "/api/challenge", nil)
-		cfReq.RemoteAddr = "10.0.0.2:4321"
+		cfReq.RemoteAddr = "127.0.0.1:4321"
 		cfReq.Header.Set("X-Forwarded-For", "198.51.100.77")
 		cfReq.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", i+1))
 		cfRec := httptest.NewRecorder()
@@ -275,5 +282,35 @@ func TestSecurityHeadersAndJSONContentType(t *testing.T) {
 	h.ServeHTTP(postRec, postReq)
 	if postRec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected 415 for text/plain Content-Type, got %d", postRec.Code)
+	}
+}
+
+func TestDecodeStrictJSONRejectsTrailingData(t *testing.T) {
+	type sample struct {
+		Name string `json:"name"`
+	}
+	cases := []struct {
+		name   string
+		body   string
+		wantOK bool
+	}{
+		{"single_object_with_whitespace", "{\"name\":\"Alice\"}   \n", true},
+		{"two_objects", `{"name":"Alice"} {"name":"Bob"}`, false},
+		{"trailing_garbage", `{"name":"Alice"} garbage`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/forms/contact", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			var dst sample
+			ok := decodeStrictJSON(rec, req, &dst)
+			if ok != tc.wantOK {
+				t.Fatalf("decodeStrictJSON(%q) = %v, want %v (status=%d body=%s)", tc.body, ok, tc.wantOK, rec.Code, rec.Body.String())
+			}
+			if !tc.wantOK && rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for trailing data, got %d", rec.Code)
+			}
+		})
 	}
 }

@@ -36,12 +36,12 @@ func extractYAMLErrorLine(err error) int {
 func (s *cmsServer) renderAdminStudioPage(w http.ResponseWriter, r *http.Request, section, headingKey, subtitleKey string) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	uiLang := s.adminLang(w, r)
@@ -49,7 +49,7 @@ func (s *cmsServer) renderAdminStudioPage(w http.ResponseWriter, r *http.Request
 	rend := s.getRenderer()
 	html, err := rend.RenderAdminStudioSection(site, visible, section, rend.T(uiLang, headingKey), rend.T(uiLang, subtitleKey), s.currentUserEmail(r), uiLang, s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -98,7 +98,7 @@ func (s *cmsServer) handleAdminListSchemas(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if err != nil && !errors.Is(err, gitstore.ErrNotFound) {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	sort.Strings(paths)
@@ -203,7 +203,7 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 		return strings.ToLower(clean)
 	}
 	if existingSchemas, loadErr := s.loadDraftSchemas(r.Context()); loadErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": loadErr.Error()})
+		writeInternalJSONError(w, r, "request failed", loadErr)
 		return
 	} else {
 		for _, existing := range existingSchemas {
@@ -237,7 +237,7 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 	if expectedSHA != "" {
 		conflict, chkErr := s.checkFileExpectedSHA(r.Context(), repoPath, expectedSHA)
 		if chkErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": chkErr.Error()})
+			writeInternalJSONError(w, r, "request failed", chkErr)
 			return
 		}
 		if conflict {
@@ -311,7 +311,7 @@ func (s *cmsServer) handleAdminSaveSchema(w http.ResponseWriter, r *http.Request
 		msg = fmt.Sprintf("schema: update %s (+%d starter template(s))", repoPath, len(createdTemplates))
 	}
 	if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.patchDraftCacheFile(repoPath, []byte(payload.Content))

@@ -124,7 +124,7 @@ func (s *cmsServer) requireSectionAPI(section string, h http.HandlerFunc) http.H
 	return func(w http.ResponseWriter, r *http.Request) {
 		allowed, err := s.checkSectionAccess(r.Context(), r, section)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		if !allowed {
@@ -143,7 +143,7 @@ func (s *cmsServer) requireAnySectionAPI(sections []string, h http.HandlerFunc) 
 		}
 		perms, err := s.loadAdminPermissions(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		claims := s.userClaims(r)
@@ -161,7 +161,7 @@ func (s *cmsServer) requireSectionPage(section string, h http.HandlerFunc) http.
 	return func(w http.ResponseWriter, r *http.Request) {
 		allowed, err := s.checkSectionAccess(r.Context(), r, section)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalHTTPError(w, r, "request failed", err)
 			return
 		}
 		if !allowed {

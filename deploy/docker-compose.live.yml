@@ -48,6 +48,8 @@ services:
       FORMS_STORAGE: "local"
       FORMS_DIR: "/site/forms"
       FORM_DB_PATH: "/data/db/forms.db"
+      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
+      # TRUSTED_PROXIES: "172.18.0.2/32"
       # Fail-closed Live results API access for Draft Admin:
       # FORM_RESULTS_ALLOWED_IPS: "<DRAFT-CMS-EGRESS-IP-OR-CIDR>"
       # FORM_RESULTS_SECRET: "<shared-secret>"

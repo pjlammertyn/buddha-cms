@@ -161,4 +161,102 @@ widgets:
 	if widgetPerms.AllowSection("widgets", templateDev) || widgetPerms.AllowSection("widgets", admin) {
 		t.Fatal("expected non-widget roles to be denied widgets access")
 	}
+
+	// AllowContentTypeAccess fails closed when neither permissions.yaml nor the schema defines a rule.
+	unconfiguredSchema := &Schema{Name: "unconfigured"}
+	permsOnlySchema := &Schema{Name: "page"}
+	schemaOnly := &Schema{
+		Name: "notes",
+		Permissions: SchemaPermissions{
+			Read: map[string][]string{"roles": {"cms.reader"}},
+		},
+	}
+	reader := map[string]any{"roles": []string{"cms.reader"}}
+	if perms.HasContentTypeRule("unconfigured") {
+		t.Fatal("expected HasContentTypeRule=false for unconfigured type")
+	}
+	if !perms.HasContentTypeRule("settings") {
+		t.Fatal("expected HasContentTypeRule=true for explicit settings rule")
+	}
+	if AllowContentTypeAccess(perms, unconfiguredSchema, admin, false) {
+		t.Fatal("expected AllowContentTypeAccess read to fail closed when neither permissions.yaml nor schema defines a rule")
+	}
+	if AllowContentTypeAccess(nil, unconfiguredSchema, admin, false) {
+		t.Fatal("expected AllowContentTypeAccess read to fail closed when perms is nil and schema has no rule")
+	}
+	if !AllowContentTypeAccess(perms, schemaOnly, reader, false) {
+		t.Fatal("expected AllowContentTypeAccess read allowed when schema defines matching read rule")
+	}
+	if AllowContentTypeAccess(perms, schemaOnly, admin, false) {
+		t.Fatal("expected AllowContentTypeAccess read denied when schema read rule does not match")
+	}
+	if AllowContentTypeAccess(perms, schemaOnly, reader, true) {
+		t.Fatal("expected AllowContentTypeAccess write denied when schema omits write rule")
+	}
+	pagePerms, _ := ParseAdminPermissions([]byte("content_types:\n  page:\n    allow:\n      roles: [cms.reader]\n"))
+	if !AllowContentTypeAccess(pagePerms, permsOnlySchema, reader, false) {
+		t.Fatal("expected AllowContentTypeAccess read allowed when permissions.yaml defines matching content_types rule")
+	}
+	if AllowContentTypeAccess(pagePerms, permsOnlySchema, admin, false) {
+		t.Fatal("expected AllowContentTypeAccess read denied when permissions.yaml content_types rule does not match")
+	}
+}
+
+func TestAdminPermissionsWidgetsHasNonPublisherGrant(t *testing.T) {
+	var nilPerms *AdminPermissions
+	if nilPerms.WidgetsHasNonPublisherGrant() {
+		t.Fatal("expected nil permissions to return false")
+	}
+
+	emptyPerms := &AdminPermissions{}
+	if emptyPerms.WidgetsHasNonPublisherGrant() {
+		t.Fatal("expected empty widgets allow to return false")
+	}
+
+	publisherOnly, err := ParseAdminPermissions([]byte(`
+widgets:
+  allow:
+    roles: [cms.admin]
+publish:
+  allow:
+    roles: [cms.admin, cms.reviewer]
+`))
+	if err != nil {
+		t.Fatalf("ParseAdminPermissions publisherOnly failed: %v", err)
+	}
+	if publisherOnly.WidgetsHasNonPublisherGrant() {
+		t.Fatal("expected publisher-only widgets grant to return false")
+	}
+
+	devGranted, err := ParseAdminPermissions([]byte(`
+widgets:
+  allow:
+    roles: [cms.admin, cms.developer]
+publish:
+  allow:
+    roles: [cms.admin, cms.reviewer]
+`))
+	if err != nil {
+		t.Fatalf("ParseAdminPermissions devGranted failed: %v", err)
+	}
+	if !devGranted.WidgetsHasNonPublisherGrant() {
+		t.Fatal("expected cms.developer widgets grant without publish to return true")
+	}
+
+	deniedOverride, err := ParseAdminPermissions([]byte(`
+widgets:
+  allow:
+    roles: [cms.admin, cms.developer]
+  deny:
+    roles: [cms.developer]
+publish:
+  allow:
+    roles: [cms.admin]
+`))
+	if err != nil {
+		t.Fatalf("ParseAdminPermissions deniedOverride failed: %v", err)
+	}
+	if deniedOverride.WidgetsHasNonPublisherGrant() {
+		t.Fatal("expected denied non-publisher claim override to return false")
+	}
 }

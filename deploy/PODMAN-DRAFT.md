@@ -192,7 +192,8 @@ LLM_KEEP_ALIVE=-1
 LLM_THINK=false
 BOT_MAX_CONCURRENT=2
 BOT_RATE_LIMIT_PER_MIN=10
-TRUSTED_PROXIES=127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+# Loopback-only by default; list ONLY your reverse-proxy IP/CIDR (e.g. Podman network subnet).
+TRUSTED_PROXIES=127.0.0.0/8,::1/128
 EOF
 
 chmod 600 ~/llm.env ~/bot.env
@@ -545,12 +546,11 @@ OIDC_REDIRECT_URL=https://admin-draft.example.com/auth/callback
 ```
 
 Routing enforced by `cmd/cms` when both hostnames differ:
-- **Preview host (`preview-draft.example.com`):** Serves Draft preview HTML pages (`/`, `/nl/...`), shared static assets (`/static/`, `/styles/`, `/pagefind/`), and returns **`404 Not Found`** for `/admin`, `/auth`, `/.well-known/oauth-protected-resource`, and `/api/(cms|admin|media|review|auth|mcp)`.
-- **Admin host (`admin-draft.example.com`):** Serves `/admin/*`, `/auth/*`, CMS/MCP APIs, and shared static assets, and `302`-redirects `GET`/`HEAD` requests for public preview pages to `preview-draft.example.com` so editable Draft preview HTML/JS never executes on the Admin origin.
+- **Preview host (`preview-draft.example.com`):** Serves Draft preview HTML pages (`/`, `/nl/...`), ephemeral admin preview snapshots (`/_cms/preview/*`), `GET /auth/preview-callback` (for in-app OIDC preview handoff), shared static assets (`/static/`, `/styles/`, `/pagefind/`), and returns **`404 Not Found`** for `/admin`, all other `/auth/*` routes, `/.well-known/oauth-protected-resource`, and `/api/(cms|admin|media|review|auth|mcp)`.
+- **Admin host (`admin-draft.example.com`):** Serves `/admin/*`, `/auth/*` (except `/auth/preview-callback`, which returns `404`), CMS/MCP APIs, and shared static assets, and `302`-redirects `GET`/`HEAD` requests for public preview pages to `preview-draft.example.com` so editable Draft preview HTML/JS never executes on the Admin origin. `/_cms/preview/*` returns `404` on the Admin host.
 - **Health probes:** `/api/cms/health` remains accessible on any host so container probes (`127.0.0.1:8080`) continue working.
-- **Cookie & CSRF isolation:** `cms_session` is host-only (no `Domain` attribute) with `Secure` and `SameSite=Lax`, and mutating routes reject cross-site `Sec-Fetch-Site` / mismatched `Origin` headers as well as non-`application/json` payloads (`415`).
-  - *Note:* When preview runs on its own origin without `/api/auth/me` or `/admin/*`, the on-page Visual Edit overlay is disabled on `preview-draft.example.com`; editors use `admin-draft.example.com` directly.
-- **Preview authentication in dual-origin mode:** Because `cms_session` is host-only on `CMS_ADMIN_HOST` and `/auth/login` returns `404` on `CMS_PREVIEW_HOST`, running dual-origin mode with `OIDC_ENABLED=true` requires setting `DRAFT_PREVIEW_PUBLIC=true` and enforcing access control (VPN/IP allowlist, `auth_request`/`forward_auth`, or SSO proxy) on `CMS_PREVIEW_HOST` at the reverse proxy. For single-origin on-prem Draft, keep `DRAFT_PREVIEW_PUBLIC=false` (default) so `cmd/cms` protects preview pages and assets directly with the OIDC session while preserving the on-page Visual Edit overlay. Note that Draft preview checks for a valid login (no specific role is required), so enable **"Assignment required = Yes"** on your Entra ID Enterprise Application if not every tenant user should view drafts.
+- **Cookie, Visual Edit & CSRF isolation:** `cms_session` (`__Host-cms_session` on HTTPS) is host-only on `CMS_ADMIN_HOST` with `Secure` and `SameSite=Lax`, and mutating routes reject cross-site `Sec-Fetch-Site` / mismatched `Origin` headers as well as non-`application/json` payloads (`415`). Visual Edit overlay links automatically prefix `https://<CMS_ADMIN_HOST>` so hover editing continues working across origins.
+- **Preview authentication in dual-origin mode:** Keep `DRAFT_PREVIEW_PUBLIC=false` (default) to use native in-app OIDC preview handoff: unauthenticated requests on `CMS_PREVIEW_HOST` redirect to `https://<CMS_ADMIN_HOST>/auth/preview-handoff`, which mints a single-use, 30-second code redeemed at `https://<CMS_PREVIEW_HOST>/auth/preview-callback` for an isolated, claims-free `__Host-cms_preview_session` cookie (rejected on all `/admin/*` and `/api/*` routes, revoked on `POST /auth/logout`). Alternatively, set `DRAFT_PREVIEW_PUBLIC=true` if access on `CMS_PREVIEW_HOST` is enforced at the reverse proxy. For single-origin on-prem Draft (both hostnames unset), Draft preview enforces strict per-request nonce CSP and `widgets` must remain restricted to publishers (unless `CMS_ALLOW_SINGLE_ORIGIN_AUTH=true`). Note that Draft preview checks for a valid login (no specific role is required), so enable **"Assignment required = Yes"** on your Entra ID Enterprise Application if not every tenant user should view drafts.
 
 Verify origin separation:
 

@@ -48,9 +48,11 @@ services:
       # LIVE_API_SECRET: "<matches Live FORM_RESULTS_SECRET>"
       # Draft -> Draft Admin Form Results (uses SITE_API_URL above; defaults to FORM_RESULTS_SECRET if DRAFT_API_SECRET unset):
       # DRAFT_API_SECRET: "<matches Draft api FORM_RESULTS_SECRET>"
-      # Optional single-backend dual-hostname Draft origin separation:
+      # Dual-hostname Draft origin separation (REQUIRED when OIDC_ENABLED=true
+      # unless CMS_ALLOW_SINGLE_ORIGIN_AUTH=true is explicitly opted in):
       # CMS_ADMIN_HOST: "admin-draft.example.com"
       # CMS_PREVIEW_HOST: "preview-draft.example.com"
+      # CMS_ALLOW_SINGLE_ORIGIN_AUTH: "false"
     volumes:
       - draft-site-components:/app/site/components
       - draft-site-widgets:/app/site/widgets
@@ -87,7 +89,8 @@ services:
       FORM_DB_PATH: "/data/db/forms.db"
       # When using FORMS_STORAGE=git with GIT_PROVIDER + read-only GIT_TOKEN in .env.draft.api,
       # cmd/api fetches forms/*.yaml (or GIT_SITE_PREFIX/forms/*.yaml) directly from Git and the /site/forms bind mount below is not needed.
-      # TRUSTED_PROXIES: "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+      # Set to ONLY your reverse-proxy container IP or Docker bridge subnet (default is loopback-only).
+      # TRUSTED_PROXIES: "172.18.0.2/32"
     volumes:
       - ../site/forms:/site/forms:ro
       - draft-api-forms-data:/data/db

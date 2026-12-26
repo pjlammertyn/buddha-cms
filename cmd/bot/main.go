@@ -22,7 +22,6 @@ import (
 	"buddha-cms/internal/api"
 	"buddha-cms/internal/proxyip"
 	"buddha-cms/internal/rag"
-	altcha "github.com/altcha-org/altcha-lib-go"
 )
 
 type chatRequest struct {
@@ -539,12 +538,12 @@ func (b *botServer) handleChat(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, chatResponse{OK: false, Error: "Captcha is not configured."})
 			return
 		}
-		verified, err := altcha.VerifySolution(req.Altcha, b.altchaHMACSecret, true)
+		verified, replayed, err := api.VerifyAndClaimAltcha(b.replayStore, req.Altcha, b.altchaHMACSecret, api.DefaultChallengeTTL+time.Minute)
 		if err != nil || !verified {
 			writeJSON(w, http.StatusForbidden, chatResponse{OK: false, Error: "Invalid or expired captcha."})
 			return
 		}
-		if b.replayStore != nil && !b.replayStore.Claim(req.Altcha, api.DefaultChallengeTTL+time.Minute) {
+		if replayed {
 			writeJSON(w, http.StatusForbidden, chatResponse{OK: false, Error: "Captcha already used."})
 			return
 		}

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"buddha-cms/internal/forms"
 	"buddha-cms/internal/gitstore"
+	"golang.org/x/time/rate"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -128,6 +130,27 @@ func TestPublicFormFetchAndSubmitSQLite(t *testing.T) {
 	mux.ServeHTTP(replayRec, replayReq)
 	if replayRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on altcha replay, got %d", replayRec.Code)
+	}
+
+	// 5b. Formatting-mutated ALTCHA payload (whitespace + extra JSON key + embedded base64 newline) must also fail 403.
+	decodedAltcha, err := base64.StdEncoding.DecodeString(encodedAltcha)
+	if err != nil {
+		t.Fatalf("decode altcha: %v", err)
+	}
+	mutatedJSON := " { \"ignored\": 1, " + strings.TrimPrefix(string(decodedAltcha), "{") + " \n"
+	mutatedB64 := base64.StdEncoding.EncodeToString([]byte(mutatedJSON))
+	mutatedB64 = mutatedB64[:12] + "\n" + mutatedB64[12:]
+	mutatedBody, _ := json.Marshal(FormSubmissionRequest{
+		Fields: map[string]any{"name": "Jan", "email": "jan@example.be", "dept": "cardio"},
+		Altcha: mutatedB64,
+	})
+	mutatedRec := httptest.NewRecorder()
+	mutatedReq := httptest.NewRequest(http.MethodPost, "/api/forms/afspraak", bytes.NewReader(mutatedBody))
+	mutatedReq.Header.Set("Content-Type", "application/json")
+	mutatedReq.RemoteAddr = "198.51.100.12:12345"
+	mux.ServeHTTP(mutatedRec, mutatedReq)
+	if mutatedRec.Code != http.StatusForbidden || !strings.Contains(mutatedRec.Body.String(), "Captcha already used") {
+		t.Fatalf("expected 403 Captcha already used on mutated replay, got %d: %s", mutatedRec.Code, mutatedRec.Body.String())
 	}
 
 	// 6. Fresh ALTCHA + valid submission persists in SQLite
@@ -335,6 +358,29 @@ func TestFormResultsFailClosedIPAllowlistAndSecret(t *testing.T) {
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for DELETE /api/form-results/1, got %d", delRec.Code)
 	}
+
+	// Wrong secret attempts from an allowlisted IP must be rate-limited (429 after burst).
+	rlMux := http.NewServeMux()
+	RegisterRoutesWithConfig(rlMux, Config{
+		HMACSecret:            "test-hmac-secret",
+		FormStore:             store,
+		FormResultsAllowedIPs: ParseAllowedIPs("203.0.113.10"),
+		FormResultsSecret:     "my-secret",
+		FormResultsLimiter:    NewIPRateLimiter(rate.Every(time.Minute), 2),
+	})
+	for i := 0; i < 3; i++ {
+		r := httptest.NewRequest(http.MethodGet, "/api/form-results", nil)
+		r.RemoteAddr = "203.0.113.10:5555"
+		r.Header.Set("X-Form-Results-Secret", "wrong-secret")
+		rec := httptest.NewRecorder()
+		rlMux.ServeHTTP(rec, r)
+		if i < 2 && rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401 for wrong secret, got %d", i+1, rec.Code)
+		}
+		if i == 2 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("attempt %d: expected 429 after repeated wrong secrets, got %d", i+1, rec.Code)
+		}
+	}
 }
 
 func TestRequestLoggingMiddlewareLogsRequestsAndErrors(t *testing.T) {
@@ -490,5 +536,52 @@ func TestFormRegistryWithGitStorageAndRefresh(t *testing.T) {
 	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/forms/feedback", nil))
 	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "Feedback Draft") {
 		t.Fatalf("expected 200 Feedback Draft after TTL refresh, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestPersistentReplayStoreSurvivesRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "forms-replay.db")
+	store1, err := OpenSubmissionStore(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSubmissionStore 1: %v", err)
+	}
+	mux := http.NewServeMux()
+	RegisterRoutesWithConfig(mux, Config{
+		HMACSecret: "test-hmac-secret",
+		FormStore:  store1,
+	})
+	solved := fetchAndSolveChallenge(t, mux, "198.51.100.20:1234")
+
+	rs1 := NewPersistentReplayStore(store1)
+	verified, replayed, err := VerifyAndClaimAltcha(rs1, solved, "test-hmac-secret", 5*time.Minute)
+	if err != nil || !verified || replayed {
+		t.Fatalf("expected initial persistent claim to succeed, got verified=%v replayed=%v err=%v", verified, replayed, err)
+	}
+	if err := store1.Close(); err != nil {
+		t.Fatalf("close store1: %v", err)
+	}
+
+	// Reopen SQLite file to simulate cmd/api restart
+	store2, err := OpenSubmissionStore(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSubmissionStore 2: %v", err)
+	}
+	defer func() { _ = store2.Close() }()
+
+	rs2 := NewPersistentReplayStore(store2)
+	verified2, replayed2, err2 := VerifyAndClaimAltcha(rs2, solved, "test-hmac-secret", 5*time.Minute)
+	if err2 != nil || !verified2 || !replayed2 {
+		t.Fatalf("expected replay after restart to be rejected, got verified=%v replayed=%v err=%v", verified2, replayed2, err2)
+	}
+
+	// Whitespace-mutated payload must also be rejected after restart
+	raw, err := base64.StdEncoding.DecodeString(solved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutated := base64.StdEncoding.EncodeToString([]byte(" " + string(raw) + "\n"))
+	verified3, replayed3, err3 := VerifyAndClaimAltcha(rs2, mutated, "test-hmac-secret", 5*time.Minute)
+	if err3 != nil || !verified3 || !replayed3 {
+		t.Fatalf("expected mutated replay after restart to be rejected, got verified=%v replayed=%v err=%v", verified3, replayed3, err3)
 	}
 }

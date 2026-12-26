@@ -123,3 +123,45 @@ func TestVisualEditStripsUntrustedMarkdownDataCMSAttrs(t *testing.T) {
 		t.Fatalf("expected visual edit overlay script to enforce safeAdminHref")
 	}
 }
+
+func TestVisualEditCrossOriginAdminURLs(t *testing.T) {
+	r, err := New("../../testdata/site/templates", "../../frontend/templates_admin")
+	if err != nil {
+		t.Fatalf("New renderer: %v", err)
+	}
+	r.SetAdminOrigin("https://admin-draft.example.com")
+
+	site := &content.SiteData{
+		Settings: content.DefaultSettings(),
+	}
+	entity := &content.Entity{
+		ID:       "about-en",
+		Type:     "page",
+		Lang:     "en",
+		Title:    "About",
+		Markdown: "Hello\n\n:::component:phone\nnumber: \"+1 555 0100\"\nlabel: \"Desk\"\n:::",
+	}
+	schema := &content.Schema{Name: "page", Label: "Page", Template: "page.html"}
+
+	gotBytes, err := r.RenderDraftEntity(site, entity, schema, "testnonce123")
+	if err != nil {
+		t.Fatalf("RenderDraftEntity: %v", err)
+	}
+	got := string(gotBytes)
+	for _, want := range []string{
+		`data-cms-edit="https://admin-draft.example.com/admin/entities/page/edit/about?lang=en&amp;tab=content"`,
+		`data-cms-seo-url="https://admin-draft.example.com/admin/entities/page/edit/about?lang=en&amp;tab=seo"`,
+		`data-cms-template-url="https://admin-draft.example.com/admin/templates/?file=page.html"`,
+		`data-cms-component-url="https://admin-draft.example.com/admin/components/?component=phone"`,
+		`const ADMIN_ORIGIN = "https://admin-draft.example.com";`,
+		`<script data-cms-ve nonce="testnonce123">`,
+		`'nonce-testnonce123'`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q in cross-origin draft entity output", want)
+		}
+	}
+	if strings.Contains(got, "sha256-") {
+		t.Errorf("expected Draft nonce CSP without sha256 hashes")
+	}
+}

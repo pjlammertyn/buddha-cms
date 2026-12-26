@@ -66,18 +66,18 @@ func (s *cmsServer) handleAdminI18n(w http.ResponseWriter, r *http.Request) {
 func (s *cmsServer) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
 	html, err := s.getRenderer().RenderAdminDashboard(site, visible, s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -87,18 +87,18 @@ func (s *cmsServer) handleAdminDashboard(w http.ResponseWriter, r *http.Request)
 func (s *cmsServer) handleAdminContentTypes(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
 	html, err := s.getRenderer().RenderAdminContentTypes(site, visible, s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -108,7 +108,7 @@ func (s *cmsServer) handleAdminContentTypes(w http.ResponseWriter, r *http.Reque
 func (s *cmsServer) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request) {
 	allowed, err := s.checkSchemaAccess(r.Context(), r, "settings", false)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -118,12 +118,12 @@ func (s *cmsServer) handleAdminSettingsPage(w http.ResponseWriter, r *http.Reque
 
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	settingsSchema := content.FindSchema(schemas, "settings")
@@ -134,7 +134,7 @@ func (s *cmsServer) handleAdminSettingsPage(w http.ResponseWriter, r *http.Reque
 	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
 	html, err := s.getRenderer().RenderAdminEntityEdit(site, settingsSchema, visible, "site", "", s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -153,7 +153,7 @@ func (s *cmsServer) handleAdminEntityList(w http.ResponseWriter, r *http.Request
 
 	allowed, err := s.checkSchemaAccess(r.Context(), r, typeName, false)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -163,12 +163,12 @@ func (s *cmsServer) handleAdminEntityList(w http.ResponseWriter, r *http.Request
 
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	var currentSchema *content.Schema
@@ -216,7 +216,7 @@ func (s *cmsServer) handleAdminEntityList(w http.ResponseWriter, r *http.Request
 	}
 	html, err := rend.RenderAdminEntityList(site, currentSchema, visible, listOpts, s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -229,7 +229,7 @@ func (s *cmsServer) handleAdminEntityNew(w http.ResponseWriter, r *http.Request)
 
 	allowed, err := s.checkSchemaAccess(r.Context(), r, typeName, true)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -239,12 +239,12 @@ func (s *cmsServer) handleAdminEntityNew(w http.ResponseWriter, r *http.Request)
 
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	var currentSchema *content.Schema
@@ -262,7 +262,7 @@ func (s *cmsServer) handleAdminEntityNew(w http.ResponseWriter, r *http.Request)
 	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
 	html, err := s.getRenderer().RenderAdminEntityEdit(site, currentSchema, visible, "", lang, s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -280,7 +280,7 @@ func (s *cmsServer) handleAdminEntityEdit(w http.ResponseWriter, r *http.Request
 
 	allowed, err := s.checkSchemaAccess(r.Context(), r, typeName, false)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {
@@ -290,12 +290,12 @@ func (s *cmsServer) handleAdminEntityEdit(w http.ResponseWriter, r *http.Request
 
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	var currentSchema *content.Schema
@@ -313,7 +313,7 @@ func (s *cmsServer) handleAdminEntityEdit(w http.ResponseWriter, r *http.Request
 	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
 	html, err := s.getRenderer().RenderAdminEntityEdit(site, currentSchema, visible, slug, lang, s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -323,19 +323,19 @@ func (s *cmsServer) handleAdminEntityEdit(w http.ResponseWriter, r *http.Request
 func (s *cmsServer) handleAdminMedia(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 
 	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
 	html, err := s.getRenderer().RenderAdminMedia(site, visible, s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

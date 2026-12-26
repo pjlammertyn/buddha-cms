@@ -154,20 +154,29 @@ func TestBotClientIPTrustAndBoundedRateLimiter(t *testing.T) {
 		t.Fatalf("expected untrusted peer XFF ignored, got %q", got)
 	}
 
+	// Direct RFC 1918 peer cannot spoof X-Real-IP under default loopback-only policy.
+	reqPrivate := httptest.NewRequest(http.MethodPost, "/api/chat", nil)
+	reqPrivate.RemoteAddr = "10.0.0.5:9000"
+	reqPrivate.Header.Set("X-Real-IP", "203.0.113.1")
+	if got := clientIP(reqPrivate); got != "10.0.0.5" {
+		t.Fatalf("expected RFC 1918 peer X-Real-IP ignored by default, got %q", got)
+	}
+
 	// Trusted proxy peer: rightmost untrusted XFF wins (spoofed leftmost IP ignored).
+	explicitTrusted := parseTrustedProxies("127.0.0.0/8,10.0.0.0/8,172.16.0.0/12")
 	reqTrusted := httptest.NewRequest(http.MethodPost, "/api/chat", nil)
 	reqTrusted.RemoteAddr = "10.0.0.5:9000"
 	reqTrusted.Header.Set("X-Forwarded-For", "203.0.113.99, 198.51.100.88, 172.16.0.4")
-	if got := clientIP(reqTrusted); got != "198.51.100.88" {
+	if got := clientIPWithTrusted(reqTrusted, explicitTrusted); got != "198.51.100.88" {
 		t.Fatalf("expected rightmost untrusted IP 198.51.100.88, got %q", got)
 	}
 
 	// CF-Connecting-IP is ignored by default even from a trusted proxy, and honored only when opted in.
 	reqTrusted.Header.Set("CF-Connecting-IP", "203.0.113.200")
-	if got := clientIP(reqTrusted); got != "198.51.100.88" {
+	if got := clientIPWithTrusted(reqTrusted, explicitTrusted); got != "198.51.100.88" {
 		t.Fatalf("expected CF-Connecting-IP ignored by default, got %q", got)
 	}
-	if got := clientIPWithOptions(reqTrusted, defaultTrustedProxies, true); got != "203.0.113.200" {
+	if got := clientIPWithOptions(reqTrusted, explicitTrusted, true); got != "203.0.113.200" {
 		t.Fatalf("expected CF-Connecting-IP 203.0.113.200 when opt-in enabled from trusted proxy, got %q", got)
 	}
 	reqUntrusted.Header.Set("CF-Connecting-IP", "203.0.113.200")
@@ -183,7 +192,7 @@ func TestBotClientIPTrustAndBoundedRateLimiter(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		chatReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(fmt.Sprintf(`{"question":"unmatched question %d"}`, i)))
-		chatReq.RemoteAddr = "10.0.0.5:9000"
+		chatReq.RemoteAddr = "127.0.0.1:9000"
 		chatReq.Header.Set("Content-Type", "application/json")
 		chatReq.Header.Set("X-Forwarded-For", "198.51.100.88")
 		chatReq.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", i+1))
@@ -609,5 +618,18 @@ func TestBotHealthTrimmedCORSAndOptionalALTCHA(t *testing.T) {
 	h.ServeHTTP(replayRec, replayReq)
 	if replayRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on replayed ALTCHA token, got %d: %s", replayRec.Code, replayRec.Body.String())
+	}
+
+	// Whitespace-mutated JSON inside base64 payload must also be rejected as replayed.
+	mutatedJSON := " { \"extra\": true, " + strings.TrimPrefix(string(payloadJSON), "{") + " \n"
+	mutatedToken := base64.StdEncoding.EncodeToString([]byte(mutatedJSON))
+	mutatedBody := fmt.Sprintf(`{"question":"unmatched question","altcha":%q}`, mutatedToken)
+	mutatedReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(mutatedBody))
+	mutatedReq.Header.Set("Content-Type", "application/json")
+	mutatedReq.RemoteAddr = "198.51.100.22:3333"
+	mutatedRec := httptest.NewRecorder()
+	h.ServeHTTP(mutatedRec, mutatedReq)
+	if mutatedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on whitespace-mutated ALTCHA replay, got %d: %s", mutatedRec.Code, mutatedRec.Body.String())
 	}
 }

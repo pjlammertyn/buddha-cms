@@ -379,12 +379,12 @@ func (s *cmsServer) handleAdminSearchRebuild(w http.ResponseWriter, r *http.Requ
 
 	if s.searchSync != nil {
 		if err := s.searchSync.FlushNow(r.Context(), keys...); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	} else {
 		if err := s.rebuildSearchScopes(r.Context(), keys); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	}

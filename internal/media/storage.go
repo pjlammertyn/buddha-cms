@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -147,21 +148,107 @@ type GitStorage struct {
 	PublicBaseURL string
 }
 
+var validMediaSegmentRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+func sanitizeMediaFolderSlug(raw string, allowEmpty bool) (string, error) {
+	s := strings.TrimSpace(raw)
+	if strings.ContainsRune(s, 0) || strings.Contains(s, "\\") {
+		return "", fmt.Errorf("media storage: invalid folder slug %q", raw)
+	}
+	if s == "" {
+		if allowEmpty {
+			return "", nil
+		}
+		return "", fmt.Errorf("media storage: empty folder slug")
+	}
+	if strings.HasPrefix(s, "/") {
+		return "", fmt.Errorf("media storage: absolute folder slug forbidden: %q", raw)
+	}
+	parts := strings.Split(s, "/")
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || !validMediaSegmentRegex.MatchString(seg) {
+			return "", fmt.Errorf("media storage: invalid folder slug segment %q in %q", seg, raw)
+		}
+	}
+	return strings.Join(parts, "/"), nil
+}
+
+func sanitizeMediaFilename(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "." || s == ".." ||
+		strings.ContainsRune(s, 0) ||
+		strings.ContainsAny(s, "/\\") ||
+		!validMediaSegmentRegex.MatchString(s) {
+		return "", fmt.Errorf("media storage: invalid filename %q", raw)
+	}
+	return s, nil
+}
+
+func resolveLocalMediaDir(mediaDir, cleanFolder string, allowRoot bool) (string, error) {
+	absRoot, err := filepath.Abs(mediaDir)
+	if err != nil {
+		return "", fmt.Errorf("media storage: resolve root dir: %w", err)
+	}
+	target := absRoot
+	if cleanFolder != "" {
+		target = filepath.Join(absRoot, filepath.FromSlash(cleanFolder))
+	} else if !allowRoot {
+		return "", fmt.Errorf("media storage: empty folder slug")
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("media storage: resolve target dir: %w", err)
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return "", fmt.Errorf("media storage: check containment: %w", err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("media storage: folder path escapes root: %q", cleanFolder)
+	}
+	if !allowRoot && rel == "." {
+		return "", fmt.Errorf("media storage: refusing operation on media root")
+	}
+	return absTarget, nil
+}
+
+func joinMediaURL(base, cleanFolder, cleanName string) string {
+	parts := []string{strings.TrimRight(base, "/")}
+	if cleanFolder != "" {
+		parts = append(parts, cleanFolder)
+	}
+	if cleanName != "" {
+		parts = append(parts, cleanName)
+	}
+	return strings.Join(parts, "/")
+}
+
 func (g *GitStorage) Mode() string { return "git" }
 
 func (g *GitStorage) StoreVariants(_ context.Context, folderSlug string, _ []VariantFile) (string, error) {
-	if g.PublicBaseURL != "" {
-		return g.PublicBaseURL + "/" + folderSlug, nil
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, false)
+	if err != nil {
+		return "", err
 	}
-	return "/static/media_lib/" + folderSlug, nil
+	if g.PublicBaseURL != "" {
+		return joinMediaURL(g.PublicBaseURL, cleanFolder, ""), nil
+	}
+	return joinMediaURL("/static/media_lib", cleanFolder, ""), nil
 }
 
 func (g *GitStorage) StoreFile(_ context.Context, folderSlug, filename, _ string, _ []byte) (string, error) {
-	baseName := path.Base(filename)
-	if g.PublicBaseURL != "" {
-		return g.PublicBaseURL + "/" + folderSlug + "/" + baseName, nil
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, true)
+	if err != nil {
+		return "", err
 	}
-	return "/static/media_lib/" + folderSlug + "/" + baseName, nil
+	cleanName, err := sanitizeMediaFilename(filename)
+	if err != nil {
+		return "", err
+	}
+	if g.PublicBaseURL != "" {
+		return joinMediaURL(g.PublicBaseURL, cleanFolder, cleanName), nil
+	}
+	return joinMediaURL("/static/media_lib", cleanFolder, cleanName), nil
 }
 
 func (g *GitStorage) DeleteMedia(_ context.Context, _ string, _ []string) error {
@@ -177,7 +264,14 @@ type LocalStorage struct {
 func (l *LocalStorage) Mode() string { return "local" }
 
 func (l *LocalStorage) StoreVariants(_ context.Context, folderSlug string, variants []VariantFile) (string, error) {
-	targetDir := filepath.Join(l.MediaDir, folderSlug)
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, false)
+	if err != nil {
+		return "", err
+	}
+	targetDir, err := resolveLocalMediaDir(l.MediaDir, cleanFolder, false)
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return "", fmt.Errorf("local media mkdir %s: %w", targetDir, err)
 	}
@@ -191,32 +285,46 @@ func (l *LocalStorage) StoreVariants(_ context.Context, folderSlug string, varia
 		}
 	}
 	if l.PublicBaseURL != "" {
-		return l.PublicBaseURL + "/" + folderSlug, nil
+		return joinMediaURL(l.PublicBaseURL, cleanFolder, ""), nil
 	}
-	return "/static/media_lib/" + folderSlug, nil
+	return joinMediaURL("/static/media_lib", cleanFolder, ""), nil
 }
 
 func (l *LocalStorage) StoreFile(_ context.Context, folderSlug, filename, _ string, data []byte) (string, error) {
-	targetDir := filepath.Join(l.MediaDir, folderSlug)
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, true)
+	if err != nil {
+		return "", err
+	}
+	cleanName, err := sanitizeMediaFilename(filename)
+	if err != nil {
+		return "", err
+	}
+	targetDir, err := resolveLocalMediaDir(l.MediaDir, cleanFolder, true)
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return "", fmt.Errorf("local media mkdir %s: %w", targetDir, err)
 	}
-	p := filepath.Join(targetDir, filepath.Base(filename))
+	p := filepath.Join(targetDir, cleanName)
 	if err := os.WriteFile(p, data, 0o644); err != nil {
 		return "", fmt.Errorf("local media write %s: %w", p, err)
 	}
 	if l.PublicBaseURL != "" {
-		return l.PublicBaseURL + "/" + folderSlug + "/" + filepath.Base(filename), nil
+		return joinMediaURL(l.PublicBaseURL, cleanFolder, cleanName), nil
 	}
-	return "/static/media_lib/" + folderSlug + "/" + filepath.Base(filename), nil
+	return joinMediaURL("/static/media_lib", cleanFolder, cleanName), nil
 }
 
 func (l *LocalStorage) DeleteMedia(_ context.Context, folderSlug string, _ []string) error {
-	clean := filepath.Base(strings.TrimSpace(folderSlug))
-	if clean == "" || clean == "." || clean == ".." {
-		return fmt.Errorf("local media delete: invalid folder slug %q", folderSlug)
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, false)
+	if err != nil {
+		return fmt.Errorf("local media delete: %w", err)
 	}
-	targetDir := filepath.Join(l.MediaDir, clean)
+	targetDir, err := resolveLocalMediaDir(l.MediaDir, cleanFolder, false)
+	if err != nil {
+		return fmt.Errorf("local media delete: %w", err)
+	}
 	if err := os.RemoveAll(targetDir); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("local media remove %s: %w", targetDir, err)
 	}
@@ -246,6 +354,10 @@ func (s *S3Storage) objectURL(key string) (string, error) {
 }
 
 func (s *S3Storage) StoreVariants(ctx context.Context, folderSlug string, variants []VariantFile) (string, error) {
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, false)
+	if err != nil {
+		return "", err
+	}
 	client := s.Client
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
@@ -254,7 +366,7 @@ func (s *S3Storage) StoreVariants(ctx context.Context, folderSlug string, varian
 		if v.Width <= 0 || len(v.Content) == 0 {
 			continue
 		}
-		key := path.Join(s.Prefix, folderSlug, fmt.Sprintf("%dw.webp", v.Width))
+		key := path.Join(s.Prefix, cleanFolder, fmt.Sprintf("%dw.webp", v.Width))
 		rawURL, err := s.objectURL(key)
 		if err != nil {
 			return "", err
@@ -264,15 +376,23 @@ func (s *S3Storage) StoreVariants(ctx context.Context, folderSlug string, varian
 		}
 	}
 	if s.PublicBaseURL != "" {
-		return s.PublicBaseURL + "/" + path.Join(s.Prefix, folderSlug), nil
+		return s.PublicBaseURL + "/" + path.Join(s.Prefix, cleanFolder), nil
 	}
 	if s.Endpoint != "" {
-		return fmt.Sprintf("%s/%s/%s", s.Endpoint, s.Bucket, path.Join(s.Prefix, folderSlug)), nil
+		return fmt.Sprintf("%s/%s/%s", s.Endpoint, s.Bucket, path.Join(s.Prefix, cleanFolder)), nil
 	}
-	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", s.Bucket, s.Region, path.Join(s.Prefix, folderSlug)), nil
+	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", s.Bucket, s.Region, path.Join(s.Prefix, cleanFolder)), nil
 }
 
 func (s *S3Storage) StoreFile(ctx context.Context, folderSlug, filename, contentType string, data []byte) (string, error) {
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, true)
+	if err != nil {
+		return "", err
+	}
+	cleanName, err := sanitizeMediaFilename(filename)
+	if err != nil {
+		return "", err
+	}
 	client := s.Client
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
@@ -280,7 +400,7 @@ func (s *S3Storage) StoreFile(ctx context.Context, folderSlug, filename, content
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	key := path.Join(s.Prefix, folderSlug, path.Base(filename))
+	key := path.Join(s.Prefix, cleanFolder, cleanName)
 	rawURL, err := s.objectURL(key)
 	if err != nil {
 		return "", err
@@ -295,12 +415,24 @@ func (s *S3Storage) StoreFile(ctx context.Context, folderSlug, filename, content
 }
 
 func (s *S3Storage) DeleteMedia(ctx context.Context, folderSlug string, filenames []string) error {
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, true)
+	if err != nil {
+		return err
+	}
+	cleanNames := make([]string, 0, len(filenames))
+	for _, fn := range filenames {
+		cleanName, nameErr := sanitizeMediaFilename(fn)
+		if nameErr != nil {
+			return nameErr
+		}
+		cleanNames = append(cleanNames, cleanName)
+	}
 	client := s.Client
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	for _, fn := range filenames {
-		key := path.Join(s.Prefix, folderSlug, path.Base(fn))
+	for _, cleanName := range cleanNames {
+		key := path.Join(s.Prefix, cleanFolder, cleanName)
 		rawURL, err := s.objectURL(key)
 		if err != nil {
 			return err
@@ -492,6 +624,10 @@ func (s *SFTPStorage) dialSFTP() (*ssh.Client, *sftp.Client, error) {
 }
 
 func (s *SFTPStorage) StoreVariants(_ context.Context, folderSlug string, variants []VariantFile) (string, error) {
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, false)
+	if err != nil {
+		return "", err
+	}
 	conn, client, err := s.dialSFTP()
 	if err != nil {
 		return "", err
@@ -499,7 +635,7 @@ func (s *SFTPStorage) StoreVariants(_ context.Context, folderSlug string, varian
 	defer conn.Close()
 	defer client.Close()
 
-	remoteFolder := path.Join(s.RemoteDir, folderSlug)
+	remoteFolder := path.Join(s.RemoteDir, cleanFolder)
 	if err := client.MkdirAll(remoteFolder); err != nil {
 		return "", fmt.Errorf("sftp mkdir %s: %w", remoteFolder, err)
 	}
@@ -523,12 +659,20 @@ func (s *SFTPStorage) StoreVariants(_ context.Context, folderSlug string, varian
 	}
 
 	if s.PublicBaseURL != "" {
-		return s.PublicBaseURL + "/" + folderSlug, nil
+		return joinMediaURL(s.PublicBaseURL, cleanFolder, ""), nil
 	}
-	return "/static/media_lib/" + folderSlug, nil
+	return joinMediaURL("/static/media_lib", cleanFolder, ""), nil
 }
 
 func (s *SFTPStorage) StoreFile(_ context.Context, folderSlug, filename, _ string, data []byte) (string, error) {
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, true)
+	if err != nil {
+		return "", err
+	}
+	cleanName, err := sanitizeMediaFilename(filename)
+	if err != nil {
+		return "", err
+	}
 	conn, client, err := s.dialSFTP()
 	if err != nil {
 		return "", err
@@ -536,12 +680,11 @@ func (s *SFTPStorage) StoreFile(_ context.Context, folderSlug, filename, _ strin
 	defer conn.Close()
 	defer client.Close()
 
-	remoteFolder := path.Join(s.RemoteDir, folderSlug)
+	remoteFolder := path.Join(s.RemoteDir, cleanFolder)
 	if err := client.MkdirAll(remoteFolder); err != nil {
 		return "", fmt.Errorf("sftp mkdir %s: %w", remoteFolder, err)
 	}
 
-	cleanName := path.Base(filename)
 	remoteFile := path.Join(remoteFolder, cleanName)
 	f, err := client.Create(remoteFile)
 	if err != nil {
@@ -556,12 +699,24 @@ func (s *SFTPStorage) StoreFile(_ context.Context, folderSlug, filename, _ strin
 	}
 
 	if s.PublicBaseURL != "" {
-		return s.PublicBaseURL + "/" + folderSlug + "/" + cleanName, nil
+		return joinMediaURL(s.PublicBaseURL, cleanFolder, cleanName), nil
 	}
-	return "/static/media_lib/" + folderSlug + "/" + cleanName, nil
+	return joinMediaURL("/static/media_lib", cleanFolder, cleanName), nil
 }
 
 func (s *SFTPStorage) DeleteMedia(_ context.Context, folderSlug string, filenames []string) error {
+	cleanFolder, err := sanitizeMediaFolderSlug(folderSlug, true)
+	if err != nil {
+		return err
+	}
+	cleanNames := make([]string, 0, len(filenames))
+	for _, fn := range filenames {
+		cleanName, nameErr := sanitizeMediaFilename(fn)
+		if nameErr != nil {
+			return nameErr
+		}
+		cleanNames = append(cleanNames, cleanName)
+	}
 	conn, client, err := s.dialSFTP()
 	if err != nil {
 		return err
@@ -569,10 +724,12 @@ func (s *SFTPStorage) DeleteMedia(_ context.Context, folderSlug string, filename
 	defer conn.Close()
 	defer client.Close()
 
-	remoteFolder := path.Join(s.RemoteDir, folderSlug)
-	for _, fn := range filenames {
-		_ = client.Remove(path.Join(remoteFolder, path.Base(fn)))
+	remoteFolder := path.Join(s.RemoteDir, cleanFolder)
+	for _, cleanName := range cleanNames {
+		_ = client.Remove(path.Join(remoteFolder, cleanName))
 	}
-	_ = client.RemoveDirectory(remoteFolder)
+	if cleanFolder != "" {
+		_ = client.RemoveDirectory(remoteFolder)
+	}
 	return nil
 }

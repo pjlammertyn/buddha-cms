@@ -17,7 +17,6 @@ import (
 
 	"buddha-cms/internal/forms"
 	"buddha-cms/internal/proxyip"
-	altcha "github.com/altcha-org/altcha-lib-go"
 	"golang.org/x/time/rate"
 )
 
@@ -340,19 +339,19 @@ func requireFormResultsAccess(
 			return
 		}
 
+		if limiter != nil && !limiter.Allow(ipStr) {
+			writeJSON(w, http.StatusTooManyRequests, JSONResponse{
+				OK:    false,
+				Error: "Too many requests. Please wait a moment before trying again.",
+			})
+			return
+		}
+
 		provided := extractFormResultsSecret(r)
 		if !constantTimeSecretMatch(provided, trimmedSecret) {
 			writeJSON(w, http.StatusUnauthorized, JSONResponse{
 				OK:    false,
 				Error: "Invalid or missing form results secret.",
-			})
-			return
-		}
-
-		if limiter != nil && !limiter.Allow(ipStr) {
-			writeJSON(w, http.StatusTooManyRequests, JSONResponse{
-				OK:    false,
-				Error: "Too many requests. Please wait a moment before trying again.",
 			})
 			return
 		}
@@ -446,12 +445,12 @@ func registerFormRoutes(
 				writeJSON(w, http.StatusInternalServerError, JSONResponse{OK: false, Error: "Captcha is not configured."})
 				return
 			}
-			verified, err := altcha.VerifySolution(req.Altcha, cfg.HMACSecret, true)
+			verified, replayed, err := VerifyAndClaimAltcha(replays, req.Altcha, cfg.HMACSecret, challengeTTL+time.Minute)
 			if err != nil || !verified {
 				writeJSON(w, http.StatusForbidden, JSONResponse{OK: false, Error: "Invalid or expired captcha."})
 				return
 			}
-			if !replays.Claim(req.Altcha, challengeTTL+time.Minute) {
+			if replayed {
 				writeJSON(w, http.StatusForbidden, JSONResponse{OK: false, Error: "Captcha already used."})
 				return
 			}

@@ -381,4 +381,111 @@ describe('cms-form optimistic concurrency', () => {
     expect((el.querySelector('#f-title') as HTMLInputElement).value).toBe('Local Title Edit');
     expect(el.bodyValue.get()).toBe('Remote Body Edit');
   });
+
+  it('uses snapshot src URL in preview modal and opens preview_url without blob URLs', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const createObjURLSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:should-not-happen');
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+          if (url === '/api/cms/schemas') {
+            return new Response(JSON.stringify({ schemas: [pageSchema], languages: ['en'], default_language: 'en' }), { status: 200 });
+          }
+          if (url === '/api/cms/entities/page/about-en' && (!init?.method || init.method === 'GET')) {
+            return new Response(
+              JSON.stringify({ frontmatter: { lang: 'en', url: '/about', title: 'About' }, body: 'Body', sha: 'sha-1' }),
+              { status: 200 },
+            );
+          }
+          if (url.endsWith('/preview') && init?.method === 'POST') {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                html: '<html><body><script>alert(1)</script></body></html>',
+                route: '/about/',
+                title: 'About',
+                preview_url: 'https://preview-draft.example.com/_cms/preview/tok123',
+                preview_frame_url: 'https://preview-draft.example.com/auth/preview-callback?code=c1',
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        }),
+      );
+
+      const el = document.createElement('cms-form') as CmsForm;
+      el.setAttribute('type', 'page');
+      el.setAttribute('slug', 'about');
+      el.setAttribute('lang', 'en');
+      document.body.appendChild(el);
+      await flush(el);
+
+      await (el as unknown as { openLivePreview: () => Promise<void> }).openLivePreview();
+      await flush(el);
+
+      const iframe = el.querySelector('.cms-live-preview-frame') as HTMLIFrameElement;
+      expect(iframe).not.toBeNull();
+      expect(iframe.getAttribute('src')).toBe('https://preview-draft.example.com/auth/preview-callback?code=c1');
+      expect(iframe.srcdoc).toBe('');
+
+      (el as unknown as { openPreviewInNewTab: () => void }).openPreviewInNewTab();
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://preview-draft.example.com/_cms/preview/tok123',
+        '_blank',
+        'noopener,noreferrer',
+      );
+      expect(createObjURLSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      createObjURLSpy.mockRestore();
+    }
+  });
+
+  it('sandboxes fallback srcdoc preview without allow-scripts or allow-same-origin', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url === '/api/cms/schemas') {
+          return new Response(JSON.stringify({ schemas: [pageSchema], languages: ['en'], default_language: 'en' }), { status: 200 });
+        }
+        if (url === '/api/cms/entities/page/about-en' && (!init?.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify({ frontmatter: { lang: 'en', url: '/about', title: 'About' }, body: 'Body', sha: 'sha-1' }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/preview') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              html: '<html><body><p>Fallback</p></body></html>',
+              route: '/about/',
+              title: 'About',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const el = document.createElement('cms-form') as CmsForm;
+    el.setAttribute('type', 'page');
+    el.setAttribute('slug', 'about');
+    el.setAttribute('lang', 'en');
+    document.body.appendChild(el);
+    await flush(el);
+
+    await (el as unknown as { openLivePreview: () => Promise<void> }).openLivePreview();
+    await flush(el);
+
+    const iframe = el.querySelector('.cms-live-preview-frame') as HTMLIFrameElement;
+    expect(iframe).not.toBeNull();
+    const sandbox = iframe.getAttribute('sandbox') || '';
+    expect(sandbox).not.toContain('allow-scripts');
+    expect(sandbox).not.toContain('allow-same-origin');
+    expect(iframe.srcdoc).toContain('Fallback');
+  });
 });

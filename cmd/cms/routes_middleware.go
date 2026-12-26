@@ -23,6 +23,9 @@ import (
 )
 
 func (s *cmsServer) routes() http.Handler {
+	if s.rend != nil {
+		s.configureRenderer(s.rend)
+	}
 	mux := http.NewServeMux()
 
 	// Dedicated CMS healthcheck (dynamic public site endpoints such as /api/health and /api/contact
@@ -63,6 +66,27 @@ func (s *cmsServer) routes() http.Handler {
 		if s.auth == nil || !s.auth.Enabled() || s.draftPreviewPublic {
 			return h
 		}
+		if s.isDualOrigin() {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if hostMatches(r.Host, s.adminHost) {
+					s.auth.RequireAuth(true, func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Cache-Control", "private, no-store")
+						h(w, r)
+					})(w, r)
+					return
+				}
+				if _, ok := s.auth.CurrentPreviewSession(r); !ok {
+					w.Header().Set("Cache-Control", "private, no-store")
+					writeJSON(w, http.StatusUnauthorized, map[string]string{
+						"error":     "authentication required",
+						"login_url": s.adminOriginURL(r) + "/auth/preview-handoff",
+					})
+					return
+				}
+				w.Header().Set("Cache-Control", "private, no-store")
+				h(w, r)
+			}
+		}
 		return s.auth.RequireAuth(true, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "private, no-store")
 			h(w, r)
@@ -72,11 +96,31 @@ func (s *cmsServer) routes() http.Handler {
 		if s.auth == nil || !s.auth.Enabled() || s.draftPreviewPublic {
 			return h
 		}
+		if s.isDualOrigin() {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if _, ok := s.auth.CurrentPreviewSession(r); !ok {
+					w.Header().Set("Cache-Control", "private, no-store")
+					target := s.adminOriginURL(r) + "/auth/preview-handoff?return_to=" + url.QueryEscape(auth.SanitizePreviewReturnTo(r.URL.RequestURI()))
+					http.Redirect(w, r, target, http.StatusFound)
+					return
+				}
+				w.Header().Set("Cache-Control", "private, no-store")
+				h(w, r)
+			}
+		}
 		return s.auth.RequireAuth(false, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "private, no-store")
 			h(w, r)
 		})
 	}
+
+	// OIDC dual-origin preview handoff routes
+	if s.auth != nil {
+		mux.HandleFunc("GET /auth/preview-handoff", requirePage(s.handlePreviewHandoff))
+		mux.HandleFunc("GET /auth/preview-callback", s.handlePreviewCallback)
+	}
+	// Owner-scoped ephemeral preview snapshots (used by /admin inline preview modal & new-tab preview)
+	mux.HandleFunc("GET /_cms/preview/{token}", requirePreviewPage(s.handlePreviewSnapshot))
 
 	requireRoleAPI := func(h http.HandlerFunc) http.HandlerFunc {
 		return requireAPI(s.requireAssignedRoleAPI(h))
@@ -85,12 +129,12 @@ func (s *cmsServer) routes() http.Handler {
 		return requirePage(s.requireAssignedRolePage(h))
 	}
 
-	// CMS Schema & Entity APIs (protected by OIDC + schema claims)
-	mux.HandleFunc("GET /api/cms/schemas", requireAPI(s.handleGetSchemas))
-	mux.HandleFunc("GET /api/cms/entities/{type}/{slug}", requireAPI(s.handleGetEntity))
-	mux.HandleFunc("POST /api/cms/entities/{type}/{slug}/preview", requireAPI(s.handlePreviewEntity))
-	mux.HandleFunc("POST /api/cms/entities/{type}/{slug}", requireAPI(s.handleSaveEntity))
-	mux.HandleFunc("DELETE /api/cms/entities/{type}/{slug}", requireAPI(s.handleDeleteEntity))
+	// CMS Schema & Entity APIs (protected by OIDC + assigned role + schema claims)
+	mux.HandleFunc("GET /api/cms/schemas", requireRoleAPI(s.handleGetSchemas))
+	mux.HandleFunc("GET /api/cms/entities/{type}/{slug}", requireRoleAPI(s.handleGetEntity))
+	mux.HandleFunc("POST /api/cms/entities/{type}/{slug}/preview", requireRoleAPI(s.handlePreviewEntity))
+	mux.HandleFunc("POST /api/cms/entities/{type}/{slug}", requireRoleAPI(s.handleSaveEntity))
+	mux.HandleFunc("DELETE /api/cms/entities/{type}/{slug}", requireRoleAPI(s.handleDeleteEntity))
 
 	// Responsive WebP Media Upload & Management API (read-only for role-bearing users; write requires claims)
 	mux.HandleFunc("GET /api/media", requireRoleAPI(s.handleMediaList))
@@ -118,7 +162,7 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/history", requireRoleAPI(s.handleAdminFileHistory))
 	mux.HandleFunc("GET /api/admin/history/version", requireRoleAPI(s.handleAdminFileVersion))
 	mux.HandleFunc("GET /api/admin/history/diff", requireRoleAPI(s.handleAdminFileDiff))
-	mux.HandleFunc("POST /api/admin/history/restore", requireAPI(s.handleAdminFileRestore))
+	mux.HandleFunc("POST /api/admin/history/restore", requireRoleAPI(s.handleAdminFileRestore))
 
 	// Review & Promotion API (Draft -> Live)
 	mux.HandleFunc("GET /api/review/diff", requireRoleAPI(s.handleReviewDiff))
@@ -183,13 +227,13 @@ func (s *cmsServer) routes() http.Handler {
 	mux.HandleFunc("GET /admin/components/", requireRolePage(s.handleAdminComponentsPage))
 	mux.HandleFunc("GET /admin/schemas/", requireRolePage(s.handleAdminSchemasPage))
 	mux.HandleFunc("GET /admin/css/", requireRolePage(s.handleAdminCSSPage))
-	mux.HandleFunc("GET /admin/settings/", requirePage(s.handleAdminSettingsPage))
+	mux.HandleFunc("GET /admin/settings/", requireRolePage(s.handleAdminSettingsPage))
 	mux.HandleFunc("GET /admin/studio/", requirePage(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/templates/", http.StatusFound)
 	}))
-	mux.HandleFunc("GET /admin/entities/{type}/", requirePage(s.handleAdminEntityList))
-	mux.HandleFunc("GET /admin/entities/{type}/new", requirePage(s.handleAdminEntityNew))
-	mux.HandleFunc("GET /admin/entities/{type}/edit/{slug}", requirePage(s.handleAdminEntityEdit))
+	mux.HandleFunc("GET /admin/entities/{type}/", requireRolePage(s.handleAdminEntityList))
+	mux.HandleFunc("GET /admin/entities/{type}/new", requireRolePage(s.handleAdminEntityNew))
+	mux.HandleFunc("GET /admin/entities/{type}/edit/{slug}", requireRolePage(s.handleAdminEntityEdit))
 	mux.HandleFunc("GET /", requirePreviewPage(s.handleRoute))
 
 	// Optional local-dev convenience: when SITE_API_URL or BOT_API_URL is explicitly set
@@ -413,6 +457,20 @@ func (s *cmsServer) enforceOriginSeparation(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if p == "/auth/preview-callback" {
+			if previewHost != "" && hostMatches(r.Host, previewHost) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(p, "/_cms/preview/") {
+			if adminHost != "" && hostMatches(r.Host, adminHost) {
+				http.NotFound(w, r)
+				return
+			}
+		}
 		if adminHost != "" && isAdminOrCMSRoute(p) && !hostMatches(r.Host, adminHost) {
 			http.NotFound(w, r)
 			return
@@ -484,7 +542,11 @@ func (s *cmsServer) securityHeadersMiddleware(next http.Handler) http.Handler {
 				scriptSrc += " 'nonce-" + nonce + "'"
 				r = r.WithContext(context.WithValue(r.Context(), cspNonceContextKey{}, nonce))
 			}
-			h.Set("Content-Security-Policy", "default-src 'self'; "+scriptSrc+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+			frameSrc := "frame-src 'self'"
+			if po := s.previewOriginURL(r); po != "" {
+				frameSrc += " " + po
+			}
+			h.Set("Content-Security-Policy", "default-src 'self'; "+scriptSrc+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; "+frameSrc+"; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 		}
 		next.ServeHTTP(w, r)
 	})

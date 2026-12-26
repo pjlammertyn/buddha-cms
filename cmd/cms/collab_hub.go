@@ -688,17 +688,14 @@ func (s *cmsServer) checkSchemaAccessByClaims(ctx context.Context, claims map[st
 	if sc == nil {
 		return false, nil
 	}
+	if !hasAssignedRoles(claims) {
+		return false, nil
+	}
 	perms, err := s.loadAdminPermissions(ctx)
 	if err != nil {
 		return false, err
 	}
-	if !perms.AllowContentType(sc.Name, claims) {
-		return false, nil
-	}
-	if !requireWrite {
-		return sc.CanRead(claims), nil
-	}
-	return sc.CanWrite(claims), nil
+	return content.AllowContentTypeAccess(perms, sc, claims, requireWrite), nil
 }
 
 func (s *cmsServer) canObserveResource(ctx context.Context, claims map[string]any, resource string) bool {
@@ -979,7 +976,7 @@ func (s *cmsServer) handleAdminPresenceTakeover(w http.ResponseWriter, r *http.R
 	}
 	allowed, err := s.canWriteResource(r.Context(), s.userClaims(r), resource)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if !allowed {

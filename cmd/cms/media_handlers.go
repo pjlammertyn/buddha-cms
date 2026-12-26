@@ -76,7 +76,7 @@ func (s *cmsServer) invalidateMediaCache() {
 func (s *cmsServer) handleMediaList(w http.ResponseWriter, r *http.Request) {
 	items, err := s.loadMediaManifest(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -367,7 +367,7 @@ func (s *cmsServer) handleMediaReferences(w http.ResponseWriter, r *http.Request
 	}
 	existing, err := s.loadMediaManifest(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	normTarget := strings.TrimRight(targetBase, "/")
@@ -384,13 +384,13 @@ func (s *cmsServer) handleMediaReferences(w http.ResponseWriter, r *http.Request
 	}
 	usages, err := s.findMediaUsages(r.Context(), matched.Base, matched.URL)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if s.auth != nil && s.auth.Enabled() && len(usages) > 0 {
 		schemas, err := s.loadDraftSchemas(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		filtered := make([]mediaUsage, 0, len(usages))
@@ -439,7 +439,7 @@ func (s *cmsServer) handleMediaUpdate(w http.ResponseWriter, r *http.Request) {
 
 	existing, err := s.loadMediaManifest(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -472,13 +472,13 @@ func (s *cmsServer) handleMediaUpdate(w http.ResponseWriter, r *http.Request) {
 
 	manifestBytes, err := media.MarshalMediaManifest(updated)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
 	commitMsg := fmt.Sprintf("media: update metadata for %s", updated[foundIdx].Base)
 	if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, "site/content/media.yaml", manifestBytes, commitMsg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -508,7 +508,7 @@ func (s *cmsServer) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 
 	existing, err := s.loadMediaManifest(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -521,7 +521,7 @@ func (s *cmsServer) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 	// Refuse deletion if the media item is referenced anywhere in content/, templates/, or styles/
 	usages, err := s.findMediaUsages(r.Context(), removed.Base, removed.URL)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	if len(usages) > 0 {
@@ -535,6 +535,10 @@ func (s *cmsServer) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	folderSlug := path.Base(strings.TrimRight(removed.Base, "/"))
+	if folderSlug == "" || folderSlug == "." || folderSlug == ".." {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid media folder"})
+		return
+	}
 	var filenames []string
 	if removed.Filename != "" {
 		filenames = append(filenames, removed.Filename)
@@ -547,14 +551,14 @@ func (s *cmsServer) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 	if s.mediaStore != nil {
 		storageMode = s.mediaStore.Mode()
 		if err := s.mediaStore.DeleteMedia(r.Context(), folderSlug, filenames); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	}
 
 	manifestBytes, err := media.MarshalMediaManifest(updated)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -570,12 +574,12 @@ func (s *cmsServer) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		batch = append(batch, gitstore.BatchFile{Path: "site/content/media.yaml", Content: manifestBytes})
 		if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, commitMsg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	} else {
 		if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, "site/content/media.yaml", manifestBytes, commitMsg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	}
@@ -622,7 +626,7 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 		if s.mediaStore != nil {
 			publicBase, err := s.mediaStore.StoreVariants(r.Context(), folderSlug, variants)
 			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				writeInternalJSONError(w, r, "request failed", err)
 				return
 			}
 			item.Base = publicBase
@@ -636,7 +640,7 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 		updated := media.UpsertMediaItem(existing, *item)
 		manifestBytes, err := media.MarshalMediaManifest(updated)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 
@@ -648,13 +652,13 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 				Content: manifestBytes,
 			})
 			if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batchFiles, commitMsg); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				writeInternalJSONError(w, r, "request failed", err)
 				return
 			}
 		} else {
 			// S3 / SFTP mode: binaries live off-Git; commit only lightweight content/media.yaml
 			if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, "site/content/media.yaml", manifestBytes, commitMsg); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				writeInternalJSONError(w, r, "request failed", err)
 				return
 			}
 		}
@@ -705,7 +709,7 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 			storageMode = s.mediaStore.Mode()
 			publicURL, err := s.mediaStore.StoreFile(r.Context(), folderSlug, item.Filename, item.MimeType, raw)
 			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				writeInternalJSONError(w, r, "request failed", err)
 				return
 			}
 			item.URL = publicURL
@@ -719,7 +723,7 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 		updated := media.UpsertMediaItem(existing, *item)
 		manifestBytes, err := media.MarshalMediaManifest(updated)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 
@@ -730,12 +734,12 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 				Content: manifestBytes,
 			})
 			if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batchFiles, commitMsg); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				writeInternalJSONError(w, r, "request failed", err)
 				return
 			}
 		} else {
 			if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, "site/content/media.yaml", manifestBytes, commitMsg); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				writeInternalJSONError(w, r, "request failed", err)
 				return
 			}
 		}
@@ -779,7 +783,7 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		publicBase, storeErr := s.mediaStore.StoreVariants(r.Context(), folderSlug, procVariants)
 		if storeErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": storeErr.Error()})
+			writeInternalJSONError(w, r, "request failed", storeErr)
 			return
 		}
 		res.Asset.Base = publicBase
@@ -800,7 +804,7 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 	updated := media.UpsertMediaItem(existing, mediaItem)
 	manifestBytes, err := media.MarshalMediaManifest(updated)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -811,12 +815,12 @@ func (s *cmsServer) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 			Content: manifestBytes,
 		})
 		if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, commitMsg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	} else {
 		if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, "site/content/media.yaml", manifestBytes, commitMsg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	}
@@ -909,7 +913,7 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 
 	existing, err := s.loadMediaManifest(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	var existingItem *media.MediaItem
@@ -925,6 +929,10 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	folderSlug := path.Base(strings.TrimRight(existingItem.Base, "/"))
+	if folderSlug == "" || folderSlug == "." || folderSlug == ".." {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid media folder"})
+		return
+	}
 	variants, _ := parseMultipartVariants(r)
 	storageMode := "local"
 	if s.mediaStore != nil {
@@ -967,7 +975,7 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 		if s.mediaStore != nil {
 			publicBase, storeErr := s.mediaStore.StoreVariants(r.Context(), folderSlug, variants)
 			if storeErr != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": storeErr.Error()})
+				writeInternalJSONError(w, r, "request failed", storeErr)
 				return
 			}
 			updatedItem.Base = publicBase
@@ -1005,7 +1013,7 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if s.mediaStore != nil && len(obsoleteFilenames) > 0 {
 			if delErr := s.mediaStore.DeleteMedia(r.Context(), folderSlug, obsoleteFilenames); delErr != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": delErr.Error()})
+				writeInternalJSONError(w, r, "request failed", delErr)
 				return
 			}
 		}
@@ -1013,7 +1021,7 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 		updated := media.UpsertMediaItem(existing, *updatedItem)
 		commitMsg := fmt.Sprintf("media: replace image %s (%s)", updatedItem.Base, storageMode)
 		if err := s.commitMediaBatch(r, updated, batchFiles, storageMode, commitMsg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1051,7 +1059,7 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 	if s.mediaStore != nil {
 		publicURL, storeErr := s.mediaStore.StoreFile(r.Context(), folderSlug, updatedItem.Filename, updatedItem.MimeType, raw)
 		if storeErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": storeErr.Error()})
+			writeInternalJSONError(w, r, "request failed", storeErr)
 			return
 		}
 		updatedItem.URL = publicURL
@@ -1061,7 +1069,7 @@ func (s *cmsServer) handleMediaReplace(w http.ResponseWriter, r *http.Request) {
 	updated := media.UpsertMediaItem(existing, *updatedItem)
 	commitMsg := fmt.Sprintf("media: replace file %s (%s)", updatedItem.Filename, storageMode)
 	if err := s.commitMediaBatch(r, updated, batchFiles, storageMode, commitMsg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

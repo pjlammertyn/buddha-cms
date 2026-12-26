@@ -60,18 +60,18 @@ func (s *cmsServer) syncRendererForms(ctx context.Context, target *renderer.Rend
 func (s *cmsServer) handleAdminFormsPage(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	visible := s.filterVisibleSchemas(r.Context(), r, schemas)
 	html, err := s.getRenderer().RenderAdminForms(site, visible, s.currentUserEmail(r), s.adminLang(w, r), s.adminAccess(r.Context(), r))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -82,7 +82,7 @@ func (s *cmsServer) handleAdminListForms(w http.ResponseWriter, r *http.Request)
 	st := s.activeFormsStorage()
 	loaded, err := st.LoadAll(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -135,7 +135,7 @@ func (s *cmsServer) handleAdminGetForm(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Formulier niet gevonden."})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	sha := forms.FormContentSHA(f)
@@ -187,7 +187,7 @@ func (s *cmsServer) handleAdminSaveForm(w http.ResponseWriter, r *http.Request) 
 				})
 				return
 			}
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": getErr.Error()})
+			writeInternalJSONError(w, r, "request failed", getErr)
 			return
 		}
 		curSHA := forms.FormContentSHA(existing)
@@ -220,7 +220,7 @@ func (s *cmsServer) handleAdminSaveForm(w http.ResponseWriter, r *http.Request) 
 			s.writeConflictJSON(w, r, siteFormRepoPath(id), expectedSHA)
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.syncRendererForms(r.Context(), s.getRenderer())
@@ -249,7 +249,7 @@ func (s *cmsServer) handleAdminDeleteForm(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Formulier niet gevonden."})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.syncRendererForms(r.Context(), s.getRenderer())

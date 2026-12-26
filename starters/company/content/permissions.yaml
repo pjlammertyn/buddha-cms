@@ -17,10 +17,11 @@ templates:
   deny: {}
 
 # Custom LitJS widgets (site/widgets/* and *.ts files): triggers node/vite build on Draft.
-# Treat as full developer/code-execution trust on Draft; kept separate from `templates`.
+# Keep restricted to publishers (cms.admin) in single-origin OIDC deployments; configure
+# dual-origin (CMS_ADMIN_HOST and CMS_PREVIEW_HOST) before granting widgets to non-publishers.
 widgets:
   allow:
-    roles: [cms.admin, cms.developer]
+    roles: [cms.admin]
   deny: {}
 
 schemas:

@@ -418,6 +418,11 @@ func FindSchema(schemas []*Schema, nameOrFolder string) *Schema {
 	return nil
 }
 
+// HasPermissionRule reports whether the schema explicitly declares read or write claim rules.
+func (s *Schema) HasPermissionRule() bool {
+	return s != nil && (len(s.Permissions.Read) > 0 || len(s.Permissions.Write) > 0)
+}
+
 // CanRead reports whether the provided OIDC claims grant read access to this schema.
 // Deny rules always take precedence. Write permissions also imply read access.
 func (s *Schema) CanRead(claims map[string]any) bool {

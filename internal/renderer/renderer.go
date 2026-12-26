@@ -10,6 +10,7 @@ import (
 	meta "github.com/yuin/goldmark-meta"
 	gmhtml "github.com/yuin/goldmark/renderer/html"
 	"html/template"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -85,6 +86,7 @@ type Renderer struct {
 	componentInlineCSS       map[string]string
 	aiBotDisabled            bool
 	clientRouterEnabled      bool
+	adminOrigin              string
 
 	schemasMu   sync.RWMutex
 	schemas     map[string]*content.Schema
@@ -108,6 +110,35 @@ func (r *Renderer) SetClientRouterEnabled(enabled bool) {
 		return
 	}
 	r.clientRouterEnabled = enabled
+}
+
+// SetAdminOrigin configures the Admin portal origin (e.g. "https://admin-draft.example.com")
+// used for cross-origin Visual Edit links in dual-origin Draft preview mode.
+func (r *Renderer) SetAdminOrigin(raw string) {
+	if r == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		r.adminOrigin = ""
+		return
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return
+	}
+	r.adminOrigin = scheme + "://" + parsed.Host
+}
+
+func (r *Renderer) adminURL(relPath string) string {
+	if r != nil && r.adminOrigin != "" && strings.HasPrefix(relPath, "/") && !strings.HasPrefix(relPath, "//") {
+		return r.adminOrigin + relPath
+	}
+	return relPath
 }
 
 // AdminI18n returns the loaded admin UI translation registry.
@@ -478,8 +509,8 @@ func (r *Renderer) funcMap() template.FuncMap {
 			lbl := formatVisualLabel(blk.Type)
 			frag = injectCMSAttrs(frag, map[string]string{
 				"data-cms-label":        lbl,
-				"data-cms-edit":         "/admin/entities/settings/edit/site?tab=content",
-				"data-cms-template-url": templateEditURL("blocks/" + blk.Type + ".html"),
+				"data-cms-edit":         r.adminURL("/admin/entities/settings/edit/site?tab=content"),
+				"data-cms-template-url": r.adminURL(templateEditURL("blocks/" + blk.Type + ".html")),
 			})
 		}
 		return template.HTML(frag)

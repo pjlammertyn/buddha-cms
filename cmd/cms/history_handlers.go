@@ -136,7 +136,7 @@ func (s *cmsServer) checkHistoryPermission(w http.ResponseWriter, r *http.Reques
 		}
 		schemas, err := s.loadDraftSchemas(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return false
 		}
 		matchedSchema := resolveContentSchemaForPath(schemas, cleanPath)
@@ -146,7 +146,7 @@ func (s *cmsServer) checkHistoryPermission(w http.ResponseWriter, r *http.Reques
 		}
 		allowed, err := s.checkSchemaAccess(r.Context(), r, matchedSchema.Name, false)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return false
 		}
 		if !allowed {
@@ -162,7 +162,7 @@ func (s *cmsServer) checkHistoryPermission(w http.ResponseWriter, r *http.Reques
 	if section == "" {
 		schemas, err := s.loadDraftSchemas(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return false
 		}
 		matchedSchema := resolveContentSchemaForPath(schemas, cleanPath)
@@ -172,7 +172,7 @@ func (s *cmsServer) checkHistoryPermission(w http.ResponseWriter, r *http.Reques
 		}
 		allowed, err := s.checkSchemaAccess(r.Context(), r, matchedSchema.Name, true)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return false
 		}
 		if !allowed {
@@ -183,7 +183,7 @@ func (s *cmsServer) checkHistoryPermission(w http.ResponseWriter, r *http.Reques
 	}
 	allowed, err := s.checkSectionAccess(r.Context(), r, section)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return false
 	}
 	if !allowed {
@@ -228,7 +228,7 @@ func (s *cmsServer) handleAdminFileHistory(w http.ResponseWriter, r *http.Reques
 			})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -268,7 +268,7 @@ func (s *cmsServer) handleAdminFileVersion(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -301,7 +301,7 @@ func (s *cmsServer) handleAdminFileDiff(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil && !errors.Is(err, gitstore.ErrNotFound) {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	var fromContent string
@@ -318,7 +318,7 @@ func (s *cmsServer) handleAdminFileDiff(w http.ResponseWriter, r *http.Request) 
 		toFC, err = s.store.GetFileAtRef(r.Context(), toRef, cleanPath)
 	}
 	if err != nil && !errors.Is(err, gitstore.ErrNotFound) {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	var toContent string
@@ -371,7 +371,7 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -417,7 +417,7 @@ func (s *cmsServer) handleAdminFileRestore(w http.ResponseWriter, r *http.Reques
 	}
 	msg := fmt.Sprintf("restore: %s to %s", cleanPath, shortRef)
 	if err := s.store.SaveFile(s.commitContext(r), s.draftBranch, cleanPath, oldFC.Content, msg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 

@@ -77,12 +77,12 @@ func (s *cmsServer) filterDiffForRequest(ctx context.Context, r *http.Request, d
 func (s *cmsServer) handleReviewDiff(w http.ResponseWriter, r *http.Request) {
 	filtered, err := s.filteredCMSDiffFiles(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	filtered, err = s.filterDiffForRequest(r.Context(), r, filtered)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, filtered)
@@ -117,7 +117,7 @@ func (s *cmsServer) handleReviewPublish(w http.ResponseWriter, r *http.Request) 
 	shouldClearSchedule := schedErr == nil && schedPath != "" && sched != nil && (sched.Active || strings.TrimSpace(sched.Status) != "")
 	if shouldClearSchedule {
 		if delErr := s.deletePublishScheduleFile(s.commitContext(r), schedPath, "cms: clear scheduled publish before manual publish"); delErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": delErr.Error()})
+			writeInternalJSONError(w, r, "request failed", delErr)
 			return
 		}
 	}
@@ -128,7 +128,7 @@ func (s *cmsServer) handleReviewPublish(w http.ResponseWriter, r *http.Request) 
 			_ = s.store.SaveFile(s.commitContext(r), s.draftBranch, schedPath, schedRaw, "cms: restore scheduled publish after failed manual publish")
 			s.invalidatePublishScheduleCache()
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, pr)
@@ -158,7 +158,7 @@ func (s *cmsServer) handleReviewRevert(w http.ResponseWriter, r *http.Request) {
 
 	diff, err := s.store.CompareBranches(r.Context(), s.liveBranch, s.draftBranch)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -226,7 +226,7 @@ func (s *cmsServer) handleReviewRevert(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 		batch = append(batch, gitstore.BatchFile{Path: cleanPath, Content: liveFC.Content})
@@ -251,7 +251,7 @@ func (s *cmsServer) handleReviewRevert(w http.ResponseWriter, r *http.Request) {
 		msg = fmt.Sprintf("revert: %s to %s", targetPaths[0], s.liveBranch)
 	}
 	if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 

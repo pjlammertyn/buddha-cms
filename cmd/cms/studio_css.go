@@ -190,7 +190,7 @@ func (s *cmsServer) handleAdminSaveCSS(w http.ResponseWriter, r *http.Request) {
 			s.writeConflictJSON(w, r, cleanPath, expectedSHA)
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.syncLocalAssetAndReload(r.Context(), cleanPath, []byte(payload.Content))

@@ -67,7 +67,35 @@ func buildLangScript(languages []string) template.JS {
 	))
 }
 
+// renderOptions controls Draft visual-edit injection and CSP handling for public page renders.
+type renderOptions struct {
+	isDraft         bool
+	cspNonce        string
+	skipVisualEdit  bool
+	skipMetaCSPHash bool
+}
+
+// PreviewRenderResult holds rendered HTML plus the exact engine-generated inline scripts and
+// external script URLs allowed when stamping a per-request CSP nonce.
+type PreviewRenderResult struct {
+	HTML                 []byte
+	AllowedInlineScripts []string
+	AllowedExternalSrcs  []string
+}
+
 func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settings content.SiteSettings, currentLang string, translations map[string]string, breadcrumbs []Breadcrumb, isDraft bool, seoEntity ...*content.Entity) ([]byte, error) {
+	res, err := r.renderWithLayoutOpts(pageName, pageTitle, data, settings, currentLang, translations, breadcrumbs, renderOptions{
+		isDraft:         isDraft,
+		skipMetaCSPHash: isDraft,
+	}, seoEntity...)
+	if err != nil {
+		return nil, err
+	}
+	return res.HTML, nil
+}
+
+func (r *Renderer) renderWithLayoutOpts(pageName, pageTitle string, data any, settings content.SiteSettings, currentLang string, translations map[string]string, breadcrumbs []Breadcrumb, opts renderOptions, seoEntity ...*content.Entity) (*PreviewRenderResult, error) {
+	isDraft := opts.isDraft
 	pageTmpl, ok := r.pages[pageName]
 	if !ok {
 		return nil, fmt.Errorf("renderer: unknown template %q", pageName)
@@ -168,14 +196,18 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 	}
 
 	var importMapHTML template.HTML
+	var importMapJSON string
 	if mainJS != "" || len(extraJS) > 0 {
 		roots := []string{"src/main.ts", "cms-search", "cms-font-size-toggle", "cms-share-bar", "cms-lightbox", "site-chatbot"}
 		if pageName == "admin.html" {
 			roots = append(roots, "src/admin.ts")
 		}
+		importMapJSON = r.assets.ImportMapJSON(roots...)
 		importMapHTML = r.assets.ImportMapTag(roots...)
 	} else if lazySearchScript != "" {
-		importMapHTML = r.assets.ImportMapTag("cms-search", "cms-font-size-toggle", "cms-share-bar", "cms-lightbox", "site-chatbot")
+		roots := []string{"cms-search", "cms-font-size-toggle", "cms-share-bar", "cms-lightbox", "site-chatbot"}
+		importMapJSON = r.assets.ImportMapJSON(roots...)
+		importMapHTML = r.assets.ImportMapTag(roots...)
 	}
 
 	// Dynamically include per-component stylesheets from styles/components/<name>.css
@@ -212,7 +244,7 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 	}
 
 	// In Draft live preview, annotate the entity root element with Primo-style hover-edit metadata.
-	if isDraft && pageName != "admin.html" && targetEntity != nil {
+	if isDraft && !opts.skipVisualEdit && pageName != "admin.html" && targetEntity != nil {
 		if editBase := entityEditBaseURL(targetEntity); editBase != "" {
 			lbl := formatVisualLabel(targetEntity.Type)
 			if targetSchema != nil {
@@ -226,10 +258,10 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 			}
 			bodyStr = injectCMSAttrs(bodyStr, map[string]string{
 				"data-cms-label":        lbl,
-				"data-cms-edit":         editBase + sep + "tab=content",
-				"data-cms-meta-url":     editBase + sep + "tab=metadata",
-				"data-cms-seo-url":      editBase + sep + "tab=seo",
-				"data-cms-template-url": templateEditURL(pageName),
+				"data-cms-edit":         r.adminURL(editBase + sep + "tab=content"),
+				"data-cms-meta-url":     r.adminURL(editBase + sep + "tab=metadata"),
+				"data-cms-seo-url":      r.adminURL(editBase + sep + "tab=seo"),
+				"data-cms-template-url": r.adminURL(templateEditURL(pageName)),
 			})
 		}
 	}
@@ -301,25 +333,85 @@ func (r *Renderer) renderWithLayout(pageName, pageTitle string, data any, settin
 		return nil, fmt.Errorf("renderer: execute layout for %s: %w", pageName, err)
 	}
 	res := injectGeneratorMeta(out.Bytes())
-	if isDraft && pageName != "admin.html" {
-		snippet := visualEditOverlaySnippet(r.adminI18n, currentLang)
-		if idx := bytes.LastIndex(res, []byte("</body>")); idx >= 0 {
-			var withOverlay bytes.Buffer
-			withOverlay.Grow(len(res) + len(snippet))
-			withOverlay.Write(res[:idx])
-			withOverlay.WriteString(snippet)
-			withOverlay.Write(res[idx:])
-			res = withOverlay.Bytes()
+
+	var allowedInline []string
+	for _, s := range []string{string(ld.LangScript), string(ld.LazySearchScript), importMapJSON} {
+		if strings.TrimSpace(s) != "" {
+			allowedInline = append(allowedInline, s)
 		}
 	}
-	if pageName != "admin.html" {
+	var allowedExternal []string
+	if strings.TrimSpace(mainJS) != "" {
+		allowedExternal = append(allowedExternal, mainJS)
+	}
+	for _, s := range extraJS {
+		if strings.TrimSpace(s) != "" {
+			allowedExternal = append(allowedExternal, s)
+		}
+	}
+
+	if opts.isDraft || opts.skipMetaCSPHash {
+		if opts.cspNonce != "" && pageName != "admin.html" {
+			res = StampDraftTrustedScriptNonces(res, opts.cspNonce, allowedInline, allowedExternal)
+		}
+		if opts.isDraft && !opts.skipVisualEdit && pageName != "admin.html" {
+			snippet := visualEditOverlaySnippet(r.adminI18n, currentLang, r.adminOrigin, opts.cspNonce)
+			if idx := bytes.LastIndex(res, []byte("</body>")); idx >= 0 {
+				var withOverlay bytes.Buffer
+				withOverlay.Grow(len(res) + len(snippet))
+				withOverlay.Write(res[:idx])
+				withOverlay.WriteString(snippet)
+				withOverlay.Write(res[idx:])
+				res = withOverlay.Bytes()
+			}
+		}
+	} else if pageName != "admin.html" {
 		res = InjectStrictScriptCSPMeta(res)
 	}
-	return res, nil
+	return &PreviewRenderResult{
+		HTML:                 res,
+		AllowedInlineScripts: allowedInline,
+		AllowedExternalSrcs:  allowedExternal,
+	}, nil
 }
 
 // RenderEntity renders any schema-driven entity detail page using schema.DetailTemplate().
 func (r *Renderer) RenderEntity(site *content.SiteData, entity *content.Entity, schema *content.Schema, isDraft bool) ([]byte, error) {
+	res, err := r.renderEntityWithOpts(site, entity, schema, renderOptions{
+		isDraft:         isDraft,
+		skipMetaCSPHash: isDraft,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.HTML, nil
+}
+
+// RenderDraftEntity renders an entity detail page for Draft preview with strict per-request nonce CSP.
+func (r *Renderer) RenderDraftEntity(site *content.SiteData, entity *content.Entity, schema *content.Schema, cspNonce string) ([]byte, error) {
+	res, err := r.renderEntityWithOpts(site, entity, schema, renderOptions{
+		isDraft:         true,
+		cspNonce:        cspNonce,
+		skipMetaCSPHash: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.HTML, nil
+}
+
+// RenderPreviewEntity renders an entity detail page for the admin inline preview snapshot
+// (no visual-edit overlay, no SHA-256 CSP meta), returning the trusted script lists for nonce stamping.
+func (r *Renderer) RenderPreviewEntity(site *content.SiteData, entity *content.Entity, schema *content.Schema) (*PreviewRenderResult, error) {
+	return r.renderEntityWithOpts(site, entity, schema, renderOptions{
+		isDraft:         false,
+		skipVisualEdit:  true,
+		skipMetaCSPHash: true,
+	})
+}
+
+func (r *Renderer) renderEntityWithOpts(site *content.SiteData, entity *content.Entity, schema *content.Schema, opts renderOptions) (*PreviewRenderResult, error) {
+	isDraft := opts.isDraft
 	if schema == nil && site != nil {
 		schema = site.SchemasByName[entity.Type]
 	}
@@ -332,7 +424,7 @@ func (r *Renderer) RenderEntity(site *content.SiteData, entity *content.Entity, 
 	}
 
 	compEditURL := ""
-	if isDraft {
+	if isDraft && !opts.skipVisualEdit {
 		if editBase := entityEditBaseURL(entity); editBase != "" {
 			sep := "?"
 			if strings.Contains(editBase, "?") {
@@ -359,7 +451,7 @@ func (r *Renderer) RenderEntity(site *content.SiteData, entity *content.Entity, 
 		pageTitle = ""
 	}
 
-	return r.renderWithLayout(tmplName, pageTitle, struct {
+	return r.renderWithLayoutOpts(tmplName, pageTitle, struct {
 		Current  *content.Entity
 		Schema   *content.Schema
 		Settings content.SiteSettings
@@ -371,11 +463,28 @@ func (r *Renderer) RenderEntity(site *content.SiteData, entity *content.Entity, 
 		Settings: settings,
 		Labels:   labels,
 		IsDraft:  isDraft,
-	}, settings, renderEntity.Lang, renderEntity.Translations, crumbs, isDraft, &renderEntity)
+	}, settings, renderEntity.Lang, renderEntity.Translations, crumbs, opts, &renderEntity)
 }
 
 // RenderOverview renders the localized overview page for any schema with overview.enabled: true.
 func (r *Renderer) RenderOverview(site *content.SiteData, schema *content.Schema, lang string, isDraft bool) ([]byte, error) {
+	return r.renderOverviewWithOpts(site, schema, lang, renderOptions{
+		isDraft:         isDraft,
+		skipMetaCSPHash: isDraft,
+	})
+}
+
+// RenderDraftOverview renders a localized overview page for Draft preview with strict per-request nonce CSP.
+func (r *Renderer) RenderDraftOverview(site *content.SiteData, schema *content.Schema, lang, cspNonce string) ([]byte, error) {
+	return r.renderOverviewWithOpts(site, schema, lang, renderOptions{
+		isDraft:         true,
+		cspNonce:        cspNonce,
+		skipMetaCSPHash: true,
+	})
+}
+
+func (r *Renderer) renderOverviewWithOpts(site *content.SiteData, schema *content.Schema, lang string, opts renderOptions) ([]byte, error) {
+	isDraft := opts.isDraft
 	if schema == nil {
 		return nil, fmt.Errorf("renderer: nil schema for overview")
 	}
@@ -414,7 +523,7 @@ func (r *Renderer) RenderOverview(site *content.SiteData, schema *content.Schema
 		Labels:      labels,
 		IsDraft:     isDraft,
 	}
-	return r.renderWithLayout(
+	res, err := r.renderWithLayoutOpts(
 		schema.OverviewTemplate(),
 		title,
 		view,
@@ -422,8 +531,12 @@ func (r *Renderer) RenderOverview(site *content.SiteData, schema *content.Schema
 		lang,
 		schema.OverviewTranslations(site.Settings.Languages),
 		crumbs,
-		isDraft,
+		opts,
 	)
+	if err != nil {
+		return nil, err
+	}
+	return res.HTML, nil
 }
 
 // RenderIndex renders the home directory page for the default language.
@@ -431,14 +544,40 @@ func (r *Renderer) RenderIndex(site *content.SiteData, isDraft bool) ([]byte, er
 	return r.RenderIndexForLang(site, site.Settings.DefaultLanguage, isDraft)
 }
 
+// RenderDraftIndex renders the default-language home page for Draft preview with strict per-request nonce CSP.
+func (r *Renderer) RenderDraftIndex(site *content.SiteData, cspNonce string) ([]byte, error) {
+	return r.RenderDraftIndexForLang(site, site.Settings.DefaultLanguage, cspNonce)
+}
+
 // RenderIndexForLang renders the home page from a matching Page entity (e.g. home-nl.md at "/")
 // when present, falling back to legacy index.html + SiteSettings.HomeBlocks.
 func (r *Renderer) RenderIndexForLang(site *content.SiteData, lang string, isDraft bool) ([]byte, error) {
+	return r.renderIndexForLangWithOpts(site, lang, renderOptions{
+		isDraft:         isDraft,
+		skipMetaCSPHash: isDraft,
+	})
+}
+
+// RenderDraftIndexForLang renders the localized home page for Draft preview with strict per-request nonce CSP.
+func (r *Renderer) RenderDraftIndexForLang(site *content.SiteData, lang, cspNonce string) ([]byte, error) {
+	return r.renderIndexForLangWithOpts(site, lang, renderOptions{
+		isDraft:         true,
+		cspNonce:        cspNonce,
+		skipMetaCSPHash: true,
+	})
+}
+
+func (r *Renderer) renderIndexForLangWithOpts(site *content.SiteData, lang string, opts renderOptions) ([]byte, error) {
+	isDraft := opts.isDraft
 	if lang == "" {
 		lang = site.Settings.DefaultLanguage
 	}
 	if homePage := findHomePageEntity(site, lang); homePage != nil {
-		return r.RenderEntity(site, homePage, site.SchemasByName[homePage.Type], isDraft)
+		res, err := r.renderEntityWithOpts(site, homePage, site.SchemasByName[homePage.Type], opts)
+		if err != nil {
+			return nil, err
+		}
+		return res.HTML, nil
 	}
 	for i := range site.Settings.HomeBlocks {
 		if strings.TrimSpace(site.Settings.HomeBlocks[i].Body) != "" {
@@ -464,7 +603,11 @@ func (r *Renderer) RenderIndexForLang(site *content.SiteData, lang string, isDra
 		IsDraft:  isDraft,
 	}
 
-	return r.renderWithLayout("index.html", "", view, site.Settings, lang, nil, nil, isDraft)
+	res, err := r.renderWithLayoutOpts("index.html", "", view, site.Settings, lang, nil, nil, opts)
+	if err != nil {
+		return nil, err
+	}
+	return res.HTML, nil
 }
 
 // RenderSearch renders the global search page for lang using templates/search/global.html.

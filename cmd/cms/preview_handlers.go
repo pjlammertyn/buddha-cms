@@ -1,13 +1,17 @@
 package main
 
 import (
+	"buddha-cms/internal/auth"
 	"buddha-cms/internal/content"
 	"buddha-cms/internal/gitstore"
 	"buddha-cms/internal/renderer"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,7 +22,7 @@ import (
 func (s *cmsServer) handleRobotsTxt(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	base := s.requestOrigin(r, site.Settings.SiteURL)
@@ -29,7 +33,7 @@ func (s *cmsServer) handleRobotsTxt(w http.ResponseWriter, r *http.Request) {
 func (s *cmsServer) handleWebManifest(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
@@ -39,18 +43,18 @@ func (s *cmsServer) handleWebManifest(w http.ResponseWriter, r *http.Request) {
 func (s *cmsServer) handleSitemapXML(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	schemas, err := s.loadDraftSchemas(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	base := s.requestOrigin(r, site.Settings.SiteURL)
 	xmlBytes, err := renderer.BuildSitemapXML(site, schemas, base, nil, true, nil, time.Now().UTC())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
@@ -78,10 +82,151 @@ func (s *cmsServer) hydrateEntityBody(ctx context.Context, entity *content.Entit
 	return entity
 }
 
+const (
+	maxPreviewSnapshots = 200
+	previewSnapshotTTL  = 5 * time.Minute
+)
+
+func writeDraftPreviewHTML(w http.ResponseWriter, nonce, frameAncestors string, htmlBytes []byte) {
+	if strings.TrimSpace(frameAncestors) == "" {
+		frameAncestors = "'none'"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if strings.TrimSpace(nonce) != "" {
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'nonce-"+nonce+"' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors "+frameAncestors)
+	}
+	_, _ = w.Write(htmlBytes)
+}
+
+func (s *cmsServer) handlePreviewHandoff(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	returnTo := auth.SanitizePreviewReturnTo(r.URL.Query().Get("return_to"))
+	if !s.isDualOrigin() {
+		http.Redirect(w, r, returnTo, http.StatusFound)
+		return
+	}
+	sess, ok := s.auth.CurrentSession(r)
+	if !ok || sess == nil {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	code, err := s.auth.IssuePreviewHandoff(*sess, returnTo)
+	if err != nil {
+		writeInternalHTTPError(w, r, "issue preview handoff", err)
+		return
+	}
+	target := s.previewOriginURL(r) + "/auth/preview-callback?code=" + url.QueryEscape(code)
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func (s *cmsServer) handlePreviewCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	code := r.URL.Query().Get("code")
+	token, returnTo, exp, ok := s.auth.RedeemPreviewHandoff(code)
+	if !ok {
+		http.Error(w, "invalid or expired preview handoff code", http.StatusBadRequest)
+		return
+	}
+	s.auth.SetPreviewSessionCookie(w, r, token, exp)
+	http.Redirect(w, r, returnTo, http.StatusFound)
+}
+
+func (s *cmsServer) savePreviewSnapshot(res *renderer.PreviewRenderResult, ownerSub string) (string, error) {
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	now := time.Now().Unix()
+	snap := previewSnapshot{
+		HTML:                 append([]byte(nil), res.HTML...),
+		AllowedInlineScripts: append([]string(nil), res.AllowedInlineScripts...),
+		AllowedExternalSrcs:  append([]string(nil), res.AllowedExternalSrcs...),
+		OwnerSub:             ownerSub,
+		ExpiresAt:            time.Now().Add(previewSnapshotTTL).Unix(),
+	}
+	s.previewMu.Lock()
+	defer s.previewMu.Unlock()
+	if s.previewSnapshots == nil {
+		s.previewSnapshots = make(map[string]previewSnapshot)
+	}
+	if len(s.previewSnapshots) >= maxPreviewSnapshots {
+		for k, v := range s.previewSnapshots {
+			if v.ExpiresAt <= now {
+				delete(s.previewSnapshots, k)
+			}
+		}
+	}
+	if len(s.previewSnapshots) >= maxPreviewSnapshots {
+		var oldestKey string
+		var oldestExp int64
+		for k, v := range s.previewSnapshots {
+			if oldestKey == "" || v.ExpiresAt < oldestExp {
+				oldestKey = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.previewSnapshots, oldestKey)
+		}
+	}
+	s.previewSnapshots[token] = snap
+	return token, nil
+}
+
+func (s *cmsServer) handlePreviewSnapshot(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		http.NotFound(w, r)
+		return
+	}
+	now := time.Now().Unix()
+	s.previewMu.Lock()
+	snap, ok := s.previewSnapshots[token]
+	if ok && snap.ExpiresAt <= now {
+		delete(s.previewSnapshots, token)
+		ok = false
+	}
+	s.previewMu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if s.auth != nil && s.auth.Enabled() && !s.draftPreviewPublic {
+		var (
+			sess *auth.UserSession
+			okS  bool
+		)
+		if s.isDualOrigin() {
+			sess, okS = s.auth.CurrentPreviewSession(r)
+		} else {
+			sess, okS = s.auth.CurrentSession(r)
+		}
+		if !okS || sess == nil || (snap.OwnerSub != "" && sess.Sub != snap.OwnerSub) {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	nonce := generateCSPNonce()
+	rendered := renderer.StampDraftTrustedScriptNonces(snap.HTML, nonce, snap.AllowedInlineScripts, snap.AllowedExternalSrcs)
+	frameAncestors := "'self'"
+	if s.isDualOrigin() {
+		w.Header().Del("X-Frame-Options")
+		frameAncestors = s.adminOriginURL(r)
+	} else {
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	}
+	writeDraftPreviewHTML(w, nonce, frameAncestors, rendered)
+}
+
 func (s *cmsServer) handleRoute(w http.ResponseWriter, r *http.Request) {
 	site, err := s.loadDraftSiteOnly(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
 	if len(site.Schemas) > 0 {
@@ -92,28 +237,27 @@ func (s *cmsServer) handleRoute(w http.ResponseWriter, r *http.Request) {
 	if reqPath != "/" && !strings.HasSuffix(reqPath, "/") {
 		reqPath += "/"
 	}
+	nonce := generateCSPNonce()
 
 	if reqPath == "/" {
-		html, err := s.getRenderer().RenderIndex(site, true)
+		html, err := s.getRenderer().RenderDraftIndex(site, nonce)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalHTTPError(w, r, "request failed", err)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(html)
+		writeDraftPreviewHTML(w, nonce, "'none'", html)
 		return
 	}
 
 	trimmedLang := strings.Trim(reqPath, "/")
 	for _, l := range site.Settings.Languages {
 		if trimmedLang == l {
-			html, err := s.getRenderer().RenderIndexForLang(site, l, true)
+			html, err := s.getRenderer().RenderDraftIndexForLang(site, l, nonce)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				writeInternalHTTPError(w, r, "request failed", err)
 				return
 			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(html)
+			writeDraftPreviewHTML(w, nonce, "'none'", html)
 			return
 		}
 	}
@@ -125,13 +269,12 @@ func (s *cmsServer) handleRoute(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if sc.Overview.Enabled && reqPath == sc.OverviewRoute(l) {
-				html, err := s.getRenderer().RenderOverview(site, sc, l, true)
+				html, err := s.getRenderer().RenderDraftOverview(site, sc, l, nonce)
 				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
+					writeInternalHTTPError(w, r, "request failed", err)
 					return
 				}
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				_, _ = w.Write(html)
+				writeDraftPreviewHTML(w, nonce, "'none'", html)
 				return
 			}
 		}
@@ -144,13 +287,12 @@ func (s *cmsServer) handleRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	renderEnt := s.hydrateEntityBody(r.Context(), entity)
-	htmlBytes, err := s.getRenderer().RenderEntity(site, renderEnt, site.SchemasByName[renderEnt.Type], true)
+	htmlBytes, err := s.getRenderer().RenderDraftEntity(site, renderEnt, site.SchemasByName[renderEnt.Type], nonce)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeInternalHTTPError(w, r, "request failed", err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(htmlBytes)
+	writeDraftPreviewHTML(w, nonce, "'none'", htmlBytes)
 }
 
 func (s *cmsServer) handleStatic(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +360,7 @@ func (s *cmsServer) handleStatic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !errors.Is(err, gitstore.ErrNotFound) {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalHTTPError(w, r, "request failed", err)
 			return
 		}
 	}

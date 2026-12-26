@@ -9,10 +9,6 @@ import (
 var defaultTrustedProxies = parseCIDRs([]string{
 	"127.0.0.0/8",
 	"::1/128",
-	"10.0.0.0/8",
-	"172.16.0.0/12",
-	"192.168.0.0/16",
-	"fc00::/7",
 })
 
 func parseCIDRs(cidrs []string) []*net.IPNet {
@@ -41,7 +37,7 @@ func parseCIDRs(cidrs []string) []*net.IPNet {
 	return out
 }
 
-// DefaultTrustedProxies returns a copy of the default private and loopback CIDR ranges
+// DefaultTrustedProxies returns a copy of the default loopback-only CIDR ranges
 // trusted for forwarding headers when TRUSTED_PROXIES is unset.
 func DefaultTrustedProxies() []*net.IPNet {
 	out := make([]*net.IPNet, len(defaultTrustedProxies))
@@ -50,8 +46,9 @@ func DefaultTrustedProxies() []*net.IPNet {
 }
 
 // ParseTrustedProxies parses a comma-separated list of proxy CIDRs or IP addresses.
-// When raw is empty, DefaultTrustedProxies() is returned; "none" trusts no proxies;
-// if raw is non-empty but contains zero valid entries, DefaultTrustedProxies() is returned.
+// When raw is empty, DefaultTrustedProxies() (loopback only) is returned; "none" trusts
+// no proxies; if raw is non-empty but contains zero valid entries, an empty slice is
+// returned (fail closed).
 func ParseTrustedProxies(raw string) []*net.IPNet {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -62,7 +59,7 @@ func ParseTrustedProxies(raw string) []*net.IPNet {
 	}
 	parsed := parseCIDRs(strings.Split(trimmed, ","))
 	if len(parsed) == 0 {
-		return DefaultTrustedProxies()
+		return []*net.IPNet{}
 	}
 	return parsed
 }

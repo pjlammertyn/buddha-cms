@@ -107,6 +107,8 @@ export class CmsForm extends SignalWatcher(LitElement) {
   private previewLoading = signal(false);
   private previewError = signal('');
   private previewHtml = signal('');
+  private previewUrl = signal('');
+  private previewFrameUrl = signal('');
   private previewRoute = signal('');
   private previewViewport = signal<'desktop' | 'tablet' | 'mobile'>('desktop');
   activeImageModal = signal<{
@@ -1294,6 +1296,8 @@ export class CmsForm extends SignalWatcher(LitElement) {
     this.previewLoading.set(true);
     this.previewError.set('');
     this.previewRoute.set('');
+    this.previewUrl.set('');
+    this.previewFrameUrl.set('');
 
     try {
       const res = await fetch(`/api/cms/entities/${encodeURIComponent(typeName)}/${encodeURIComponent(targetSlug)}/preview`, {
@@ -1308,29 +1312,28 @@ export class CmsForm extends SignalWatcher(LitElement) {
       if (!res.ok || !data.ok) {
         this.previewError.set(data.error || t('form.preview_live_error'));
         this.previewHtml.set('');
+        this.previewUrl.set('');
+        this.previewFrameUrl.set('');
         return;
       }
       this.previewHtml.set(String(data.html || ''));
+      this.previewUrl.set(String(data.preview_url || ''));
+      this.previewFrameUrl.set(String(data.preview_frame_url || data.preview_url || ''));
       this.previewRoute.set(String(data.route || ''));
     } catch {
       this.previewError.set(t('form.preview_live_error'));
       this.previewHtml.set('');
+      this.previewUrl.set('');
+      this.previewFrameUrl.set('');
     } finally {
       this.previewLoading.set(false);
     }
   }
 
   private openPreviewInNewTab() {
-    const raw = this.previewHtml.get();
-    if (!raw) return;
-    const baseTag = `<base href="${window.location.origin}/">`;
-    const htmlWithBase = /<head[^>]*>/i.test(raw)
-      ? raw.replace(/<head[^>]*>/i, (m) => `${m}${baseTag}`)
-      : `${baseTag}${raw}`;
-    const blob = new Blob([htmlWithBase], { type: 'text/html; charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    const url = this.previewUrl.get();
+    if (!url) return;
     window.open(url, '_blank', 'noopener,noreferrer');
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
   render() {
@@ -1815,6 +1818,8 @@ export class CmsForm extends SignalWatcher(LitElement) {
               const loading = this.previewLoading.get();
               const errMsg = this.previewError.get();
               const htmlContent = this.previewHtml.get();
+              const previewUrl = this.previewUrl.get();
+              const previewFrameUrl = this.previewFrameUrl.get();
               return html`
                 <cms-dialog
                   open
@@ -1859,7 +1864,7 @@ export class CmsForm extends SignalWatcher(LitElement) {
                       <button
                         type="button"
                         class="btn btn-sm btn-secondary"
-                        ?disabled=${loading || !htmlContent}
+                        ?disabled=${loading || !previewUrl}
                         @click=${() => this.openPreviewInNewTab()}
                       >
                         ${t('form.preview_new_tab')} &#8599;
@@ -1870,17 +1875,29 @@ export class CmsForm extends SignalWatcher(LitElement) {
                     ? html`<div class="alert alert-error" role="alert">${errMsg}</div>`
                     : loading
                       ? html`<p class="muted" style="margin:0.75rem 0;">${t('common.loading')}</p>`
-                      : html`
-                          <div class="cms-live-preview-stage">
-                            <iframe
-                              class="cms-live-preview-frame"
-                              title=${t('form.preview_live_title')}
-                              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                              style="width:${vpWidth};"
-                              .srcdoc=${htmlContent}
-                            ></iframe>
-                          </div>
-                        `}
+                      : previewFrameUrl
+                        ? html`
+                            <div class="cms-live-preview-stage">
+                              <iframe
+                                class="cms-live-preview-frame"
+                                title=${t('form.preview_live_title')}
+                                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                                style="width:${vpWidth};"
+                                src=${previewFrameUrl}
+                              ></iframe>
+                            </div>
+                          `
+                        : html`
+                            <div class="cms-live-preview-stage">
+                              <iframe
+                                class="cms-live-preview-frame"
+                                title=${t('form.preview_live_title')}
+                                sandbox="allow-forms allow-popups"
+                                style="width:${vpWidth};"
+                                .srcdoc=${htmlContent}
+                              ></iframe>
+                            </div>
+                          `}
                 </cms-dialog>
               `;
             })()

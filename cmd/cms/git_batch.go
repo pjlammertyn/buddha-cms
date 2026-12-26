@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -99,9 +100,10 @@ func (s *cmsServer) handleAdminCommitsFlush(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := batcher.Flush(r.Context()); err != nil {
+		log.Printf("cms: internal error (%s %s) flush commits: %v", r.Method, r.URL.Path, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"ok":     false,
-			"error":  err.Error(),
+			"error":  "internal server error",
 			"status": batcher.Status(),
 		})
 		return

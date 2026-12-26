@@ -236,7 +236,7 @@ func (s *cmsServer) handleAdminSaveTemplate(w http.ResponseWriter, r *http.Reque
 	if expectedSHA != "" {
 		conflict, chkErr := s.checkFileExpectedSHA(r.Context(), repoPath, expectedSHA)
 		if chkErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": chkErr.Error()})
+			writeInternalJSONError(w, r, "request failed", chkErr)
 			return
 		}
 		if conflict {
@@ -247,7 +247,7 @@ func (s *cmsServer) handleAdminSaveTemplate(w http.ResponseWriter, r *http.Reque
 	if payload.CSSContent != nil && strings.TrimSpace(payload.ExpectedCSSSHA) != "" {
 		conflict, chkErr := s.checkFileExpectedSHA(r.Context(), cssRepoPath, payload.ExpectedCSSSHA)
 		if chkErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": chkErr.Error()})
+			writeInternalJSONError(w, r, "request failed", chkErr)
 			return
 		}
 		if conflict {
@@ -279,7 +279,7 @@ func (s *cmsServer) handleAdminSaveTemplate(w http.ResponseWriter, r *http.Reque
 
 	msg := fmt.Sprintf("templates: update %s", repoPath)
 	if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -358,7 +358,7 @@ func (s *cmsServer) handleAdminDeleteTemplate(w http.ResponseWriter, r *http.Req
 	if len(batch) > 0 {
 		msg := fmt.Sprintf("templates: delete %s", repoPath)
 		if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	}

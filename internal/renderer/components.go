@@ -121,8 +121,8 @@ func (r *Renderer) renderComponentsInMarkdownWithEditMeta(site *content.SiteData
 			slotIdx++
 			veSlots[slotID] = map[string]string{
 				"data-cms-label":         formatVisualLabel(compName),
-				"data-cms-edit":          editURL,
-				"data-cms-component-url": componentEditURL(compName),
+				"data-cms-edit":          r.adminURL(editURL),
+				"data-cms-component-url": r.adminURL(componentEditURL(compName)),
 			}
 			rendered = injectCMSAttrs(rendered, map[string]string{
 				"data-cms-ve-slot": slotID,

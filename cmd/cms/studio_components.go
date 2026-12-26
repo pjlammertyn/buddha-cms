@@ -560,7 +560,7 @@ func componentClassName(tagName string) string {
 func (s *cmsServer) requireComponentSection(w http.ResponseWriter, r *http.Request, section string) bool {
 	allowed, err := s.checkSectionAccess(r.Context(), r, section)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return false
 	}
 	if !allowed {
@@ -675,7 +675,7 @@ func (s *cmsServer) handleAdminCreateComponent(w http.ResponseWriter, r *http.Re
 
 	msg := fmt.Sprintf("components: create %s", prefix)
 	if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 
@@ -787,7 +787,7 @@ func (s *cmsServer) handleAdminSaveComponentFile(w http.ResponseWriter, r *http.
 			s.writeConflictJSON(w, r, repoPath, expectedSHA)
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalJSONError(w, r, "request failed", err)
 		return
 	}
 	s.syncLocalAssetAndReload(r.Context(), repoPath, []byte(payload.Content))
@@ -892,7 +892,7 @@ func (s *cmsServer) handleAdminDeleteComponent(w http.ResponseWriter, r *http.Re
 	if len(batch) > 0 {
 		msg := fmt.Sprintf("components: delete %s", name)
 		if err := s.store.CommitBatch(s.commitContext(r), s.draftBranch, batch, msg); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeInternalJSONError(w, r, "request failed", err)
 			return
 		}
 	}
